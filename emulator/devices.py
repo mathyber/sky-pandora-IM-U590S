@@ -102,13 +102,19 @@ class PLLRegisters:
 class MCLKRegisters:
     """Observed MCLK plan words; initial contents require an explicit hypothesis."""
     initial_offsets = (0x104, 0x108, 0x21C)
-    offsets = initial_offsets + (0x13C, 0x200)
+    offsets = initial_offsets + (0x118, 0x13C, 0x200)
+    divider_preserved_mask = 0x3FFFFFC0
 
-    def __init__(self, initial_word=None):
+    def __init__(self, initial_word=None, divider_bits=None):
         if initial_word is not None and not 0 <= initial_word <= 0xFFFFFFFF:
             raise ValueError('MCLK initial word must fit 32 bits')
+        if divider_bits is not None and (divider_bits < 0 or divider_bits & ~self.divider_preserved_mask):
+            raise ValueError('MCLK divider bits must fit mask 0x3FFFFFC0')
         self.initial_word = initial_word
+        self.divider_bits = divider_bits
         self.values = {} if initial_word is None else dict.fromkeys(self.initial_offsets, initial_word)
+        if divider_bits is not None:
+            self.values[0x118] = divider_bits
         self.reads = self.writes = 0
         self.switch_commands = []
 
@@ -121,6 +127,8 @@ class MCLKRegisters:
     def write(self, offset, size, value):
         if size != 4 or offset not in self.offsets or not 0 <= value <= 0xFFFFFFFF:
             raise UnsupportedRegister(f'Unsupported MCLK write {offset:#x}/{value:#x}')
+        if offset == 0x118 and value & 0xC0000000:
+            raise UnsupportedRegister('Unsupported high MCLK divider bits')
         if offset == 0x200:
             if value not in (0, 1):
                 raise UnsupportedRegister('Unsupported MCLK switch command')
@@ -130,7 +138,8 @@ class MCLKRegisters:
         self.writes += 1
 
     def state(self):
-        return dict(initial_word_hypothesis=self.initial_word, registers=self.values,
+        return dict(initial_word_hypothesis=self.initial_word, divider_bits_hypothesis=self.divider_bits,
+                    divider_preserved_mask=self.divider_preserved_mask, registers=self.values,
                     reads=self.reads, writes=self.writes, switch_commands=self.switch_commands,
                     switch_status_modeled=False, frequencies_modeled=False)
 
@@ -159,29 +168,42 @@ class MemoryRefreshRegisters:
 
 
 class AuxiliaryClockInit:
-    """Only the observed discarded-read/full-write sequence in clk_regime_init."""
+    """Observed init sequence and explicitly programmed clock parameter words."""
     base = 0x90005000
     size = 0x1000
+    parameter_offsets = (0x48, 0x4C, 0x50, 0x54)
 
     def __init__(self):
         self.reads = self.writes = 0
         self.value = None
+        self.initial_read = self.initial_written = False
+        self.parameters = {}
 
     def read(self, offset, size):
-        if offset != 0 or size != 4 or self.reads or self.writes:
+        if size == 4 and offset in self.parameters:
+            self.reads += 1
+            return self.parameters[offset]
+        if offset != 0 or size != 4 or self.initial_read or self.initial_written:
             raise UnsupportedRegister('Unsupported auxiliary clock-init read')
+        self.initial_read = True
         self.reads += 1
         return 0  # immediately discarded by original ASR, not hardware status
 
     def write(self, offset, size, value):
-        if offset != 0 or size != 4 or value != 0xFFFFFFFF or self.writes or self.reads != 1:
+        if size == 4 and offset in self.parameter_offsets and 0 <= value <= 0xFFFFFFFF:
+            self.parameters[offset] = value
+            self.writes += 1
+            return
+        if offset != 0 or size != 4 or value != 0xFFFFFFFF or self.initial_written or not self.initial_read:
             raise UnsupportedRegister('Unsupported auxiliary clock-init write')
+        self.initial_written = True
         self.value = value
         self.writes += 1
 
     def state(self):
         return dict(discarded_initial_read_representative=0, reset_value_known=False,
                     reads=self.reads, writes=self.writes, written_value=self.value,
+                    programmed_registers=self.parameters,
                     hardware_effects_modeled=False)
 
 
@@ -273,7 +295,7 @@ class EarlyInterruptRegisters:
     base = 0x80000000
     size = 0x1000
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -288,7 +310,7 @@ class EarlyInterruptRegisters:
         self.clock_latches = {}
         self.clock_boot = ClockBootControl(clock_boot_bits)
         self.pll = PLLRegisters(pll_initial_mode)
-        self.mclk = MCLKRegisters(mclk_initial_word)
+        self.mclk = MCLKRegisters(mclk_initial_word, mclk_divider_bits)
         self.pause_writes = self.pause_units = 0
         self.pause_last = None
 

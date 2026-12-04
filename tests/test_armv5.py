@@ -139,6 +139,21 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_mclk_divider_profile_masks_initial_bits_and_preserves_writes(self):
+        strict = MCLKRegisters(0)
+        with self.assertRaises(UnsupportedRegister):
+            strict.read(0x118, 4)
+        for invalid in (-1, 1, 0xC0000000):
+            with self.assertRaises(ValueError):
+                MCLKRegisters(divider_bits=invalid)
+        device = EarlyInterruptRegisters(mclk_divider_bits=0x3FFFFFC0)
+        self.assertEqual(device.read(0x118, 4), 0x3FFFFFC0)
+        device.write(0x118, 4, 0x3FFFFFFF)
+        self.assertEqual(device.read(0x118, 4), 0x3FFFFFFF)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0x118, 4, 0xC0000000)
+        self.assertEqual(device.state()['mclk']['divider_bits_hypothesis'], 0x3FFFFFC0)
+
     def test_memory_refresh_records_full_writes_without_status(self):
         device = MemoryRefreshRegisters()
         device.write(0x24, 4, 29)
@@ -235,6 +250,20 @@ class RegisterTests(unittest.TestCase):
             device.read(0, 4)
         with self.assertRaises(UnsupportedRegister):
             device.write(0, 4, 0xFFFFFFFF)
+
+    def test_auxiliary_clock_parameters_require_a_full_prior_write(self):
+        device = AuxiliaryClockInit()
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x48, 4)
+        for offset, value in ((0x48, 0x3B0), (0x4C, 3), (0x50, 4), (0x54, 5)):
+            device.write(offset, 4, value)
+            self.assertEqual(device.read(offset, 4), value)
+        device.write(0x48, 4, (device.read(0x48, 4) & 0x3FF98) + 0x46)
+        self.assertEqual(device.read(0x48, 4), (0x3B0 & 0x3FF98) + 0x46)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x94, 4)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0x58, 4, 0)
 
     def test_clock_boot_profile_is_bounded_and_unknown_by_default(self):
         clock = ClockBootControl()

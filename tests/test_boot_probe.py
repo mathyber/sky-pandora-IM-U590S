@@ -356,6 +356,70 @@ class BootProbeTests(unittest.TestCase):
             uc.emu_start(0x180F921, 0xFFFFFFFF, count=4)
             self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x180F928 if initial == 0x1234 else 0x180F976)
 
+    def test_original_amss_and_oemsbl_divider_masks_agree(self):
+        section = section_directory(self.firmware.data)['OEMSBL']
+        raw = self.firmware.data[section['offset']:section['offset']+section['size']]
+        oem = b''.join(raw[i+0x800:i+0x20000] for i in range(0, len(raw), 0x20000))
+        page = 0x180F000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        amss = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        for old in (0x15, 0xFFFFFFFF):
+            for thumb in (True, False):
+                device = EarlyInterruptRegisters(mclk_divider_bits=old & 0x3FFFFFC0)
+                uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+                uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+                code_page = page if thumb else 0x79000
+                uc.mem_map(code_page, 0x1000)
+                uc.mem_write(code_page, amss if thumb else oem[0x19000:0x1A000])
+                uc.mem_map(0x7FFF0000, 0x1000)
+                uc.mem_write(0x7FFF000C, struct.pack('<I', 0xA5A5002A))
+                def read(engine, offset, size, user):
+                    device.read(offset, size)
+                    return old  # verify top/low discarded bits with original instructions
+                def write(engine, offset, size, value, user):
+                    device.write(offset, size, value)
+                base = 0xFAD00000 if thumb else 0x80000000
+                uc.mmio_map(base, 0x1000, read, None, write, None)
+                uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                if thumb:
+                    uc.reg_write(UC_ARM_REG_R0+1, base+0x100)
+                    uc.reg_write(UC_ARM_REG_R0+4, 0x7FFF0000)
+                    begin, end = 0x180FAFB, 0x180FB0A
+                else:
+                    uc.reg_write(UC_ARM_REG_R0+2, base)
+                    uc.reg_write(UC_ARM_REG_R0+4, 0xA5A5002A)
+                    begin, end = 0x79218, 0x7922C
+                uc.emu_start(begin, end, count=10)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
+                self.assertEqual(device.mclk.values[0x118], (old & 0x3FFFFFC0) | 0x2A)
+
+    def test_mclk_divider_zero_profile_returns_and_programs_aux_params(self):
+        result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['instructions'], 3530185)
+        self.assertEqual(result['unsupported_register']['operation'], 'read')
+        self.assertEqual(result['unsupported_register']['address'], 0x90005094)
+        self.assertEqual(result['registers']['pc'], 0x1810110)
+        mclk = result['interrupt_device']['mclk']
+        self.assertEqual(mclk['divider_bits_hypothesis'], 0)
+        self.assertEqual(mclk['registers'][0x118], 11)
+        self.assertEqual((mclk['reads'], mclk['writes']), (4, 7))
+        aux = result['auxiliary_clock_init']
+        self.assertEqual(aux['programmed_registers'], {0x48: 982, 0x4C: 341, 0x50: 64255, 0x54: 64596})
+        self.assertEqual((aux['reads'], aux['writes']), (2, 6))
+        self.assertFalse(aux['hardware_effects_modeled'])
+        self.assertEqual(result['interrupt_device']['clock_boot']['registers'][0x158], 1)
+        self.assertFalse(result['display_trace']['events'])
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
+
     def test_original_mpmc_setter_fragment_records_refresh_word(self):
         page = 0x1FB1000
         segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
