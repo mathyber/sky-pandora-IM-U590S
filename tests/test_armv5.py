@@ -542,6 +542,37 @@ class RegisterTests(unittest.TestCase):
         with self.assertRaises(UnsupportedRegister):
             device.write(0x410, 4, 1)
 
+    def test_interrupt_shadow_store_and_clock_status_are_explicit(self):
+        strict = EarlyInterruptRegisters()
+        with self.assertRaises(UnsupportedRegister):
+            strict.write(0x260, 4, 0)
+        with self.assertRaises(UnsupportedRegister):
+            strict.read(0xA00, 4)
+        with self.assertRaises(ValueError):
+            EarlyInterruptRegisters(clock_a00_bit0=2)
+        device = EarlyInterruptRegisters(clock_boot_bits=0, clock_a00_bit0=1)
+        device.write(0x260, 4, 6)
+        device.write(0x260, 4, 0)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x260, 4)
+        self.assertEqual(device.read(0xA00, 4), 1)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0xA00, 4, 0)
+        state = device.state()
+        self.assertEqual(state['shadow_writes']['registers'], {0x260: 0})
+        self.assertEqual(state['shadow_writes']['counts'], {0x260: 2})
+        self.assertEqual(state['clock_status_a00']['reads'], 1)
+
+    def test_aux_clock_write_only_constant_rejects_other_values_and_reads(self):
+        device = AuxiliaryClockInit()
+        device.write(0x81C, 4, 1)
+        for value in (0, 2):
+            with self.assertRaises(UnsupportedRegister):
+                device.write(0x81C, 4, value)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x81C, 4)
+        self.assertEqual(device.state()['write_only_constants'], {0x81C: 1})
+
     def test_unknown_registers_do_not_behave_like_ram(self):
         device = EarlyInterruptRegisters()
         with self.assertRaises(UnsupportedRegister):

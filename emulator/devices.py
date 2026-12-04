@@ -206,6 +206,8 @@ class AuxiliaryClockInit:
     control94_mask = 0x3FF3FFFF
     control90_mask = 0x0018FFFF
     control04_mask = 0x3
+    # Write-only constant stores in clk_regime_init; no guest read observed.
+    constant_writes = {0x81C: (1,)}
 
     def __init__(self, control94_bits=None, control90_bits=None, control04_bits=None):
         if control94_bits is not None and (control94_bits < 0 or control94_bits & ~self.control94_mask):
@@ -223,6 +225,7 @@ class AuxiliaryClockInit:
         self.control04_bits = control04_bits
         self.control04 = control04_bits
         self.control04_writes = []
+        self.constants = {}
         self.parameters = {} if control94_bits is None else {0x94: control94_bits}
         if control90_bits is not None:
             self.parameters[0x90] = control90_bits
@@ -251,6 +254,10 @@ class AuxiliaryClockInit:
         return 0  # immediately discarded by original ASR, not hardware status
 
     def write(self, offset, size, value):
+        if size == 4 and value in self.constant_writes.get(offset, ()):
+            self.constants[offset] = value
+            self.writes += 1
+            return
         if (offset, size) == (4, 4):
             # Every observed AMSS/OEMSBL store is a read-modify-write within bits 0-1.
             if self.control04 is None or not 0 <= value <= self.control04_mask:
@@ -300,6 +307,7 @@ class AuxiliaryClockInit:
                     control90_bits_hypothesis=self.control90_bits, control90_preserved_mask=self.control90_mask,
                     control04_bits_hypothesis=self.control04_bits, control04_mask=self.control04_mask,
                     control04_value=self.control04, control04_writes=self.control04_writes,
+                    write_only_constants=self.constants,
                     hardware_effects_modeled=False)
 
 
@@ -467,8 +475,10 @@ class EarlyInterruptRegisters:
                                0xC0, 0xC4, 0xC8, 0xCC, 0xD0, 0xD4, 0xD8,
                                0xDC, 0xE0, 0xEC, 0xF0, 0xF4, 0xF8, 0xFC,
                                0x100, 0x114, 0x144, 0x148, 0x14C, 0x150, 0x228)
+    # Write-only words stored from AMSS RAM shadows; no guest read observed.
+    shadow_write_offsets = (0x260,)
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -487,10 +497,19 @@ class EarlyInterruptRegisters:
         self.clock_inversion = ClockInversionRegisters(clock_inversion_word)
         self.pause_writes = self.pause_units = 0
         self.pause_last = None
+        self.shadow_writes = {}
+        if clock_a00_bit0 not in (None, 0, 1):
+            raise ValueError('Clock status 0xA00 hypothesis is a single bit')
+        self.clock_a00_bit0 = clock_a00_bit0
+        self.clock_a00_reads = 0
 
     def write(self, offset, size, value):
         if size != 4 or offset % 4:
             raise UnsupportedRegister(f'Unsupported interrupt write {offset:#x}/{size}')
+        if offset in self.shadow_write_offsets and self.clock_boot.initial_bits is not None:
+            last, count = self.shadow_writes.get(offset, (None, 0))
+            self.shadow_writes[offset] = (value, count + 1)
+            return
         if offset in self.clock_inversion.offsets:
             self.clock_inversion.write(offset, size, value)
         elif offset in self.mclk.offsets:
@@ -528,6 +547,10 @@ class EarlyInterruptRegisters:
             raise UnsupportedRegister(f'Unknown interrupt write {offset:#x}')
 
     def read(self, offset, size):
+        if (offset, size) == (0xA00, 4) and self.clock_a00_bit0 is not None:
+            # Only bit 0 is consumed (LSLS #31; BMI); upper bits represented by zero.
+            self.clock_a00_reads += 1
+            return self.clock_a00_bit0
         if offset in self.clock_inversion.offsets:
             return self.clock_inversion.read(offset, size)
         if offset in self.mclk.offsets:
@@ -559,6 +582,11 @@ class EarlyInterruptRegisters:
         result['pll'] = self.pll.state()
         result['mclk'] = self.mclk.state()
         result['clock_inversion'] = self.clock_inversion.state()
+        result['clock_status_a00'] = dict(bit0_hypothesis=self.clock_a00_bit0, reads=self.clock_a00_reads,
+                                          upper_bits_known=False, writes_supported=False)
+        result['shadow_writes'] = dict(registers={k: v[0] for k, v in self.shadow_writes.items()},
+                                       counts={k: v[1] for k, v in self.shadow_writes.items()},
+                                       readback_modeled=False, hardware_effects_modeled=False)
         result['clock_pause'] = dict(writes=self.pause_writes, total_requested_units=self.pause_units,
                                     last_value=self.pause_last, stall_modeled=False, units_calibrated=False)
         return result

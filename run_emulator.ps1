@@ -16,7 +16,8 @@ param(
     [Nullable[uint32]]$AuxClock90Bits = $null,
     [Nullable[uint32]]$ClockInversionWord = $null,
     [Nullable[uint32]]$CgcInitialWord = $null,
-    [Nullable[uint32]]$AuxClock04Bits = $null
+    [Nullable[uint32]]$AuxClock04Bits = $null,
+    [Nullable[uint32]]$ClockA00Bit0 = $null
 )
 $ErrorActionPreference = "Stop"
 $probePython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -59,6 +60,9 @@ try {
     }
     if ($null -ne $AuxClock04Bits) {
         $clockArgs += @("--aux-clock04-bits", "$AuxClock04Bits")
+    }
+    if ($null -ne $ClockA00Bit0) {
+        $clockArgs += @("--clock-a00-bit0", "$ClockA00Bit0")
     }
     & $probePython -m emulator.run --instructions $Instructions --seconds $Seconds --ram 0x100000:0x100000 --bootinfo-ram --early-irq --timer-setup --exceptions --slow-counter --watchdog --diagnostics --boot-config --boot-pboot --boot-reset --gpio-setup @driveArgs @clockArgs --out $Out
     $probeExitCode = $LASTEXITCODE
