@@ -120,7 +120,56 @@ def progressive_boot_table(firmware):
                        assumption='Original QCSBL direct-memory ELF path; NAND reads and post-load hash population not reproduced')
 
 
-def prepare_shared_configuration(engine, firmware, progressive=False):
+def reset_boot_table(firmware):
+    """Original OEMSBL ID 14 creator under an explicit cold-reset hypothesis."""
+    if firmware.sha256 != S0189128_SHA:
+        raise ValueError('Reset bootstrap requires verified S0189128')
+    section = section_directory(firmware.data)['OEMSBL']
+    raw = firmware.data[section['offset']:section['offset']+section['size']]
+    # Each PDL flash block has an 0x800-byte prefix outside the linked code.
+    code = b''.join(raw[i+0x800:i+0x20000] for i in range(0, len(raw), 0x20000))
+    engine = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    engine.ctl_set_cpu_model(UC_CPU_ARM_926)
+    for address, size in ((0x60000, 0x80000), (0x0AA00000, 0x1000),
+                          (0x0ACDE000, 0x1000), (0x100000, 0x10000), (0x200000, 0x2000)):
+        engine.mem_map(address, size)
+    engine.mem_write(0x60000, code)
+    reads = []
+    def reset_read(uc, offset, size, user):
+        if offset != 0x418 or size != 4:
+            raise ValueError('Unexpected OEMSBL reset register read')
+        reads.append(dict(address=0x80005000+offset, size=size, value=0))
+        return 0
+    def reject_write(*_):
+        raise ValueError('Unexpected OEMSBL reset register write')
+    engine.mmio_map(0x80005000, 0x1000, reset_read, None, reject_write, None)
+    count = [0]
+    def instruction(*_):
+        count[0] += 1
+    engine.hook_add(UC_HOOK_CODE, instruction)
+    for address, args in ((0x6AD70, (0x100000, 0x10000)), (0x941C8, ())):
+        engine.reg_write(UC_ARM_REG_CPSR, 0xD3)
+        for i in range(4):
+            engine.reg_write(UC_ARM_REG_R0+i, args[i] if i < len(args) else 0)
+        engine.reg_write(UC_ARM_REG_SP, 0x201000)
+        engine.reg_write(UC_ARM_REG_LR, 0x202000)
+        engine.emu_start(address, 0x202000, count=10000)
+        if engine.reg_read(UC_ARM_REG_PC) != 0x202000:
+            raise ValueError('Original OEMSBL reset creator did not return')
+    payload = struct.unpack('<I', engine.mem_read(0x0ACDEB38, 4))[0]
+    if not 0x100010 <= payload <= 0x10FFF4:
+        raise ValueError('Reset payload outside isolated shared region')
+    header = struct.unpack('<4I', engine.mem_read(payload-16, 16))
+    if header != (0xA1B2C3E2, 0x1C, 0xABCDEF00, 0x1C) or len(reads) != 1:
+        raise ValueError('Unexpected OEMSBL reset segment/header')
+    table = bytes(engine.mem_read(payload, 12))
+    return table, dict(creator_entry=0x941C8, preparation_instructions=count[0],
+                       table_size=len(table), table_sha256=hashlib.sha256(table).hexdigest(),
+                       reset_register_reads=reads,
+                       assumption='Cold reset: zero isolated RAM, boot-reason global and reset-status register; warm reset not reproduced')
+
+
+def prepare_shared_configuration(engine, firmware, progressive=False, reset=False):
     table, metadata = configuration_table(firmware)
     scratch, shared, shared_size = 0x7FFF0000, 0x032DC000, 0xB000
     context = engine.context_save()
@@ -166,6 +215,18 @@ def prepare_shared_configuration(engine, firmware, progressive=False):
                 raise ValueError('Original AMSS lookup rejected progressive block')
             details.update(segment=psegment, payload_address=psegment+0x10, lookup_status=status)
             metadata['progressive_boot'] = details
+        if reset:
+            reset_data, details = reset_boot_table(firmware)
+            call(0x02145604, [14, len(reset_data)+0x10, 0, output])
+            rsegment = struct.unpack('<I', engine.mem_read(output, 4))[0]
+            if not shared <= rsegment <= shared+shared_size-len(reset_data)-0x10:
+                raise ValueError('Reset segment allocation outside shared memory')
+            engine.mem_write(rsegment+0x10, reset_data)
+            status = call(0x021455B4, [14, output])
+            if status != 0 or struct.unpack('<I', engine.mem_read(output, 4))[0] != rsegment:
+                raise ValueError('Original AMSS lookup rejected reset segment')
+            details.update(segment=rsegment, payload_address=rsegment+0x10, lookup_status=status)
+            metadata['reset_boot'] = details
     finally:
         engine.context_restore(context)
         engine.mem_unmap(scratch, 0x10000)

@@ -2,7 +2,7 @@
 import struct
 import unittest
 from capstone import Cs, CS_ARCH_ARM, CS_MODE_ARM, CS_MODE_THUMB
-from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_INTR
 from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_CPSR, UC_ARM_REG_PC,
                                UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_SPSR,
                                UC_ARM_REG_R0)
@@ -67,6 +67,39 @@ class ExceptionTests(unittest.TestCase):
         uc.mem_write(0x4000+0xE00*4, struct.pack('<I', 0x8000 | (3 << 5) | 1))
         cp_write(uc, 3, 1 << (3*2))
         self.assertEqual(classify_fault(uc, 0xE0001234)['status'], 0x37)
+
+    def test_postindexed_store_fault_retries_without_early_writeback(self):
+        uc = self.uc
+        uc.mem_write(0x4000, struct.pack('<2I', 0xC02, 0xC22))
+        cp_write(uc, 2, 0x4000)
+        cp_write(uc, 3, 1)  # domain 0 enabled, domain 1 disabled
+        cp_write(uc, 1, cp_read(uc, 1) | 1)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x40000010)  # user, Z=1
+        uc.reg_write(UC_ARM_REG_LR, 0x100800)
+        uc.reg_write(UC_ARM_REG_R0+3, 0x12345678)
+        raw = bytes.fromhex('04308e04')  # streq r3,[lr],#4
+        uc.mem_write(0x1000, raw)
+        faults = []
+        def stop_on_exception(engine, number, user):
+            faults.append(number)
+            engine.emu_stop()
+        hook = uc.hook_add(UC_HOOK_INTR, stop_on_exception)
+        uc.emu_start(0x1000, 0x1004)
+        uc.hook_del(hook)
+        self.assertEqual(faults, [4])
+        self.assertEqual(uc.reg_read(UC_ARM_REG_LR), 0x100800)
+        decoder = Cs(CS_ARCH_ARM, CS_MODE_ARM)
+        decoder.detail = True
+        event = enter_exception(uc, 4, next(decoder.disasm(raw, 0x1000)))
+        self.assertEqual(event['fault_address'], 0x100800)
+        self.assertEqual(event['status'], 0x19)
+        uc.mem_write(0x10, struct.pack('<I', 0xE25EF008))
+        uc.emu_start(0x10, 0xFFFF, count=1)  # original architectural return
+        self.assertEqual(uc.reg_read(UC_ARM_REG_LR), 0x100800)
+        cp_write(uc, 3, 5)  # simulated handler enables domain 1
+        uc.emu_start(0x1000, 0x1004)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_LR), 0x100804)
+        self.assertEqual(bytes(uc.mem_read(0x800, 4)), struct.pack('<I', 0x12345678))
 
     def test_domain_abort_on_pop_preserves_dacr_and_original_user_stack(self):
         uc = self.uc

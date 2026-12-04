@@ -4,7 +4,7 @@ Unicorn 2.1.4 reports an exception index but does not perform architectural
 exception entry or populate ARM926 fault registers for the guest handler.
 """
 import struct
-from capstone.arm import ARM_OP_MEM, ARM_OP_REG, ARM_INS_LDM, ARM_INS_STM, ARM_INS_POP, ARM_INS_PUSH
+from capstone.arm import ARM_OP_MEM, ARM_OP_REG, ARM_OP_IMM, ARM_INS_LDM, ARM_INS_STM, ARM_INS_POP, ARM_INS_PUSH
 from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_PC, UC_ARM_REG_SP,
                                UC_ARM_REG_LR, UC_ARM_REG_CPSR, UC_ARM_REG_SPSR)
 
@@ -47,8 +47,11 @@ def effective_address(uc, insn):
         if base >> 10 != (base+size-1) >> 10:
             raise ValueError('Multiple transfer crosses a permission subpage')
         return base
-    if not insn.mnemonic.startswith(('ldr', 'str')) or insn.writeback:
-        raise ValueError('Fault address decoding supports single non-writeback loads/stores only')
+    if not insn.mnemonic.startswith(('ldr', 'str')):
+        raise ValueError('Fault address decoding supports single loads/stores only')
+    if insn.writeback and not (insn.post_index and len(insn.operands) == 3
+                              and insn.operands[-1].type == ARM_OP_IMM):
+        raise ValueError('Only immediate post-indexed writeback is supported')
     memory = [op.mem for op in insn.operands if op.type == ARM_OP_MEM]
     if len(memory) != 1 or memory[0].index:
         raise ValueError('Unsupported fault address operand')

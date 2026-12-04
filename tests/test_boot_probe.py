@@ -7,7 +7,7 @@ import unittest
 from emulator.firmware import Firmware
 from emulator.run import probe
 from emulator.bootinfo import BootInfo
-from emulator.bootstrap import configuration_table, progressive_boot_table, section_directory
+from emulator.bootstrap import configuration_table, progressive_boot_table, reset_boot_table, section_directory
 import hashlib
 import struct
 
@@ -118,6 +118,14 @@ class BootProbeTests(unittest.TestCase):
                              segment.virtual, segment.physical, segment.file_size,
                              segment.memory_size, segment.flags))
 
+    def test_original_oemsbl_creates_cold_reset_segment(self):
+        table, metadata = reset_boot_table(self.firmware)
+        self.assertEqual(table, bytes(12))
+        self.assertEqual(metadata['creator_entry'], 0x941C8)
+        self.assertEqual(metadata['reset_register_reads'],
+                         [dict(address=0x80005418, size=4, value=0)])
+        self.assertGreater(metadata['preparation_instructions'], 100)
+
     def test_shared_config_removes_config_fatal_and_reaches_pboot_check(self):
         result = probe(self.firmware, 2000000, 90, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -144,6 +152,23 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(result['registers']['r1'], 0)
         self.assertEqual(result['trace_tail'][-1]['instruction'], 'str r0, [r1]')
         self.assertEqual(result['boot_configuration']['progressive_boot']['lookup_status'], 0)
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
+
+    def test_reset_segment_passes_null_write_and_reaches_new_hardware(self):
+        result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['instructions'], 3513961)
+        self.assertEqual(result['registers']['pc'], 0x1E088FC)
+        self.assertEqual(result['unsupported_register']['address'], 0x80000920)
+        self.assertEqual(result['unsupported_register']['value'], 0)
+        reset = result['boot_configuration']['reset_boot']
+        self.assertEqual(reset['lookup_status'], 0)
+        self.assertEqual(reset['runtime_pointer'], reset['payload_address'])
+        self.assertEqual(reset['runtime_words'][0], 0xABCDEF01)
         self.assertFalse(result['guest_diagnostics'])
         self.assertTrue(result['payload_verified'])
 

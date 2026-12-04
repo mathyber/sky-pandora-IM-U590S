@@ -26,11 +26,11 @@ DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
                     0x02DE71BC: 'AMSS terminal routine (inferred)'}
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False):
     if limit <= 0 or seconds <= 0:
         raise ValueError("Execution budgets must be positive")
-    if boot_pboot and not boot_config:
-        raise ValueError('Progressive block requires shared boot configuration preparation')
+    if (boot_pboot or boot_reset) and not boot_config:
+        raise ValueError('Additional boot segments require shared boot configuration preparation')
     uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     uc.ctl_set_cpu_model(UC_CPU_ARM_926)
     bootinfo = BootInfo(firmware) if bootinfo_ram else None
@@ -72,7 +72,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                   stop="instruction_budget", unmapped=None)
     report['mmio'] = []
     if boot_config:
-        report['boot_configuration'] = prepare_shared_configuration(uc, firmware, progressive=boot_pboot)
+        report['boot_configuration'] = prepare_shared_configuration(uc, firmware, progressive=boot_pboot, reset=boot_reset)
     report['guest_diagnostics'] = []
     if diagnostics and firmware.sha256 != '9175746281764279dbcebf778cdc296c3b30716c0c4682eb0a579c6fe97107a2':
         raise ValueError('Diagnostic hook addresses require the verified S0189128 image')
@@ -300,6 +300,10 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['interrupt_device'] = irq.state()
     if counter:
         report['slow_counter'] = counter.state()
+    if boot_reset:
+        reset = report['boot_configuration']['reset_boot']
+        reset['runtime_pointer'] = struct.unpack('<I', uc.mem_read(0x06746D1C, 4))[0]
+        reset['runtime_words'] = list(struct.unpack('<3I', uc.mem_read(reset['payload_address'], 12)))
     report['cp15'] = dict(control=cp(1), translation_table=cp(2), domain_access=cp(3))
     report['trace_tail'] = list(trace)
     report['registers'] = {f'r{i}': uc.reg_read(UC_ARM_REG_R0+i) for i in range(13)}
@@ -325,12 +329,13 @@ def main():
     parser.add_argument('--diagnostics', action='store_true', help='Read-only message snapshots at verified S0189128 diagnostic sites')
     parser.add_argument('--boot-config', action='store_true', help='Reconstruct shared config using original QCSBL and AMSS helper code')
     parser.add_argument('--boot-pboot', action='store_true', help='Build shared Progressive Boot Block using original QCSBL ELF parser')
+    parser.add_argument('--boot-reset', action='store_true', help='Create ID 14 using original OEMSBL code with a cold-reset hypothesis')
     args = parser.parse_args()
     path = args.firmware or next(Path('sky-pandora-sources').rglob('*.pdl'))
     regions = [tuple(int(v, 0) for v in item.split(':')) for item in args.ram]
     if any(len(region) != 2 for region in regions):
         parser.error('--ram requires ADDRESS:SIZE')
-    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot)
+    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
     print(f"Stop: {result['stop']}; instructions: {result['instructions']}; PC: {result['registers']['pc']:#x}")
