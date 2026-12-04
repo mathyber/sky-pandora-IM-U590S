@@ -458,6 +458,55 @@ class BootProbeTests(unittest.TestCase):
             self.assertEqual(writes, expected_writes)
             self.assertEqual(device.parameters[0x90], old & 0x18FFFF)
 
+    def test_original_clock_inversion_enable_and_disable_use_exact_masks(self):
+        page = 0x180F000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        for old in (0, 0xFFFFFFFF):
+            device = EarlyInterruptRegisters(clock_inversion_word=old)
+            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+            uc.mem_map(page, 0x1000)
+            uc.mem_write(page, code)
+            def read(engine, offset, size, user):
+                return device.read(offset, size)
+            def write(engine, offset, size, value, user):
+                device.write(offset, size, value)
+            uc.mmio_map(0xFAD00000, 0x1000, read, None, write, None)
+            uc.reg_write(UC_ARM_REG_R0+7, 0xFAD00100)
+            for offset, literal, bit, on, off in (
+                    (0x124, 0x180FA5C, 0x400000, (0x180F838, 0x180F844), (0x180F84E, 0x180F854)),
+                    (0x128, 0x180FA58, 0x40, (0x180F81E, 0x180F826), (0x180F85E, 0x180F864))):
+                mask = struct.unpack('<I', uc.mem_read(literal, 4))[0]
+                self.assertEqual(mask, 0x3FBFFFFF if offset == 0x124 else 0x1FFFBF)
+                uc.reg_write(UC_ARM_REG_R0+6, mask)
+                for enable, (begin, end) in ((True, on), (False, off)):
+                    uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                    uc.emu_start(begin | 1, end, count=10)
+                    self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
+                    self.assertEqual(device.read(offset, 4), (old & mask) | (bit if enable else 0))
+
+    def test_clock_inversion_profile_reaches_auxiliary_control_revisit(self):
+        result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['unsupported_register']['address'], 0x90005000)
+        self.assertEqual(result['unsupported_register']['operation'], 'read')
+        self.assertEqual(result['registers']['pc'], 0x56C72A)
+        device = result['interrupt_device']['clock_inversion']
+        self.assertEqual(device['registers'], {0x124: 0x400000, 0x128: 0x40})
+        self.assertEqual((device['reads'], device['writes']), (2, 2))
+        self.assertFalse(device['physical_inversion_modeled'])
+        self.assertFalse(result['display_trace']['events'])
+        self.assertTrue(result['payload_verified'])
+
     def test_aux_clock_zero_profiles_program_both_banks_before_next_unknown_source(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,

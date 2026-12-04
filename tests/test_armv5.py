@@ -10,7 +10,7 @@ from emulator.armv5 import enter_exception, cp_read, cp_write, classify_fault, e
 from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedRegister,
                               GPIOConfigPort, SecondaryGPIORegisters, GPIODriveStrength, MiscClockControl,
                               ClockBootControl, AuxiliaryClockInit, PLLRegisters, MCLKRegisters,
-                              MemoryRefreshRegisters)
+                              MemoryRefreshRegisters, ClockInversionRegisters)
 
 
 class ExceptionTests(unittest.TestCase):
@@ -139,6 +139,24 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_clock_inversion_words_require_explicit_initial_state(self):
+        strict = ClockInversionRegisters()
+        with self.assertRaises(UnsupportedRegister):
+            strict.read(0x124, 4)
+        strict.write(0x124, 4, 0x400000)
+        self.assertEqual(strict.read(0x124, 4), 0x400000)
+        with self.assertRaises(UnsupportedRegister):
+            strict.read(0x128, 4)
+        with self.assertRaises(ValueError):
+            ClockInversionRegisters(0x100000000)
+        for offset, size, value in ((0x120, 4, 0), (0x124, 2, 0), (0x124, 4, -1)):
+            with self.assertRaises(UnsupportedRegister):
+                strict.write(offset, size, value)
+        device = EarlyInterruptRegisters(clock_inversion_word=0)
+        device.write(0x128, 4, 0x40)
+        self.assertEqual(device.read(0x128, 4), 0x40)
+        self.assertFalse(device.state()['clock_inversion']['physical_inversion_modeled'])
+
     def test_mclk_divider_profile_masks_initial_bits_and_preserves_writes(self):
         strict = MCLKRegisters(0)
         with self.assertRaises(UnsupportedRegister):

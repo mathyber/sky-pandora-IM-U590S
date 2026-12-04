@@ -144,6 +144,34 @@ class MCLKRegisters:
                     switch_status_modeled=False, frequencies_modeled=False)
 
 
+class ClockInversionRegisters:
+    """Two observed inversion control words, with no modeled signal waveform."""
+    offsets = (0x124, 0x128)
+
+    def __init__(self, initial_word=None):
+        if initial_word is not None and not 0 <= initial_word <= 0xFFFFFFFF:
+            raise ValueError('Clock inversion initial word must fit 32 bits')
+        self.initial_word = initial_word
+        self.values = {} if initial_word is None else dict.fromkeys(self.offsets, initial_word)
+        self.reads = self.writes = 0
+
+    def read(self, offset, size):
+        if size != 4 or offset not in self.values:
+            raise UnsupportedRegister(f'Unknown clock inversion word {offset:#x}/{size}')
+        self.reads += 1
+        return self.values[offset]
+
+    def write(self, offset, size, value):
+        if size != 4 or offset not in self.offsets or not 0 <= value <= 0xFFFFFFFF:
+            raise UnsupportedRegister(f'Unsupported clock inversion write {offset:#x}/{value:#x}')
+        self.values[offset] = value
+        self.writes += 1
+
+    def state(self):
+        return dict(initial_word_hypothesis=self.initial_word, registers=self.values,
+                    reads=self.reads, writes=self.writes, physical_inversion_modeled=False)
+
+
 class MemoryRefreshRegisters:
     """Observed MPMC refresh programming; backing RAM has no retention model."""
     base = 0x80001000
@@ -326,7 +354,7 @@ class EarlyInterruptRegisters:
                                0xDC, 0xE0, 0xEC, 0xF0, 0xF4, 0xF8, 0xFC,
                                0x100, 0x114, 0x144, 0x148, 0x14C, 0x150, 0x228)
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -342,13 +370,16 @@ class EarlyInterruptRegisters:
         self.clock_boot = ClockBootControl(clock_boot_bits)
         self.pll = PLLRegisters(pll_initial_mode)
         self.mclk = MCLKRegisters(mclk_initial_word, mclk_divider_bits)
+        self.clock_inversion = ClockInversionRegisters(clock_inversion_word)
         self.pause_writes = self.pause_units = 0
         self.pause_last = None
 
     def write(self, offset, size, value):
         if size != 4 or offset % 4:
             raise UnsupportedRegister(f'Unsupported interrupt write {offset:#x}/{size}')
-        if offset in self.mclk.offsets:
+        if offset in self.clock_inversion.offsets:
+            self.clock_inversion.write(offset, size, value)
+        elif offset in self.mclk.offsets:
             self.mclk.write(offset, size, value)
         elif offset == 0x220 and 0 < value <= 0xFFFFFFFF:
             self.pause_writes += 1
@@ -383,6 +414,8 @@ class EarlyInterruptRegisters:
             raise UnsupportedRegister(f'Unknown interrupt write {offset:#x}')
 
     def read(self, offset, size):
+        if offset in self.clock_inversion.offsets:
+            return self.clock_inversion.read(offset, size)
         if offset in self.mclk.offsets:
             return self.mclk.read(offset, size)
         if offset in self.pll.offsets:
@@ -411,6 +444,7 @@ class EarlyInterruptRegisters:
         result['clock_boot'] = self.clock_boot.state()
         result['pll'] = self.pll.state()
         result['mclk'] = self.mclk.state()
+        result['clock_inversion'] = self.clock_inversion.state()
         result['clock_pause'] = dict(writes=self.pause_writes, total_requested_units=self.pause_units,
                                     last_value=self.pause_last, stall_modeled=False, units_calibrated=False)
         return result
