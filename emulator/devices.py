@@ -5,6 +5,32 @@ class UnsupportedRegister(ValueError):
     pass
 
 
+class MiscClockControl:
+    """Observed 9-bit clock control latch; no frequency/PLL/status simulation."""
+    def __init__(self, initial=None):
+        if initial is not None and not 0 <= initial <= 0x1FF:
+            raise ValueError('Misc clock initial value must fit nine bits')
+        self.initial = self.value = initial
+        self.reads = self.writes = 0
+
+    def read(self, size):
+        if size != 4 or self.value is None:
+            raise UnsupportedRegister('Unknown misc clock initial value or unsupported width')
+        self.reads += 1
+        return self.value
+
+    def write(self, size, value):
+        if size != 4 or value & ~0x1FF:
+            raise UnsupportedRegister('Unsupported misc clock control write')
+        self.value = value
+        self.writes += 1
+
+    def state(self):
+        return dict(initial_value_hypothesis=self.initial, value=self.value,
+                    reads=self.reads, writes=self.writes, frequencies_modeled=False,
+                    pll_lock_modeled=False)
+
+
 class GPIOConfigPort:
     """Observed TLMM index/config pair; no external levels or IRQ behavior."""
     def __init__(self):
@@ -93,7 +119,7 @@ class EarlyInterruptRegisters:
     base = 0x80000000
     size = 0x1000
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -104,11 +130,18 @@ class EarlyInterruptRegisters:
         self.gpio = GPIOConfigPort() if gpio_setup else None
         self.gpio_latches = {}
         self.gpio_drive = GPIODriveStrength(gpio_drive_reset) if gpio_setup else None
+        self.misc_clock = MiscClockControl(clock_misc_reset)
+        self.clock_latches = {}
 
     def write(self, offset, size, value):
         if size != 4 or offset % 4:
             raise UnsupportedRegister(f'Unsupported interrupt write {offset:#x}/{size}')
-        if self.gpio_drive and offset in self.gpio_drive.masks:
+        if offset == 0x228:
+            # clk_regime_init 0x0180FFBC writes a full software shadow here.
+            self.clock_latches[offset] = value
+        elif offset == 0x14:
+            self.misc_clock.write(size, value)
+        elif self.gpio_drive and offset in self.gpio_drive.masks:
             self.gpio_drive.write(offset, size, value)
         elif self.gpio and offset in (0x900, 0x904, 0x908, 0x90C, 0x910, 0x914, 0x918, 0x91C):
             self.gpio_latches[offset] = value
@@ -128,6 +161,10 @@ class EarlyInterruptRegisters:
             raise UnsupportedRegister(f'Unknown interrupt write {offset:#x}')
 
     def read(self, offset, size):
+        if size == 4 and offset in self.clock_latches:
+            return self.clock_latches[offset]
+        if offset == 0x14:
+            return self.misc_clock.read(size)
         if self.gpio_drive and offset in self.gpio_drive.masks:
             return self.gpio_drive.read(offset, size)
         if self.gpio and size == 4 and offset in self.gpio_latches:
@@ -142,6 +179,7 @@ class EarlyInterruptRegisters:
         if self.gpio:
             result['gpio_config'] = dict(**self.gpio.state(), register_latches=self.gpio_latches)
             result['gpio_drive'] = self.gpio_drive.state()
+        result['misc_clock'] = dict(**self.misc_clock.state(), register_latches=self.clock_latches)
         return result
 
 

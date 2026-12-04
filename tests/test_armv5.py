@@ -8,7 +8,7 @@ from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_CPSR, UC_ARM_REG_PC,
                                UC_ARM_REG_R0)
 from emulator.armv5 import enter_exception, cp_read, cp_write, classify_fault, effective_address
 from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedRegister,
-                              GPIOConfigPort, SecondaryGPIORegisters, GPIODriveStrength)
+                              GPIOConfigPort, SecondaryGPIORegisters, GPIODriveStrength, MiscClockControl)
 
 
 class ExceptionTests(unittest.TestCase):
@@ -137,6 +137,34 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_misc_clock_control_requires_initial_state_and_preserves_writes(self):
+        clock = MiscClockControl()
+        with self.assertRaises(UnsupportedRegister):
+            clock.read(4)
+        clock.write(4, 0x1FD)
+        self.assertEqual(clock.read(4), 0x1FD)
+        seeded = EarlyInterruptRegisters(clock_misc_reset=0x1FF)
+        self.assertEqual(seeded.read(0x14, 4), 0x1FF)
+        seeded.write(0x14, 4, seeded.read(0x14, 4) & 0x1F7)
+        self.assertEqual(seeded.read(0x14, 4), 0x1F7)
+        self.assertFalse(seeded.state()['misc_clock']['frequencies_modeled'])
+        with self.assertRaises(ValueError):
+            MiscClockControl(0x200)
+        with self.assertRaises(UnsupportedRegister):
+            clock.write(4, 0x200)
+        with self.assertRaises(UnsupportedRegister):
+            clock.read(2)
+        with self.assertRaises(UnsupportedRegister):
+            seeded.read(0x18, 4)
+        with self.assertRaises(UnsupportedRegister):
+            seeded.read(0x228, 4)
+        seeded.write(0x228, 4, 1)
+        self.assertEqual(seeded.read(0x228, 4), 1)
+        with self.assertRaises(UnsupportedRegister):
+            seeded.read(0x228, 2)
+        with self.assertRaises(UnsupportedRegister):
+            seeded.write(0x22C, 4, 0)
+
     def test_gpio_drive_requires_explicit_initial_state_and_masks_reserved_bits(self):
         unknown = GPIODriveStrength()
         with self.assertRaises(UnsupportedRegister):

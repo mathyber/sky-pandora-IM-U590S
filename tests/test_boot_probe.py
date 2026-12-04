@@ -202,6 +202,56 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(device.read(0xAAC, 4), 0x27777777)
         self.assertEqual(device.read(0xAE0, 4), 0x5777)
 
+    def test_original_clock_misc_oemsbl_and_amss_mask_sequences(self):
+        section = section_directory(self.firmware.data)['OEMSBL']
+        raw = self.firmware.data[section['offset']:section['offset']+section['size']]
+        code = b''.join(raw[i+0x800:i+0x20000] for i in range(0, len(raw), 0x20000))
+        device = EarlyInterruptRegisters(clock_misc_reset=0x1FF)
+        for thumb, begin, end, page, source, reg in (
+                (False, 0x94388, 0x94398, 0x94000, code[0x34000:0x35000], 5),
+                (True, 0x180FF06, 0x180FF10, 0x180F000, None, 4)):
+            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+            uc.mem_map(page, 0x1000)
+            if source is None:
+                segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+                source = self.firmware.data[segment.offset+page-segment.virtual:
+                                            segment.offset+page-segment.virtual+0x1000]
+            uc.mem_write(page, source)
+            def read(engine, offset, size, user):
+                return device.read(offset, size)
+            def write(engine, offset, size, value, user):
+                device.write(offset, size, value)
+            base = 0xFAD00000 if thumb else 0x80000000
+            uc.mmio_map(base, 0x1000, read, None, write, None)
+            uc.reg_write(UC_ARM_REG_R0+reg, base)
+            uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+            uc.emu_start(begin | int(thumb), end, count=10)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
+            self.assertEqual(device.read(0x14, 4), 0x1F5 if thumb else 0x1FD)
+
+    def test_clock_profile_zero_passes_to_next_unmodeled_register(self):
+        result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['instructions'], 3525812)
+        self.assertEqual(result['unsupported_register']['operation'], 'read')
+        self.assertEqual(result['unsupported_register']['address'], 0x80000000)
+        self.assertEqual(result['registers']['pc'], 0x180FFD6)
+        clock = result['interrupt_device']['misc_clock']
+        self.assertEqual(clock['initial_value_hypothesis'], 0)
+        self.assertEqual(clock['value'], 0)
+        self.assertEqual((clock['reads'], clock['writes']), (1, 1))
+        self.assertEqual(clock['register_latches'], {0x228: 1})
+        self.assertFalse(clock['frequencies_modeled'])
+        self.assertFalse(clock['pll_lock_modeled'])
+        self.assertTrue(any('0x80000014=0x0' in item for item in result['assumptions']))
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
+
     def test_shared_config_removes_config_fatal_and_reaches_pboot_check(self):
         result = probe(self.firmware, 2000000, 90, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,

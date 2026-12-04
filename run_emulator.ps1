@@ -3,7 +3,9 @@ param(
     [int]$Seconds = 150,
     [string]$Out = "analysis/early-boot.json",
     [ValidateRange(0, 7)]
-    [Nullable[int]]$GpioDriveReset = $null
+    [Nullable[int]]$GpioDriveReset = $null,
+    [ValidateRange(0, 511)]
+    [Nullable[int]]$ClockMiscReset = $null
 )
 $ErrorActionPreference = "Stop"
 $probePython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -16,7 +18,11 @@ try {
     if ($null -ne $GpioDriveReset) {
         $driveArgs = @("--gpio-drive-reset", "$GpioDriveReset")
     }
-    & $probePython -m emulator.run --instructions $Instructions --seconds $Seconds --ram 0x100000:0x100000 --bootinfo-ram --early-irq --timer-setup --exceptions --slow-counter --watchdog --diagnostics --boot-config --boot-pboot --boot-reset --gpio-setup @driveArgs --out $Out
+    $clockArgs = @()
+    if ($null -ne $ClockMiscReset) {
+        $clockArgs = @("--clock-misc-reset", "$ClockMiscReset")
+    }
+    & $probePython -m emulator.run --instructions $Instructions --seconds $Seconds --ram 0x100000:0x100000 --bootinfo-ram --early-irq --timer-setup --exceptions --slow-counter --watchdog --diagnostics --boot-config --boot-pboot --boot-reset --gpio-setup @driveArgs @clockArgs --out $Out
     $probeExitCode = $LASTEXITCODE
 } finally {
     Pop-Location
