@@ -3,33 +3,37 @@
 python -m emulator.run --out analysis/first-run.json
 """
 import argparse
-from collections import deque
+from collections import deque, Counter
 from dataclasses import asdict
 import json
 from pathlib import Path
 import time
 import struct
+from functools import lru_cache
 
 from capstone import Cs, CS_ARCH_ARM, CS_MODE_ARM, CS_MODE_THUMB
 from unicorn import (Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM,
                      UC_HOOK_CODE, UC_HOOK_MEM_INVALID, UC_HOOK_INTR)
 from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_PC,
-                               UC_ARM_REG_CPSR, UC_ARM_REG_R0)
+                               UC_ARM_REG_CPSR, UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR)
 from .firmware import Firmware
 from .devices import EarlyInterruptRegisters, SlowCounter, UnsupportedRegister
 from .armv5 import enter_exception, effective_address
+from .bootinfo import BootInfo
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False):
     if limit <= 0 or seconds <= 0:
         raise ValueError("Execution budgets must be positive")
     uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+    bootinfo = BootInfo(firmware) if bootinfo_ram else None
     # Map only ELF-described physical memory, rounded to backend page boundaries.
     pages = set()
     for s in firmware.segments:
         pages.update(range(s.physical & ~4095, (s.physical+s.memory_size+4095) & ~4095, 4096))
-    for start, size in ram_regions:
+    extra_regions = list(ram_regions) + (bootinfo.ram_regions() if bootinfo else [])
+    for start, size in extra_regions:
         if start % 4096 or size <= 0 or size % 4096 or start < 0 or start+size > 2**32:
             raise ValueError('RAM must be positive, page aligned, within ARM32')
         pages.update(range(start, start+size, 4096))
@@ -61,8 +65,16 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                   additional_ram_hypotheses=list(ram_regions),
                   stop="instruction_budget", unmapped=None)
     report['mmio'] = []
+    if bootinfo:
+        report['bootinfo'] = bootinfo.summary()
     report['exceptions'] = []
-    report['assumptions'].append('Exception delivery: SVC and proven translation faults only' if exceptions else 'CPU exceptions stop execution')
+    exception_counts = Counter()
+    exception_tail = deque(maxlen=32)
+    report['executed_entries'] = []
+    entries = {s.virtual for s in firmware.segments if s.file_size}
+    seen_entries = set()
+    component_names = {item['entry']: item['name'] for item in bootinfo.components} if bootinfo else {}
+    report['assumptions'].append('Exception delivery: SVC and proven translation/domain faults only' if exceptions else 'CPU exceptions stop execution')
     if timer_setup and not early_irq:
         raise ValueError('Timer setup requires the early register window')
     irq = EarlyInterruptRegisters(timer_setup=timer_setup) if early_irq else None
@@ -82,6 +94,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             except UnsupportedRegister as error:
                 event['error'] = str(error)
                 report['stop'] = 'unsupported_register'
+                report['unsupported_register'] = event
                 engine.emu_stop()
                 value = 0
             if len(report['mmio']) < 256:
@@ -96,6 +109,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             except UnsupportedRegister as error:
                 event['error'] = str(error)
                 report['stop'] = 'unsupported_register'
+                report['unsupported_register'] = event
                 engine.emu_stop()
             if len(report['mmio']) < 256:
                 report['mmio'].append(event)
@@ -109,6 +123,11 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     decoders = {False: Cs(CS_ARCH_ARM, CS_MODE_ARM), True: Cs(CS_ARCH_ARM, CS_MODE_THUMB)}
     for decoder in decoders.values():
         decoder.detail = True
+
+    @lru_cache(maxsize=16384)
+    def decode_instruction(raw, address, thumb):
+        # Bytes remain in the key: self-modifying guest code cannot reuse stale decoding.
+        return next(decoders[thumb].disasm(raw, address), None)
     last_instruction = None
     resume_exception = False
     started = time.monotonic()
@@ -135,6 +154,11 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     def instruction(engine, address, size, _):
         nonlocal last_instruction
         report['instructions'] += 1
+        if address in entries and address not in seen_entries:
+            seen_entries.add(address)
+            report['executed_entries'].append(dict(pc=address, instruction_count=report['instructions'],
+                                                   mode=engine.reg_read(UC_ARM_REG_CPSR) & 31,
+                                                   component=component_names.get(address)))
         thumb = bool(engine.reg_read(UC_ARM_REG_CPSR) & 32)
         try:
             physical = instruction_physical(address)
@@ -144,7 +168,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             report['observer_error'] = str(error)
             engine.emu_stop()
             return
-        insn = next(decoders[thumb].disasm(raw, address), None)
+        insn = decode_instruction(raw, address, thumb)
         last_instruction = insn
         item = dict(pc=address, physical=physical, bytes=raw.hex(), thumb=thumb,
                     instruction=(insn.mnemonic+' '+insn.op_str) if insn else 'unknown')
@@ -175,14 +199,26 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['fault_registers'] = dict(status=cp(5), address=cp(6))
         if exceptions:
             try:
-                if len(report['exceptions']) >= 128:
-                    raise ValueError('Exception delivery budget exceeded')
                 event = enter_exception(engine, number, last_instruction)
-                report['exceptions'].append(event)
+                exception_counts[number] += 1
+                exception_tail.append(event)
+                if len(report['exceptions']) < 128:
+                    report['exceptions'].append(event)
                 resume_exception = True
                 report['stop'] = 'instruction_budget'
             except (UcError, ValueError) as error:
                 report['exception_adapter_error'] = str(error)
+                try:
+                    address = engine.reg_read(UC_ARM_REG_PC) if number == 3 else effective_address(engine, last_instruction)
+                    location = (cp(2) & 0xFFFFC000) + (address >> 20)*4
+                    desc = struct.unpack('<I', engine.mem_read(location, 4))[0]
+                    report['unhandled_fault'] = dict(address=address, first_descriptor=desc,
+                                                     descriptor_address=location, domain_access=cp(3))
+                    if desc & 3 == 1:
+                        loc2 = (desc & 0xFFFFFC00) + ((address >> 12) & 255)*4
+                        report['unhandled_fault']['second_descriptor'] = struct.unpack('<I', engine.mem_read(loc2, 4))[0]
+                except (UcError, ValueError, AttributeError):
+                    pass
         engine.emu_stop()
 
     uc.hook_add(UC_HOOK_CODE, instruction)
@@ -192,6 +228,9 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     try:
         begin = firmware.entry_physical
         while report['instructions'] < limit:
+            if time.monotonic() - started >= seconds:
+                report['stop'] = 'time_budget'
+                break
             resume_exception = False
             uc.emu_start(begin, 0xFFFFFFFF, count=limit-report['instructions'])
             if not resume_exception:
@@ -202,6 +241,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         if report['stop'] == 'instruction_budget':
             report['stop'] = 'backend_error'
     report['elapsed_seconds'] = time.monotonic() - started
+    report['exception_counts'] = dict(exception_counts)
+    report['exception_tail'] = list(exception_tail)
     if irq:
         report['interrupt_device'] = irq.state()
     if counter:
@@ -209,7 +250,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     report['cp15'] = dict(control=cp(1), translation_table=cp(2), domain_access=cp(3))
     report['trace_tail'] = list(trace)
     report['registers'] = {f'r{i}': uc.reg_read(UC_ARM_REG_R0+i) for i in range(13)}
-    report['registers'].update(pc=uc.reg_read(UC_ARM_REG_PC), cpsr=uc.reg_read(UC_ARM_REG_CPSR))
+    report['registers'].update(pc=uc.reg_read(UC_ARM_REG_PC), cpsr=uc.reg_read(UC_ARM_REG_CPSR),
+                               sp=uc.reg_read(UC_ARM_REG_SP), lr=uc.reg_read(UC_ARM_REG_LR))
     return report
 
 
@@ -223,14 +265,15 @@ def main():
                         help='Explicit extra physical RAM hypothesis; integers support 0x')
     parser.add_argument('--early-irq', action='store_true', help='Enable inferred early interrupt setup registers')
     parser.add_argument('--timer-setup', action='store_true', help='Accept observed timer setup write only; requires --early-irq')
-    parser.add_argument('--exceptions', action='store_true', help='Deliver SVC and proven ARMv5 translation aborts to guest vectors')
+    parser.add_argument('--exceptions', action='store_true', help='Deliver SVC and proven ARMv5 translation/domain aborts to guest vectors')
     parser.add_argument('--slow-counter', action='store_true', help='Enable inferred free-running counter with uncalibrated instruction clock')
+    parser.add_argument('--bootinfo-ram', action='store_true', help='Map RAM pools inferred from the v7 bootinfo stream')
     args = parser.parse_args()
     path = args.firmware or next(Path('sky-pandora-sources').rglob('*.pdl'))
     regions = [tuple(int(v, 0) for v in item.split(':')) for item in args.ram]
     if any(len(region) != 2 for region in regions):
         parser.error('--ram requires ADDRESS:SIZE')
-    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter)
+    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
     print(f"Stop: {result['stop']}; instructions: {result['instructions']}; PC: {result['registers']['pc']:#x}")

@@ -4,7 +4,7 @@ Unicorn 2.1.4 reports an exception index but does not perform architectural
 exception entry or populate ARM926 fault registers for the guest handler.
 """
 import struct
-from capstone.arm import ARM_OP_MEM
+from capstone.arm import ARM_OP_MEM, ARM_OP_REG, ARM_INS_LDM, ARM_INS_STM, ARM_INS_POP, ARM_INS_PUSH
 from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_PC, UC_ARM_REG_SP,
                                UC_ARM_REG_LR, UC_ARM_REG_CPSR, UC_ARM_REG_SPSR)
 
@@ -18,7 +18,35 @@ def cp_write(uc, crn, value, opc2=0):
 
 
 def effective_address(uc, insn):
-    """Single immediate-offset load/store only; reject other forms explicitly."""
+    """Immediate loads/stores and stack lists contained in one permission subpage."""
+    # ARM single-register POP aliases a post-indexed LDR. Unicorn reports the
+    # fault before writeback; retry must see the original SP.
+    if insn.id in (ARM_INS_POP, ARM_INS_PUSH) and insn.operands and all(op.type == ARM_OP_REG for op in insn.operands):
+        stack = uc.reg_read(UC_ARM_REG_SP)
+        size = len(insn.operands)*4
+        first = stack if insn.id == ARM_INS_POP else (stack-size) & 0xFFFFFFFF
+        # Within one ARMv5 1-KiB permission subpage, the first transfer is the
+        # faulting one. Crossing subpages could require partial-transfer state.
+        if first >> 10 != (first+size-1) >> 10:
+            raise ValueError('Stack transfer crosses a permission subpage')
+        return first
+    if insn.id in (ARM_INS_LDM, ARM_INS_STM) and len(insn.operands) > 1:
+        if not all(op.type == ARM_OP_REG for op in insn.operands):
+            raise ValueError('Unsupported multiple-transfer operands')
+        name = insn.reg_name(insn.operands[0].reg)
+        aliases = {'sb': 9, 'sl': 10, 'fp': 11, 'ip': 12}
+        if name in aliases:
+            base = uc.reg_read(UC_ARM_REG_R0+aliases[name])
+        elif name == 'sp':
+            base = uc.reg_read(UC_ARM_REG_SP)
+        elif name.startswith('r') and name[1:].isdigit():
+            base = uc.reg_read(UC_ARM_REG_R0+int(name[1:]))
+        else:
+            raise ValueError('Unsupported multiple-transfer base')
+        size = (len(insn.operands)-1)*4
+        if base >> 10 != (base+size-1) >> 10:
+            raise ValueError('Multiple transfer crosses a permission subpage')
+        return base
     if not insn.mnemonic.startswith(('ldr', 'str')) or insn.writeback:
         raise ValueError('Fault address decoding supports single non-writeback loads/stores only')
     memory = [op.mem for op in insn.operands if op.type == ARM_OP_MEM]
@@ -41,24 +69,30 @@ def effective_address(uc, insn):
     return (base + mem.disp) & 0xFFFFFFFF
 
 
-def translation_fault(uc, address):
-    """Return ARMv5 translation FSR only when the page tables prove that fault."""
+def classify_fault(uc, address):
+    """Classify translation/domain faults from guest descriptors and DACR."""
     if not cp_read(uc, 1) & 1:
         raise ValueError('Cannot classify an abort with MMU disabled')
     l1 = (cp_read(uc, 2) & 0xFFFFC000) + (address >> 20)*4
     desc = struct.unpack('<I', uc.mem_read(l1, 4))[0]
     if desc & 3 == 0:
         return dict(status=5, descriptor_address=l1, descriptor=desc)
+    domain = (desc >> 5) & 15
+    domain_access = (cp_read(uc, 3) >> (domain*2)) & 3
+    if domain_access in (0, 2):
+        code = 9 if desc & 3 == 2 else 11
+        return dict(status=code | (domain << 4), descriptor_address=l1,
+                    descriptor=desc, domain=domain, domain_access=domain_access)
     if desc & 3 == 1:
         l2 = (desc & 0xFFFFFC00) + ((address >> 12) & 255)*4
         leaf = struct.unpack('<I', uc.mem_read(l2, 4))[0]
         if leaf & 3 == 0:
             return dict(status=7 | ((desc >> 1) & 0xF0), descriptor_address=l2, descriptor=leaf)
-    raise ValueError('Abort is not a supported page-table translation fault')
+    raise ValueError('Abort is not a supported translation/domain fault')
 
 
 def enter_exception(uc, number, instruction=None):
-    """Route SVC / proven translation aborts to original guest vectors."""
+    """Route SVC / proven translation or domain aborts to original guest vectors."""
     pc = uc.reg_read(UC_ARM_REG_PC)
     old = uc.reg_read(UC_ARM_REG_CPSR)
     control = cp_read(uc, 1)
@@ -69,7 +103,7 @@ def enter_exception(uc, number, instruction=None):
         if number == 4 and instruction is None:
             raise ValueError('Data abort requires the decoded faulting instruction')
         address = pc if number == 3 else effective_address(uc, instruction)
-        fault = translation_fault(uc, address)
+        fault = classify_fault(uc, address)
         event.update(fault, fault_address=address)
         if number == 4:
             cp_write(uc, 5, fault['status'])

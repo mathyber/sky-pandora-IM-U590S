@@ -6,6 +6,7 @@ from pathlib import Path
 import unittest
 from emulator.firmware import Firmware
 from emulator.run import probe
+from emulator.bootinfo import BootInfo
 
 
 class BootProbeTests(unittest.TestCase):
@@ -51,6 +52,26 @@ class BootProbeTests(unittest.TestCase):
         self.assertTrue(any(event['number'] == 2 for event in result['exceptions']))
         self.assertEqual(result['interrupt_device']['enable'], [0, 8])
         self.assertEqual(result['interrupt_device']['timer_control'], 2)
+        self.assertTrue(result['payload_verified'])
+
+    def test_bootinfo_memory_starts_naming_quartz_and_amss(self):
+        info = BootInfo(self.firmware)
+        self.assertEqual(info.offset, 0x3169000)
+        self.assertEqual(info.end, 0x316BA60)
+        self.assertEqual(len(info.records), 474)
+        self.assertIn((0x32E8000, 0x1000), info.ram_regions())
+        result = probe(self.firmware, 2000000, 90, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['unsupported_register']['address'], 0x8000540C)
+        self.assertEqual(result['unsupported_register']['value'], 1)
+        self.assertEqual(result['registers']['pc'], 0x1B4DFE2)
+        self.assertEqual([item['component'] for item in result['executed_entries'] if item['component']],
+                         ['ig_naming', 'quartz_servers', 'AMSS'])
+        self.assertGreater(sum(result['exception_counts'].values()), 128)
+        self.assertEqual(len(result['exceptions']), 128)
+        self.assertEqual(result['additional_ram_hypotheses'], [(0x100000, 0x100000)])
         self.assertTrue(result['payload_verified'])
 
 

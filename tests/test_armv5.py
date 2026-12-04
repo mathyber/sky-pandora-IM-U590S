@@ -1,12 +1,12 @@
 """Architectural exception banking and real guest return, without phone firmware."""
 import struct
 import unittest
-from capstone import Cs, CS_ARCH_ARM, CS_MODE_ARM
+from capstone import Cs, CS_ARCH_ARM, CS_MODE_ARM, CS_MODE_THUMB
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM
 from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_CPSR, UC_ARM_REG_PC,
                                UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_SPSR,
                                UC_ARM_REG_R0)
-from emulator.armv5 import enter_exception, cp_read, cp_write, translation_fault
+from emulator.armv5 import enter_exception, cp_read, cp_write, classify_fault, effective_address
 from emulator.devices import EarlyInterruptRegisters, SlowCounter, UnsupportedRegister
 
 
@@ -65,7 +65,41 @@ class ExceptionTests(unittest.TestCase):
         cp_write(uc, 2, 0x4000)
         cp_write(uc, 1, cp_read(uc, 1) | 1)
         uc.mem_write(0x4000+0xE00*4, struct.pack('<I', 0x8000 | (3 << 5) | 1))
-        self.assertEqual(translation_fault(uc, 0xE0001234)['status'], 0x37)
+        cp_write(uc, 3, 1 << (3*2))
+        self.assertEqual(classify_fault(uc, 0xE0001234)['status'], 0x37)
+
+    def test_domain_abort_on_pop_preserves_dacr_and_original_user_stack(self):
+        uc = self.uc
+        cp_write(uc, 2, 0x4000)
+        cp_write(uc, 1, cp_read(uc, 1) | 1)
+        uc.mem_write(0x4000+0xE00*4, struct.pack('<I', 0x8000 | (15 << 5) | 1))
+        cp_write(uc, 3, 0x10000001)  # domain 14 enabled, domain 15 disabled
+        uc.reg_write(UC_ARM_REG_CPSR, 0x20000010)
+        uc.reg_write(UC_ARM_REG_SP, 0xE0001F00)
+        uc.reg_write(UC_ARM_REG_PC, 0x1000)
+        decoder = Cs(CS_ARCH_ARM, CS_MODE_ARM)
+        decoder.detail = True
+        insn = next(decoder.disasm(bytes.fromhex('0600bde8'), 0x1000))
+        event = enter_exception(uc, 4, insn)
+        self.assertEqual(event['fault_address'], 0xE0001F00)
+        self.assertEqual(cp_read(uc, 5), 0xFB)
+        self.assertEqual(cp_read(uc, 3), 0x10000001)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x20000010)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_SP), 0xE0001F00)
+
+    def test_conditional_arm_and_thumb_multiple_transfer_addresses(self):
+        uc = self.uc
+        uc.reg_write(UC_ARM_REG_R0, 0x10003000)
+        uc.reg_write(UC_ARM_REG_R0+1, 0x10004000)
+        arm = Cs(CS_ARCH_ARM, CS_MODE_ARM)
+        thumb = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
+        arm.detail = thumb.detail = True
+        store = next(arm.disasm(bytes.fromhex('0c50a028'), 0x1000))
+        load = next(thumb.disasm(bytes.fromhex('01c9'), 0x2000))
+        self.assertEqual(effective_address(uc, store), 0x10003000)
+        self.assertEqual(effective_address(uc, load), 0x10004000)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 0x10003000)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_R0+1), 0x10004000)
 
 
 class RegisterTests(unittest.TestCase):
