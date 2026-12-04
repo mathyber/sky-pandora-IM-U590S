@@ -1,1 +1,4 @@
 /sky-pandora-sources
+/analysis/
+/.venv/
+__pycache__/
