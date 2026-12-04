@@ -8,7 +8,8 @@ from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_CPSR, UC_ARM_REG_PC,
                                UC_ARM_REG_R0)
 from emulator.armv5 import enter_exception, cp_read, cp_write, classify_fault, effective_address
 from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedRegister,
-                              GPIOConfigPort, SecondaryGPIORegisters, GPIODriveStrength, MiscClockControl)
+                              GPIOConfigPort, SecondaryGPIORegisters, GPIODriveStrength, MiscClockControl,
+                              ClockBootControl, AuxiliaryClockInit)
 
 
 class ExceptionTests(unittest.TestCase):
@@ -137,6 +138,46 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_auxiliary_clock_init_does_not_invent_status_or_repeat_operations(self):
+        device = AuxiliaryClockInit()
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0, 4, 0xFFFFFFFF)
+        self.assertEqual(device.read(0, 4), 0)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0, 4)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0, 4, 0)
+        device.write(0, 4, 0xFFFFFFFF)
+        self.assertEqual(device.state()['written_value'], 0xFFFFFFFF)
+        self.assertFalse(device.state()['reset_value_known'])
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0, 4)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0, 4, 0xFFFFFFFF)
+
+    def test_clock_boot_profile_is_bounded_and_unknown_by_default(self):
+        clock = ClockBootControl()
+        with self.assertRaises(UnsupportedRegister):
+            clock.read(0, 4)
+        clock.write(4, 4, 0xFFFFFFFF)
+        self.assertEqual(clock.read(4, 4), 0xFFFFFFFF)
+        for invalid in (-1, 1, 0x80000000):
+            with self.assertRaises(ValueError):
+                ClockBootControl(invalid)
+        profile = ClockBootControl(0x160000)
+        self.assertEqual(profile.read(0, 4), 0x160000)
+        self.assertEqual(profile.read(4, 4), 0)
+        for offset, size, value in ((8, 4, 0), (0, 2, 0), (0, 4, 0x100000000)):
+            with self.assertRaises(UnsupportedRegister):
+                profile.write(offset, size, value)
+        device = EarlyInterruptRegisters(clock_boot_bits=0)
+        device.write(0, 4, 0x7FE9FFFF)
+        device.write(4, 4, 0x3FFFF)
+        self.assertEqual(device.read(0, 4), 0x7FE9FFFF)
+        self.assertEqual(device.read(4, 4), 0x3FFFF)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(8, 4)
+
     def test_misc_clock_control_requires_initial_state_and_preserves_writes(self):
         clock = MiscClockControl()
         with self.assertRaises(UnsupportedRegister):

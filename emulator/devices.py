@@ -31,6 +31,66 @@ class MiscClockControl:
                     pll_lock_modeled=False)
 
 
+class ClockBootControl:
+    """Observed clock words; initial retained bits are an explicit profile."""
+    retained_mask = 0x00160000
+
+    def __init__(self, retained_bits=None):
+        if retained_bits is not None and (retained_bits < 0 or retained_bits & ~self.retained_mask):
+            raise ValueError('Clock boot bits must fit mask 0x00160000')
+        self.initial_bits = retained_bits
+        # AMSS masks word 0 before use. Word 4's first read is overwritten by
+        # an immediate literal load; zero is a representative, not measured reset.
+        self.values = {} if retained_bits is None else {0: retained_bits, 4: 0, 0x158: 0}
+        self.reads = self.writes = 0
+
+    def read(self, offset, size):
+        if size != 4 or offset not in self.values:
+            raise UnsupportedRegister(f'Unknown clock boot word {offset:#x}/{size}')
+        self.reads += 1
+        return self.values[offset]
+
+    def write(self, offset, size, value):
+        if size != 4 or offset not in (0, 4, 0x158) or not 0 <= value <= 0xFFFFFFFF:
+            raise UnsupportedRegister(f'Unsupported clock boot write {offset:#x}/{value:#x}')
+        self.values[offset] = value
+        self.writes += 1
+
+    def state(self):
+        return dict(retained_bits_hypothesis=self.initial_bits, retained_mask=self.retained_mask,
+                    initial_word4_representative=0 if self.initial_bits is not None else None,
+                    initial_word158_representative=0 if self.initial_bits is not None else None,
+                    registers=self.values, reads=self.reads, writes=self.writes,
+                    frequencies_modeled=False, pll_lock_modeled=False)
+
+
+class AuxiliaryClockInit:
+    """Only the observed discarded-read/full-write sequence in clk_regime_init."""
+    base = 0x90005000
+    size = 0x1000
+
+    def __init__(self):
+        self.reads = self.writes = 0
+        self.value = None
+
+    def read(self, offset, size):
+        if offset != 0 or size != 4 or self.reads or self.writes:
+            raise UnsupportedRegister('Unsupported auxiliary clock-init read')
+        self.reads += 1
+        return 0  # immediately discarded by original ASR, not hardware status
+
+    def write(self, offset, size, value):
+        if offset != 0 or size != 4 or value != 0xFFFFFFFF or self.writes or self.reads != 1:
+            raise UnsupportedRegister('Unsupported auxiliary clock-init write')
+        self.value = value
+        self.writes += 1
+
+    def state(self):
+        return dict(discarded_initial_read_representative=0, reset_value_known=False,
+                    reads=self.reads, writes=self.writes, written_value=self.value,
+                    hardware_effects_modeled=False)
+
+
 class GPIOConfigPort:
     """Observed TLMM index/config pair; no external levels or IRQ behavior."""
     def __init__(self):
@@ -119,7 +179,7 @@ class EarlyInterruptRegisters:
     base = 0x80000000
     size = 0x1000
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -132,12 +192,15 @@ class EarlyInterruptRegisters:
         self.gpio_drive = GPIODriveStrength(gpio_drive_reset) if gpio_setup else None
         self.misc_clock = MiscClockControl(clock_misc_reset)
         self.clock_latches = {}
+        self.clock_boot = ClockBootControl(clock_boot_bits)
 
     def write(self, offset, size, value):
         if size != 4 or offset % 4:
             raise UnsupportedRegister(f'Unsupported interrupt write {offset:#x}/{size}')
-        if offset == 0x228:
-            # clk_regime_init 0x0180FFBC writes a full software shadow here.
+        if offset in (0, 4, 0x158):
+            self.clock_boot.write(offset, size, value)
+        elif offset in (0x10, 0xAC, 0xB0, 0x228):
+            # Full writes in clk_regime_init; no generated status or frequency.
             self.clock_latches[offset] = value
         elif offset == 0x14:
             self.misc_clock.write(size, value)
@@ -161,6 +224,8 @@ class EarlyInterruptRegisters:
             raise UnsupportedRegister(f'Unknown interrupt write {offset:#x}')
 
     def read(self, offset, size):
+        if offset in (0, 4, 0x158):
+            return self.clock_boot.read(offset, size)
         if size == 4 and offset in self.clock_latches:
             return self.clock_latches[offset]
         if offset == 0x14:
@@ -180,6 +245,7 @@ class EarlyInterruptRegisters:
             result['gpio_config'] = dict(**self.gpio.state(), register_latches=self.gpio_latches)
             result['gpio_drive'] = self.gpio_drive.state()
         result['misc_clock'] = dict(**self.misc_clock.state(), register_latches=self.clock_latches)
+        result['clock_boot'] = self.clock_boot.state()
         return result
 
 

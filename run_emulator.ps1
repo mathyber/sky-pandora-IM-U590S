@@ -5,7 +5,9 @@ param(
     [ValidateRange(0, 7)]
     [Nullable[int]]$GpioDriveReset = $null,
     [ValidateRange(0, 511)]
-    [Nullable[int]]$ClockMiscReset = $null
+    [Nullable[int]]$ClockMiscReset = $null,
+    [ValidateRange(0, 1441792)]
+    [Nullable[int]]$ClockBootBits = $null
 )
 $ErrorActionPreference = "Stop"
 $probePython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -21,6 +23,9 @@ try {
     $clockArgs = @()
     if ($null -ne $ClockMiscReset) {
         $clockArgs = @("--clock-misc-reset", "$ClockMiscReset")
+    }
+    if ($null -ne $ClockBootBits) {
+        $clockArgs += @("--clock-boot-bits", "$ClockBootBits")
     }
     & $probePython -m emulator.run --instructions $Instructions --seconds $Seconds --ram 0x100000:0x100000 --bootinfo-ram --early-irq --timer-setup --exceptions --slow-counter --watchdog --diagnostics --boot-config --boot-pboot --boot-reset --gpio-setup @driveArgs @clockArgs --out $Out
     $probeExitCode = $LASTEXITCODE
