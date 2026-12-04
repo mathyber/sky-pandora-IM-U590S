@@ -214,6 +214,7 @@ class AuxiliaryClockInit:
         self.reads = self.writes = 0
         self.value = None
         self.initial_read = self.initial_written = False
+        self.clear_read = self.clear_written = False
         self.control94_bits = control94_bits
         self.control90_bits = control90_bits
         self.parameters = {} if control94_bits is None else {0x94: control94_bits}
@@ -221,7 +222,13 @@ class AuxiliaryClockInit:
             self.parameters[0x90] = control90_bits
         self.switch_commands = []
 
-    def read(self, offset, size):
+    def read(self, offset, size, discarded_clear=False):
+        if discarded_clear:
+            if offset != 0 or size != 4 or not self.initial_written or self.clear_read:
+                raise UnsupportedRegister('Unsupported discarded auxiliary clock clear read')
+            self.clear_read = True
+            self.reads += 1
+            return 0  # representative only; original store uses r6, not loaded r1
         if size == 4 and offset in self.parameters and offset != 0xBC:
             self.reads += 1
             return self.parameters[offset]
@@ -245,6 +252,11 @@ class AuxiliaryClockInit:
             self.parameters[offset] = value
             self.writes += 1
             return
+        if offset == 0 and size == 4 and value == 0 and self.clear_read and not self.clear_written:
+            self.clear_written = True
+            self.value = value
+            self.writes += 1
+            return
         if offset != 0 or size != 4 or value != 0xFFFFFFFF or self.initial_written or not self.initial_read:
             raise UnsupportedRegister('Unsupported auxiliary clock-init write')
         self.initial_written = True
@@ -253,12 +265,40 @@ class AuxiliaryClockInit:
 
     def state(self):
         return dict(discarded_initial_read_representative=0, reset_value_known=False,
+                    discarded_clear_read_representative=0, clear_read=self.clear_read,
+                    clear_written=self.clear_written,
                     reads=self.reads, writes=self.writes, written_value=self.value,
                     programmed_registers=self.parameters,
                     control94_bits_hypothesis=self.control94_bits,
                     control94_preserved_mask=self.control94_mask, switch_commands=self.switch_commands,
                     control90_bits_hypothesis=self.control90_bits, control90_preserved_mask=self.control90_mask,
                     hardware_effects_modeled=False)
+
+
+class ClockGateInit:
+    """One discarded read and full write in clk_regime_config_cgc; no gate status."""
+    base = 0x90004000
+    size = 0x1000
+
+    def __init__(self):
+        self.reads = self.writes = 0
+
+    def read(self, offset, size):
+        if (offset, size) != (0xD08, 4) or self.reads or self.writes:
+            raise UnsupportedRegister('Unknown clock-gate register read')
+        self.reads += 1
+        return 0  # overwritten by MOVS r1,#1 before the original STR
+
+    def write(self, offset, size, value):
+        if (offset, size, value) != (0xD08, 4, 1) or not self.reads or self.writes:
+            raise UnsupportedRegister('Unknown clock-gate register write')
+        self.writes += 1
+
+    def state(self):
+        return dict(reads=self.reads, writes=self.writes,
+                    discarded_initial_read_representative=0,
+                    written_value=1 if self.writes else None,
+                    reset_value_known=False, gate_effects_modeled=False)
 
 
 class GPIOConfigPort:

@@ -458,6 +458,57 @@ class BootProbeTests(unittest.TestCase):
             self.assertEqual(writes, expected_writes)
             self.assertEqual(device.parameters[0x90], old & 0x18FFFF)
 
+    def test_original_cgc_init_overwrites_loaded_word_before_store(self):
+        page = 0x180F000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        for old in (0, 0xFFFFFFFF):
+            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+            uc.mem_map(page, 0x1000)
+            uc.mem_write(page, code)
+            writes = []
+            def read(engine, offset, size, user):
+                self.assertEqual((offset, size), (0xD08, 4))
+                return old
+            def write(engine, offset, size, value, user):
+                writes.append((offset, size, value))
+            uc.mmio_map(0xFB804000, 0x1000, read, None, write, None)
+            uc.reg_write(UC_ARM_REG_R0+2, 0xFB804D00)
+            uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+            uc.emu_start(0x180F29B, 0x180F2A2, count=4)
+            self.assertEqual(writes, [(0xD08, 4, 1)])
+            self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x180F2A2)
+
+    def test_original_auxiliary_clear_store_is_independent_of_loaded_word(self):
+        page = 0x56C000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        for old in (0, 0xFFFFFFFF):
+            for lock_state in (0, 3):
+                uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+                uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+                uc.mem_map(page, 0x1000)
+                uc.mem_write(page, code)
+                writes = []
+                def read(engine, offset, size, user):
+                    self.assertEqual((offset, size), (0, 4))
+                    return old
+                def write(engine, offset, size, value, user):
+                    writes.append((offset, size, value))
+                uc.mmio_map(0xFB805000, 0x1000, read, None, write, None)
+                uc.reg_write(UC_ARM_REG_R0+5, 0xFB805000)
+                uc.reg_write(UC_ARM_REG_R0+6, 0)
+                uc.reg_write(UC_ARM_REG_R0, lock_state)
+                uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                # Four original instructions: LDR, STR, CMP, conditional branch.
+                uc.emu_start(0x56C72B, 0, count=4)
+                self.assertEqual(writes, [(0, 4, 0)])
+                self.assertEqual(uc.reg_read(UC_ARM_REG_PC),
+                                 0x56C732 if lock_state == 0 else 0x56C6FC)
+
     def test_original_clock_inversion_enable_and_disable_use_exact_masks(self):
         page = 0x180F000
         segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
@@ -487,7 +538,7 @@ class BootProbeTests(unittest.TestCase):
                     self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
                     self.assertEqual(device.read(offset, 4), (old & mask) | (bit if enable else 0))
 
-    def test_clock_inversion_profile_reaches_auxiliary_control_revisit(self):
+    def test_clock_inversion_profile_passes_clear_and_reaches_cgc_preserved_word(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
                        slow_counter=True, bootinfo_ram=True, watchdog=True,
@@ -496,10 +547,17 @@ class BootProbeTests(unittest.TestCase):
                        clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
                        mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
                        clock_inversion_word=0)
-        self.assertEqual(result['stop'], 'unsupported_register')
-        self.assertEqual(result['unsupported_register']['address'], 0x90005000)
-        self.assertEqual(result['unsupported_register']['operation'], 'read')
-        self.assertEqual(result['registers']['pc'], 0x56C72A)
+        self.assertEqual(result['stop'], 'unmapped_memory')
+        self.assertEqual(result['unmapped']['address'], 0x90000494)
+        self.assertEqual(result['unmapped']['instruction']['instruction'], 'ldr r1, [r5, #0x14]')
+        self.assertEqual(result['registers']['pc'], 0x180F2B0)
+        self.assertEqual(result['instructions'], 3532479)
+        self.assertTrue(result['auxiliary_clock_init']['clear_written'])
+        self.assertEqual(result['auxiliary_clock_init']['written_value'], 0)
+        self.assertEqual(result['clock_gate_init']['written_value'], 1)
+        self.assertEqual((result['clock_gate_init']['reads'], result['clock_gate_init']['writes']), (1, 1))
+        self.assertTrue(any('0x56C72A' in item for item in result['assumptions']))
+        self.assertTrue(any('0x90004D08' in item for item in result['assumptions']))
         device = result['interrupt_device']['clock_inversion']
         self.assertEqual(device['registers'], {0x124: 0x400000, 0x128: 0x40})
         self.assertEqual((device['reads'], device['writes']), (2, 2))

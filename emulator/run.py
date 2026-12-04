@@ -18,10 +18,10 @@ from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_PC,
                                UC_ARM_REG_CPSR, UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR)
 from .firmware import Firmware
 from .devices import (EarlyInterruptRegisters, SlowCounter, SecondaryGPIORegisters,
-                      AuxiliaryClockInit, MemoryRefreshRegisters, UnsupportedRegister)
+                      AuxiliaryClockInit, ClockGateInit, MemoryRefreshRegisters, UnsupportedRegister)
 from .armv5 import enter_exception, effective_address
 from .bootinfo import BootInfo
-from .bootstrap import prepare_shared_configuration
+from .bootstrap import prepare_shared_configuration, S0189128_SHA
 from .display import DisplayTrace
 
 DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
@@ -114,6 +114,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     irq = EarlyInterruptRegisters(timer_setup=timer_setup, gpio_setup=gpio_setup, gpio_drive_reset=gpio_drive_reset, clock_misc_reset=clock_misc_reset, clock_boot_bits=clock_boot_bits, pll_initial_mode=pll_initial_mode, mclk_initial_word=mclk_initial_word, mclk_divider_bits=mclk_divider_bits, clock_inversion_word=clock_inversion_word) if early_irq else None
     secondary_gpio = SecondaryGPIORegisters() if gpio_setup else None
     auxiliary_clock = AuxiliaryClockInit(aux_clock94_bits, aux_clock90_bits) if clock_boot_bits is not None else None
+    clock_gate = ClockGateInit() if clock_boot_bits is not None and firmware.sha256 == S0189128_SHA else None
     memory_refresh = MemoryRefreshRegisters() if mclk_initial_word is not None else None
     if watchdog and not slow_counter:
         raise ValueError('Watchdog service requires the slow counter register window')
@@ -150,7 +151,13 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             event = dict(operation='read', address=device.base+offset, size=size,
                          pc=engine.reg_read(UC_ARM_REG_PC))
             try:
-                value = device.read(offset, size)
+                if device is clock_gate and event['pc'] != 0x180F29A:
+                    raise UnsupportedRegister('Clock-gate read outside verified discarded-load site')
+                if (device is auxiliary_clock and event['pc'] == 0x56C72A
+                        and firmware.sha256 == S0189128_SHA):
+                    value = device.read(offset, size, discarded_clear=True)
+                else:
+                    value = device.read(offset, size)
                 event['value'] = value
             except UnsupportedRegister as error:
                 event['error'] = str(error)
@@ -166,6 +173,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             event = dict(operation='write', address=device.base+offset, size=size,
                          value=value, pc=engine.reg_read(UC_ARM_REG_PC))
             try:
+                if device is clock_gate and event['pc'] != 0x180F2A0:
+                    raise UnsupportedRegister('Clock-gate write outside verified full-store site')
                 device.write(offset, size, value)
             except UnsupportedRegister as error:
                 event['error'] = str(error)
@@ -177,7 +186,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
 
         uc.mmio_map(device.base, device.size, io_read, None, io_write, None)
 
-    for device in (irq, counter, secondary_gpio, auxiliary_clock, memory_refresh):
+    for device in (irq, counter, secondary_gpio, auxiliary_clock, clock_gate, memory_refresh):
         if device:
             attach_device(device)
     trace = deque(maxlen=64)
@@ -354,10 +363,16 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['secondary_gpio'] = secondary_gpio.state()
     if auxiliary_clock:
         report['auxiliary_clock_init'] = auxiliary_clock.state()
+        if auxiliary_clock.clear_read:
+            report['assumptions'].append('Zero representative for auxiliary clock read at verified S0189128 PC 0x56C72A; following clear store and branch do not depend on the loaded word; hardware read value remains unknown')
     if memory_refresh:
         report['memory_refresh'] = memory_refresh.state()
         if memory_refresh.writes:
             report['assumptions'].append('MPMC refresh programming recorded; physical DRAM intervals and retention not modeled')
+    if clock_gate:
+        report['clock_gate_init'] = clock_gate.state()
+        if clock_gate.reads:
+            report['assumptions'].append('Zero representative for discarded 0x90004D08 read at verified S0189128 PC 0x180F29A; hardware gate effects not modeled')
     if counter:
         report['slow_counter'] = counter.state()
     if boot_reset:
