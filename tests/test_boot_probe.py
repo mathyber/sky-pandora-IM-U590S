@@ -37,6 +37,22 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(result['registers']['pc'], 0xF0012F88)
         self.assertTrue(result['cp15']['control'] & 1)
 
+    def test_original_exception_handlers_reach_user_component(self):
+        result = probe(self.firmware, 200000, 30, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True, slow_counter=True)
+        self.assertEqual(result['stop'], 'unmapped_memory')
+        self.assertEqual(result['unmapped']['address'], 0x0A860000)
+        self.assertEqual(result['registers']['pc'], 0xB000ABA8)
+        self.assertEqual(result['registers']['cpsr'] & 31, 0x10)
+        self.assertEqual(result['instructions'], 111751)
+        self.assertEqual(result['exceptions'][0]['fault_address'], 0xE0001F34)
+        self.assertEqual(result['exceptions'][0]['vector'], 0xFFFF0010)
+        self.assertTrue(any(event['number'] == 3 for event in result['exceptions']))
+        self.assertTrue(any(event['number'] == 2 for event in result['exceptions']))
+        self.assertEqual(result['interrupt_device']['enable'], [0, 8])
+        self.assertEqual(result['interrupt_device']['timer_control'], 2)
+        self.assertTrue(result['payload_verified'])
+
 
 if __name__ == '__main__':
     unittest.main()
