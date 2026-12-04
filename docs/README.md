@@ -9,6 +9,7 @@
 - [Карта bootinfo и запуск ig_naming, quartz_servers, AMSS](BOOTINFO_MEMORY_RU.md).
 - [Watchdog и диагностика отсутствующего boot config](AMSS_BOOT_CONFIG_RU.md).
 - [Восстановление boot config из CONFIG/QCSBL и следующая проверка](BOOTSTRAP_CONFIG_RESTORE_RU.md).
+- [Восстановление Progressive Boot Block и следующая остановка AMSS](PROGRESSIVE_BOOT_RESTORE_RU.md).
 - [Ранее составленное досье](../Pantech_IM-U590S_research.md).
 
 **Наблюдение** означает непосредственно прочитанные данные. **Вывод** — их интерпретацию с указанным основанием. **Предположение** — гипотезу, которую ещё нужно проверить. **Не установлено** — отсутствие достаточных данных. Характеристики чипсета не равнозначны характеристикам конкретного телефона.

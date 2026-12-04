@@ -7,7 +7,7 @@ import unittest
 from emulator.firmware import Firmware
 from emulator.run import probe
 from emulator.bootinfo import BootInfo
-from emulator.bootstrap import configuration_table, section_directory
+from emulator.bootstrap import configuration_table, progressive_boot_table, section_directory
 import hashlib
 import struct
 
@@ -104,6 +104,20 @@ class BootProbeTests(unittest.TestCase):
                          '2336ca1c3ef4be5ca724bec2a22dcfd34caf9e3250690a84208427758a5ac51e')
         self.assertGreater(metadata['parser_instructions'], 1000)
 
+    def test_original_qcsbl_builds_progressive_elf_metadata(self):
+        table, metadata = progressive_boot_table(self.firmware)
+        self.assertEqual(len(table), 0x8994)
+        self.assertEqual(struct.unpack_from('<5I', table),
+                         (0xEFBEADDE, 0x98765432, 5, 19, 0xF0000000))
+        self.assertEqual(hashlib.sha256(table).hexdigest(),
+                         '985e2d379d4f569dc9df3eae937329dc6d3966d908f569ed00ec06081c71a1b3')
+        self.assertEqual(metadata['builder_instructions'], 489)
+        for i, segment in enumerate(self.firmware.segments):
+            fields = struct.unpack_from('<8I', table, 20+32*i)
+            self.assertEqual(fields[:7], (segment.flags, segment.offset-self.firmware.base,
+                             segment.virtual, segment.physical, segment.file_size,
+                             segment.memory_size, segment.flags))
+
     def test_shared_config_removes_config_fatal_and_reaches_pboot_check(self):
         result = probe(self.firmware, 2000000, 90, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -117,6 +131,20 @@ class BootProbeTests(unittest.TestCase):
         messages = [item['text'] for event in result['guest_diagnostics'] for item in event['strings']]
         self.assertTrue(any('Progressive Boot Block not found in Shared Segment' in value for value in messages))
         self.assertFalse(any('Shared segment for Config data not found' in value for value in messages))
+        self.assertTrue(result['payload_verified'])
+
+    def test_progressive_block_passes_old_fatal_and_reaches_null_write(self):
+        result = probe(self.firmware, 2500000, 120, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True)
+        self.assertEqual(result['stop'], 'cpu_exception')
+        self.assertEqual(result['instructions'], 2312936)
+        self.assertEqual(result['registers']['pc'], 0x2B1F260)
+        self.assertEqual(result['registers']['r1'], 0)
+        self.assertEqual(result['trace_tail'][-1]['instruction'], 'str r0, [r1]')
+        self.assertEqual(result['boot_configuration']['progressive_boot']['lookup_status'], 0)
+        self.assertFalse(result['guest_diagnostics'])
         self.assertTrue(result['payload_verified'])
 
 

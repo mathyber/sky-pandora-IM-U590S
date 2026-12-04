@@ -1,6 +1,6 @@
 param(
-    [int]$Instructions = 2000000,
-    [int]$Seconds = 45,
+    [int]$Instructions = 5000000,
+    [int]$Seconds = 150,
     [string]$Out = "analysis/early-boot.json"
 )
 $ErrorActionPreference = "Stop"
@@ -10,7 +10,7 @@ if (-not (Test-Path -LiteralPath $probePython)) {
 }
 Push-Location $PSScriptRoot
 try {
-    & $probePython -m emulator.run --instructions $Instructions --seconds $Seconds --ram 0x100000:0x100000 --bootinfo-ram --early-irq --timer-setup --exceptions --slow-counter --watchdog --diagnostics --boot-config --out $Out
+    & $probePython -m emulator.run --instructions $Instructions --seconds $Seconds --ram 0x100000:0x100000 --bootinfo-ram --early-irq --timer-setup --exceptions --slow-counter --watchdog --diagnostics --boot-config --boot-pboot --out $Out
     $probeExitCode = $LASTEXITCODE
 } finally {
     Pop-Location

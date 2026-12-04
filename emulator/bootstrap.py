@@ -5,7 +5,7 @@ This is a bounded pre-ELF preparation, not emulation of the entire boot chain.
 import hashlib
 import struct
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE
-from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_R0, UC_ARM_REG_SP,
+from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_SP,
                                UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_CPSR)
 
 S0189128_SHA = '9175746281764279dbcebf778cdc296c3b30716c0c4682eb0a579c6fe97107a2'
@@ -74,7 +74,53 @@ def configuration_table(firmware):
                        assumption='CONFIG records presented to original parser from the partition start; hardware loader not executed')
 
 
-def prepare_shared_configuration(engine, firmware):
+def progressive_boot_table(firmware):
+    """Execute QCSBL's direct-memory ELF path; no emulated NAND reads/hashes."""
+    if firmware.sha256 != S0189128_SHA:
+        raise ValueError('Progressive bootstrap requires verified S0189128')
+    qcsbl = section_directory(firmware.data)['QCSBL']
+    code = firmware.data[qcsbl['offset']+0x800:qcsbl['offset']+0x800+0xB084]
+    engine = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    engine.ctl_set_cpu_model(UC_CPU_ARM_926)
+    engine.mem_map(0x40000, 0x20000)
+    engine.mem_write(0x40000, code)
+    engine.mem_map(0x100000, 0x2000)
+    engine.mem_write(0x100000, firmware.data[firmware.base:firmware.base+0x2000])
+    engine.mem_map(0x200000, 0x2000)
+    # QCSBL loader state: output block pointer and directly accessible ELF base.
+    engine.mem_write(0x4AF98, struct.pack('<I', 0x4BF48))
+    engine.mem_write(0x4B088+0x58, struct.pack('<I', 0x100000))
+    engine.reg_write(UC_ARM_REG_R0, 0x100000)
+    engine.reg_write(UC_ARM_REG_R1, 1)
+    engine.reg_write(UC_ARM_REG_SP, 0x201000)
+    engine.reg_write(UC_ARM_REG_LR, 0x50000)
+    engine.reg_write(UC_ARM_REG_CPSR, 0xD3)
+    count = [0]
+    def instruction(*_):
+        count[0] += 1
+    engine.hook_add(UC_HOOK_CODE, instruction)
+    engine.emu_start(0x41D00, 0x50000, count=50000)
+    if engine.reg_read(UC_ARM_REG_PC) != 0x50000 or engine.reg_read(UC_ARM_REG_R0) != 1:
+        raise ValueError('Original QCSBL progressive block builder did not succeed')
+    table = bytes(engine.mem_read(0x4BF48, 0x8994))
+    expected_header = (0xEFBEADDE, 0x98765432, 5, len(firmware.segments), firmware.entry_virtual)
+    if struct.unpack_from('<5I', table) != expected_header:
+        raise ValueError('Progressive header does not match the input ELF')
+    elf = struct.unpack_from('<16sHHIIIIIHHHHHH', firmware.data, firmware.base)
+    if elf[10] != len(firmware.segments) or elf[5]+elf[9]*elf[10] > 0x2000:
+        raise ValueError('Unsupported ELF program header arrangement')
+    for i in range(elf[10]):
+        kind, off, va, pa, fs, ms, flags, alignment = struct.unpack_from(
+            '<8I', firmware.data, firmware.base+elf[5]+elf[9]*i)
+        if struct.unpack_from('<8I', table, 20+32*i) != (flags, off, va, pa, fs, ms, flags, alignment):
+            raise ValueError(f'Progressive segment {i} does not match ELF')
+    return table, dict(builder_entry=0x41D00, builder_instructions=count[0],
+                       table_size=len(table), table_sha256=hashlib.sha256(table).hexdigest(),
+                       segment_count=elf[10], entry=firmware.entry_virtual,
+                       assumption='Original QCSBL direct-memory ELF path; NAND reads and post-load hash population not reproduced')
+
+
+def prepare_shared_configuration(engine, firmware, progressive=False):
     table, metadata = configuration_table(firmware)
     scratch, shared, shared_size = 0x7FFF0000, 0x032DC000, 0xB000
     context = engine.context_save()
@@ -108,6 +154,18 @@ def prepare_shared_configuration(engine, firmware):
                         payload_address=segment+0x14, lookup_status=status,
                         segment_header=bytes(engine.mem_read(segment, 0x14)).hex(),
                         preparation='Original AMSS init/alloc/get_data; observed magic+payload copy; CPU context restored')
+        if progressive:
+            pboot, details = progressive_boot_table(firmware)
+            call(0x02145604, [9, len(pboot)+0x10, 0, output])
+            psegment = struct.unpack('<I', engine.mem_read(output, 4))[0]
+            if not shared <= psegment <= shared+shared_size-len(pboot)-0x10:
+                raise ValueError('Progressive segment allocation outside shared memory')
+            engine.mem_write(psegment+0x10, pboot)
+            status = call(0x021455B4, [9, output])
+            if status != 0 or struct.unpack('<I', engine.mem_read(output, 4))[0] != psegment:
+                raise ValueError('Original AMSS lookup rejected progressive block')
+            details.update(segment=psegment, payload_address=psegment+0x10, lookup_status=status)
+            metadata['progressive_boot'] = details
     finally:
         engine.context_restore(context)
         engine.mem_unmap(scratch, 0x10000)
