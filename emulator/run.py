@@ -20,12 +20,13 @@ from .firmware import Firmware
 from .devices import EarlyInterruptRegisters, SlowCounter, UnsupportedRegister
 from .armv5 import enter_exception, effective_address
 from .bootinfo import BootInfo
+from .bootstrap import prepare_shared_configuration
 
 DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
                     0x02DE71BC: 'AMSS terminal routine (inferred)'}
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False):
     if limit <= 0 or seconds <= 0:
         raise ValueError("Execution budgets must be positive")
     uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -68,6 +69,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                   additional_ram_hypotheses=list(ram_regions),
                   stop="instruction_budget", unmapped=None)
     report['mmio'] = []
+    if boot_config:
+        report['boot_configuration'] = prepare_shared_configuration(uc, firmware)
     report['guest_diagnostics'] = []
     if diagnostics and firmware.sha256 != '9175746281764279dbcebf778cdc296c3b30716c0c4682eb0a579c6fe97107a2':
         raise ValueError('Diagnostic hook addresses require the verified S0189128 image')
@@ -318,12 +321,13 @@ def main():
     parser.add_argument('--bootinfo-ram', action='store_true', help='Map RAM pools inferred from the v7 bootinfo stream')
     parser.add_argument('--watchdog', action='store_true', help='Accept observed dog.c watchdog service writes without simulating expiry')
     parser.add_argument('--diagnostics', action='store_true', help='Read-only message snapshots at verified S0189128 diagnostic sites')
+    parser.add_argument('--boot-config', action='store_true', help='Reconstruct shared config using original QCSBL and AMSS helper code')
     args = parser.parse_args()
     path = args.firmware or next(Path('sky-pandora-sources').rglob('*.pdl'))
     regions = [tuple(int(v, 0) for v in item.split(':')) for item in args.ram]
     if any(len(region) != 2 for region in regions):
         parser.error('--ram requires ADDRESS:SIZE')
-    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics)
+    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
     print(f"Stop: {result['stop']}; instructions: {result['instructions']}; PC: {result['registers']['pc']:#x}")

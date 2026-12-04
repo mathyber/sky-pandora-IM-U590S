@@ -7,6 +7,9 @@ import unittest
 from emulator.firmware import Firmware
 from emulator.run import probe
 from emulator.bootinfo import BootInfo
+from emulator.bootstrap import configuration_table, section_directory
+import hashlib
+import struct
 
 
 class BootProbeTests(unittest.TestCase):
@@ -85,6 +88,35 @@ class BootProbeTests(unittest.TestCase):
         messages = [item['text'] for event in result['guest_diagnostics'] for item in event['strings']]
         self.assertTrue(any('[ERROR_FATAL]' in value and 'boot_cfg_table.c 180' in value
                             and 'Shared segment for Config data not found' in value for value in messages))
+        self.assertTrue(result['payload_verified'])
+
+    def test_original_qcsbl_builds_configuration_from_config_section(self):
+        sections = section_directory(self.firmware.data)
+        self.assertEqual(len(sections), 9)
+        self.assertEqual(sections['CONFIG']['offset'], 0xE720000)
+        self.assertEqual(sections['QCSBL']['offset'], 0xE740000)
+        self.assertEqual(sections['OEMSBL']['offset'], 0xE760000)
+        table, metadata = configuration_table(self.firmware)
+        self.assertEqual(len(table), 0x630)
+        self.assertEqual(struct.unpack_from('<I', table)[0], 1)
+        self.assertEqual(struct.unpack_from('<I', table, 0xDC)[0], 170)
+        self.assertEqual(hashlib.sha256(table).hexdigest(),
+                         '2336ca1c3ef4be5ca724bec2a22dcfd34caf9e3250690a84208427758a5ac51e')
+        self.assertGreater(metadata['parser_instructions'], 1000)
+
+    def test_shared_config_removes_config_fatal_and_reaches_pboot_check(self):
+        result = probe(self.firmware, 2000000, 90, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True)
+        self.assertEqual(result['stop'], 'self_branch')
+        self.assertEqual(result['registers']['pc'], 0x2DE71D4)
+        self.assertEqual(result['instructions'], 1645992)
+        self.assertEqual(result['boot_configuration']['segment'], 0x32DC018)
+        self.assertEqual(result['boot_configuration']['lookup_status'], 0)
+        messages = [item['text'] for event in result['guest_diagnostics'] for item in event['strings']]
+        self.assertTrue(any('Progressive Boot Block not found in Shared Segment' in value for value in messages))
+        self.assertFalse(any('Shared segment for Config data not found' in value for value in messages))
         self.assertTrue(result['payload_verified'])
 
 
