@@ -171,16 +171,30 @@ class AuxiliaryClockInit:
     """Observed init sequence and explicitly programmed clock parameter words."""
     base = 0x90005000
     size = 0x1000
-    parameter_offsets = (0x48, 0x4C, 0x50, 0x54)
+    parameter_offsets = (0x10, 0x14, 0x18, 0x1C, 0x20, 0x24,
+                         0x28, 0x2C, 0x30, 0x34, 0x38, 0x3C, 0x40, 0x44,
+                         0x48, 0x4C, 0x50, 0x54, 0x58, 0x5C, 0x60, 0x64, 0x68,
+                         0x8C, 0x90, 0x94, 0xAC, 0xB0, 0xBC)
+    control94_mask = 0x3FF3FFFF
+    control90_mask = 0x0018FFFF
 
-    def __init__(self):
+    def __init__(self, control94_bits=None, control90_bits=None):
+        if control94_bits is not None and (control94_bits < 0 or control94_bits & ~self.control94_mask):
+            raise ValueError('Auxiliary clock 0x94 bits must fit mask 0x3FF3FFFF')
+        if control90_bits is not None and (control90_bits < 0 or control90_bits & ~self.control90_mask):
+            raise ValueError('Auxiliary clock 0x90 bits must fit mask 0x0018FFFF')
         self.reads = self.writes = 0
         self.value = None
         self.initial_read = self.initial_written = False
-        self.parameters = {}
+        self.control94_bits = control94_bits
+        self.control90_bits = control90_bits
+        self.parameters = {} if control94_bits is None else {0x94: control94_bits}
+        if control90_bits is not None:
+            self.parameters[0x90] = control90_bits
+        self.switch_commands = []
 
     def read(self, offset, size):
-        if size == 4 and offset in self.parameters:
+        if size == 4 and offset in self.parameters and offset != 0xBC:
             self.reads += 1
             return self.parameters[offset]
         if offset != 0 or size != 4 or self.initial_read or self.initial_written:
@@ -191,6 +205,15 @@ class AuxiliaryClockInit:
 
     def write(self, offset, size, value):
         if size == 4 and offset in self.parameter_offsets and 0 <= value <= 0xFFFFFFFF:
+            if offset == 0x94 and value & 0xC0000000:
+                raise UnsupportedRegister('Unsupported high auxiliary clock 0x94 bits')
+            if offset == 0x90 and value & ~0x7FFFFF:
+                raise UnsupportedRegister('Unsupported high auxiliary clock 0x90 bits')
+            if offset == 0xBC:
+                if value not in (0, 1):
+                    raise UnsupportedRegister('Unsupported auxiliary clock switch command')
+                if len(self.switch_commands) < 64:
+                    self.switch_commands.append(value)
             self.parameters[offset] = value
             self.writes += 1
             return
@@ -204,6 +227,9 @@ class AuxiliaryClockInit:
         return dict(discarded_initial_read_representative=0, reset_value_known=False,
                     reads=self.reads, writes=self.writes, written_value=self.value,
                     programmed_registers=self.parameters,
+                    control94_bits_hypothesis=self.control94_bits,
+                    control94_preserved_mask=self.control94_mask, switch_commands=self.switch_commands,
+                    control90_bits_hypothesis=self.control90_bits, control90_preserved_mask=self.control90_mask,
                     hardware_effects_modeled=False)
 
 
@@ -294,6 +320,11 @@ class EarlyInterruptRegisters:
     """
     base = 0x80000000
     size = 0x1000
+    # Full ROM/RAM-sourced writes in clk_regime_init 0x018103B4..0x01810480.
+    clock_parameter_offsets = (0x10, 0xA4, 0xA8, 0xAC, 0xB0, 0xB4, 0xB8, 0xBC,
+                               0xC0, 0xC4, 0xC8, 0xCC, 0xD0, 0xD4, 0xD8,
+                               0xDC, 0xE0, 0xEC, 0xF0, 0xF4, 0xF8, 0xFC,
+                               0x100, 0x114, 0x144, 0x148, 0x14C, 0x150, 0x228)
 
     def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None):
         if gpio_drive_reset is not None and not gpio_setup:
@@ -327,7 +358,7 @@ class EarlyInterruptRegisters:
             self.pll.write(offset, size, value)
         elif offset in (0, 4, 0x158):
             self.clock_boot.write(offset, size, value)
-        elif offset in (0x10, 0xAC, 0xB0, 0x228):
+        elif offset in self.clock_parameter_offsets:
             # Full writes in clk_regime_init; no generated status or frequency.
             self.clock_latches[offset] = value
         elif offset == 0x14:

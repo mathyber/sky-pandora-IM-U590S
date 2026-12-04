@@ -394,6 +394,100 @@ class BootProbeTests(unittest.TestCase):
                 self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
                 self.assertEqual(device.mclk.values[0x118], (old & 0x3FFFFFC0) | 0x2A)
 
+    def test_original_aux_clock94_updates_preserve_the_documented_mask(self):
+        page = 0x1810000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        for old in (0, 0xFFFFFFFF):
+            device = AuxiliaryClockInit(old & 0x3FF3FFFF)
+            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+            uc.mem_map(page, 0x1000)
+            uc.mem_write(page, code)
+            reads = []
+            def read(engine, offset, size, user):
+                value = device.read(offset, size)
+                reads.append(offset)
+                return old if len(reads) == 1 else value
+            def write(engine, offset, size, value, user):
+                device.write(offset, size, value)
+            uc.mmio_map(0xFB805000, 0x1000, read, None, write, None)
+            uc.reg_write(UC_ARM_REG_R0+7, 0xFB805080)
+            for begin, end in ((0x1810110, 0x1810118), (0x1810128, 0x1810136)):
+                uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                uc.emu_start(begin | 1, end, count=10)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
+            self.assertEqual(reads, [0x94, 0x94])
+            self.assertEqual(device.parameters[0x94], (old & 0x3FF3FFFF) | 0x40000)
+
+    def test_original_aux_clock90_sequence_preserves_net_mask(self):
+        page = 0x1810000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        for old in (0, 0xFFFFFFFF):
+            device = AuxiliaryClockInit(control90_bits=old & 0x18FFFF)
+            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+            uc.mem_map(page, 0x1000)
+            uc.mem_write(page, code)
+            reads, writes = [], []
+            def read(engine, offset, size, user):
+                value = device.read(offset, size)
+                reads.append(offset)
+                return old if len(reads) == 1 else value
+            def write(engine, offset, size, value, user):
+                device.write(offset, size, value)
+                writes.append(value)
+            uc.mmio_map(0xFB805000, 0x1000, read, None, write, None)
+            uc.reg_write(UC_ARM_REG_R0+7, 0xFB805080)
+            for begin, end in ((0x18102E2, 0x18102EA), (0x18102F6, 0x1810304),
+                               (0x1810310, 0x1810316), (0x1810322, 0x181032A),
+                               (0x1810336, 0x181033E)):
+                uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                uc.emu_start(begin | 1, end, count=10)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
+            expected = old & 0x3FFFFF
+            expected_writes = [expected]
+            expected = (expected & 0x5FFFFF) | 0x200000
+            expected_writes.append(expected)
+            for mask in (0x5FFFFF, 0x7BFFFF, 0x7CFFFF):
+                expected &= mask
+                expected_writes.append(expected)
+            self.assertEqual(writes, expected_writes)
+            self.assertEqual(device.parameters[0x90], old & 0x18FFFF)
+
+    def test_aux_clock_zero_profiles_program_both_banks_before_next_unknown_source(self):
+        result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['instructions'], 3530824)
+        self.assertEqual(result['unsupported_register']['operation'], 'read')
+        self.assertEqual(result['unsupported_register']['address'], 0x80000124)
+        self.assertEqual(result['registers']['pc'], 0x180F838)
+        aux = result['auxiliary_clock_init']
+        self.assertEqual((aux['reads'], aux['writes']), (14, 48))
+        self.assertEqual(aux['control94_bits_hypothesis'], 0)
+        self.assertEqual(aux['control90_bits_hypothesis'], 0)
+        self.assertEqual(aux['programmed_registers'][0x94], 0x140000)
+        self.assertEqual(aux['programmed_registers'][0x90], 0)
+        self.assertEqual(aux['switch_commands'], [1, 0])
+        self.assertEqual(len(aux['programmed_registers']), 29)
+        self.assertFalse(aux['hardware_effects_modeled'])
+        main = result['interrupt_device']['misc_clock']['register_latches']
+        for offset, value in ((0xA4, 492306432), (0xA8, 357171476), (0xB4, 14810111),
+                               (0xB8, 4242538772), (0xC0, 180), (0x100, 20)):
+            self.assertEqual(main[offset], value)
+        self.assertFalse(result['display_trace']['events'])
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
+
     def test_mclk_divider_zero_profile_returns_and_programs_aux_params(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,

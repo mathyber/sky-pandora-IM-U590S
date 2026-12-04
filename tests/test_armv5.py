@@ -263,7 +263,46 @@ class RegisterTests(unittest.TestCase):
         with self.assertRaises(UnsupportedRegister):
             device.read(0x94, 4)
         with self.assertRaises(UnsupportedRegister):
-            device.write(0x58, 4, 0)
+            device.write(0x04, 4, 0)
+        device.write(0x8C, 4, 0)
+        device.write(0x58, 4, 0)
+        self.assertEqual(device.read(0x8C, 4), 0)
+        self.assertEqual(device.read(0x58, 4), 0)
+
+    def test_auxiliary_clock94_profile_preserves_only_explicit_bits(self):
+        strict = AuxiliaryClockInit()
+        with self.assertRaises(UnsupportedRegister):
+            strict.read(0x94, 4)
+        for invalid in (-1, 0x40000, 0x80000, 0xC0000000):
+            with self.assertRaises(ValueError):
+                AuxiliaryClockInit(invalid)
+        device = AuxiliaryClockInit(0x3FF3FFFF)
+        self.assertEqual(device.read(0x94, 4), 0x3FF3FFFF)
+        device.write(0x94, 4, 0x3FF7FFFF)
+        self.assertEqual(device.read(0x94, 4), 0x3FF7FFFF)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0x94, 4, 0x80000000)
+        device.write(0xBC, 4, 1)
+        device.write(0xBC, 4, 0)
+        self.assertEqual(device.state()['switch_commands'], [1, 0])
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0xBC, 4)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0xBC, 4, 2)
+
+    def test_auxiliary_clock90_profile_is_unknown_by_default(self):
+        strict = AuxiliaryClockInit(0)
+        with self.assertRaises(UnsupportedRegister):
+            strict.read(0x90, 4)
+        for invalid in (-1, 0x10000, 0x200000, 0x80000000):
+            with self.assertRaises(ValueError):
+                AuxiliaryClockInit(control90_bits=invalid)
+        device = AuxiliaryClockInit(control90_bits=0x18FFFF)
+        self.assertEqual(device.read(0x90, 4), 0x18FFFF)
+        device.write(0x90, 4, 0x200000)
+        self.assertEqual(device.read(0x90, 4), 0x200000)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0x90, 4, 0x800000)
 
     def test_clock_boot_profile_is_bounded_and_unknown_by_default(self):
         clock = ClockBootControl()
@@ -315,6 +354,10 @@ class RegisterTests(unittest.TestCase):
             seeded.read(0x228, 2)
         with self.assertRaises(UnsupportedRegister):
             seeded.write(0x22C, 4, 0)
+        with self.assertRaises(UnsupportedRegister):
+            seeded.read(0xA4, 4)
+        seeded.write(0xA4, 4, 0x1D580000)
+        self.assertEqual(seeded.read(0xA4, 4), 0x1D580000)
 
     def test_gpio_drive_requires_explicit_initial_state_and_masks_reserved_bits(self):
         unknown = GPIODriveStrength()

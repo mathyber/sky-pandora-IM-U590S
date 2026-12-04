@@ -11,7 +11,9 @@ param(
     [ValidateRange(0, 15)]
     [Nullable[int]]$PllInitialMode = $null,
     [Nullable[uint32]]$MclkInitialWord = $null,
-    [Nullable[uint32]]$MclkDividerBits = $null
+    [Nullable[uint32]]$MclkDividerBits = $null,
+    [Nullable[uint32]]$AuxClock94Bits = $null,
+    [Nullable[uint32]]$AuxClock90Bits = $null
 )
 $ErrorActionPreference = "Stop"
 $probePython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -39,6 +41,12 @@ try {
     }
     if ($null -ne $MclkDividerBits) {
         $clockArgs += @("--mclk-divider-bits", "$MclkDividerBits")
+    }
+    if ($null -ne $AuxClock94Bits) {
+        $clockArgs += @("--aux-clock94-bits", "$AuxClock94Bits")
+    }
+    if ($null -ne $AuxClock90Bits) {
+        $clockArgs += @("--aux-clock90-bits", "$AuxClock90Bits")
     }
     & $probePython -m emulator.run --instructions $Instructions --seconds $Seconds --ram 0x100000:0x100000 --bootinfo-ram --early-irq --timer-setup --exceptions --slow-counter --watchdog --diagnostics --boot-config --boot-pboot --boot-reset --gpio-setup @driveArgs @clockArgs --out $Out
     $probeExitCode = $LASTEXITCODE
