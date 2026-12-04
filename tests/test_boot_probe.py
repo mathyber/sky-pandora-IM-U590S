@@ -2,6 +2,7 @@
 
 No copyrighted firmware is bundled. Tests skip when the matching image is absent.
 """
+import os
 from pathlib import Path
 import unittest
 from emulator.firmware import Firmware
@@ -16,6 +17,11 @@ import struct
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM
 from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_R0, UC_ARM_REG_CPSR,
                                UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC)
+
+
+# Full boot runs take 1-2 minutes each; enable with SKY_SLOW_TESTS=1.
+slow = unittest.skipUnless(os.environ.get('SKY_SLOW_TESTS') == '1',
+                           'slow full-boot run; set SKY_SLOW_TESTS=1')
 
 
 class BootProbeTests(unittest.TestCase):
@@ -63,6 +69,7 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(result['interrupt_device']['timer_control'], 2)
         self.assertTrue(result['payload_verified'])
 
+    @slow
     def test_bootinfo_memory_starts_naming_quartz_and_amss(self):
         info = BootInfo(self.firmware)
         self.assertEqual(info.offset, 0x3169000)
@@ -83,6 +90,7 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(result['additional_ram_hypotheses'], [(0x100000, 0x100000)])
         self.assertTrue(result['payload_verified'])
 
+    @slow
     def test_watchdog_passes_to_original_missing_config_diagnostic(self):
         result = probe(self.firmware, 2000000, 90, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -626,6 +634,7 @@ class BootProbeTests(unittest.TestCase):
                     self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
                     self.assertEqual(device.read(offset, 4), (old & mask) | (bit if enable else 0))
 
+    @slow
     def test_aux_clock04_profile_sets_bit_one_and_reaches_interrupt_shadow_write(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -648,6 +657,7 @@ class BootProbeTests(unittest.TestCase):
         self.assertFalse(result['guest_diagnostics'])
         self.assertTrue(result['payload_verified'])
 
+    @slow
     def test_cgc_profile_passes_all_banks_and_reaches_next_unknown_control(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -675,6 +685,7 @@ class BootProbeTests(unittest.TestCase):
         self.assertFalse(result['guest_diagnostics'])
         self.assertTrue(result['payload_verified'])
 
+    @slow
     def test_clock_inversion_profile_passes_clear_and_reaches_cgc_preserved_word(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -702,6 +713,7 @@ class BootProbeTests(unittest.TestCase):
         self.assertFalse(result['display_trace']['events'])
         self.assertTrue(result['payload_verified'])
 
+    @slow
     def test_aux_clock_zero_profiles_program_both_banks_before_next_unknown_source(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -732,6 +744,7 @@ class BootProbeTests(unittest.TestCase):
         self.assertFalse(result['guest_diagnostics'])
         self.assertTrue(result['payload_verified'])
 
+    @slow
     def test_mclk_divider_zero_profile_returns_and_programs_aux_params(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -780,6 +793,7 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x1FB1BAE)
         self.assertEqual(device.state()['programmed_value'], 29)
 
+    @slow
     def test_mclk_zero_profile_programs_switch_and_reports_display_progress(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -807,6 +821,7 @@ class BootProbeTests(unittest.TestCase):
         self.assertFalse(result['guest_diagnostics'])
         self.assertTrue(result['payload_verified'])
 
+    @slow
     def test_pll_off_profile_programs_three_banks_before_unmodeled_clock_word(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -839,6 +854,7 @@ class BootProbeTests(unittest.TestCase):
         self.assertFalse(result['guest_diagnostics'])
         self.assertTrue(result['payload_verified'])
 
+    @slow
     def test_clock_boot_profile_max_reaches_unmodeled_pll_word(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -862,6 +878,7 @@ class BootProbeTests(unittest.TestCase):
         self.assertFalse(result['guest_diagnostics'])
         self.assertTrue(result['payload_verified'])
 
+    @slow
     def test_clock_profile_zero_passes_to_next_unmodeled_register(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -884,6 +901,7 @@ class BootProbeTests(unittest.TestCase):
         self.assertFalse(result['guest_diagnostics'])
         self.assertTrue(result['payload_verified'])
 
+    @slow
     def test_shared_config_removes_config_fatal_and_reaches_pboot_check(self):
         result = probe(self.firmware, 2000000, 90, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -899,6 +917,7 @@ class BootProbeTests(unittest.TestCase):
         self.assertFalse(any('Shared segment for Config data not found' in value for value in messages))
         self.assertTrue(result['payload_verified'])
 
+    @slow
     def test_progressive_block_passes_old_fatal_and_reaches_null_write(self):
         result = probe(self.firmware, 2500000, 120, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -913,6 +932,7 @@ class BootProbeTests(unittest.TestCase):
         self.assertFalse(result['guest_diagnostics'])
         self.assertTrue(result['payload_verified'])
 
+    @slow
     def test_reset_segment_passes_null_write_and_reaches_new_hardware(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -930,6 +950,7 @@ class BootProbeTests(unittest.TestCase):
         self.assertFalse(result['guest_diagnostics'])
         self.assertTrue(result['payload_verified'])
 
+    @slow
     def test_gpio_setup_configures_board_pins_and_preserves_group_masks(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -955,6 +976,7 @@ class BootProbeTests(unittest.TestCase):
         self.assertFalse(result['guest_diagnostics'])
         self.assertTrue(result['payload_verified'])
 
+    @slow
     def test_gpio_drive_seed_seven_passes_setup_and_preserves_skipped_pins(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
