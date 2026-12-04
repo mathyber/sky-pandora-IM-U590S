@@ -385,6 +385,28 @@ class RegisterTests(unittest.TestCase):
         with self.assertRaises(UnsupportedRegister):
             device.write(0x90, 4, 0x800000)
 
+    def test_auxiliary_clock04_profile_is_unknown_by_default_and_two_bits_wide(self):
+        strict = AuxiliaryClockInit()
+        with self.assertRaises(UnsupportedRegister):
+            strict.read(4, 4)
+        with self.assertRaises(UnsupportedRegister):
+            strict.write(4, 4, 2)
+        for invalid in (-1, 4, 0x80000000):
+            with self.assertRaises(ValueError):
+                AuxiliaryClockInit(control04_bits=invalid)
+        device = AuxiliaryClockInit(control04_bits=1)
+        self.assertEqual(device.read(4, 4), 1)
+        device.write(4, 4, 3)
+        self.assertEqual(device.read(4, 4), 3)
+        for invalid in (4, 0xFFFFFFFF):
+            with self.assertRaises(UnsupportedRegister):
+                device.write(4, 4, invalid)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(4, 2)
+        state = device.state()
+        self.assertEqual((state['control04_bits_hypothesis'], state['control04_value']), (1, 3))
+        self.assertEqual(state['control04_writes'], [3])
+
     def test_clock_boot_profile_is_bounded_and_unknown_by_default(self):
         clock = ClockBootControl()
         with self.assertRaises(UnsupportedRegister):

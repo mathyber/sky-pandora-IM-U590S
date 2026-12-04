@@ -28,7 +28,7 @@ DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
                     0x02DE71BC: 'AMSS terminal routine (inferred)'}
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None):
     if limit <= 0 or seconds <= 0:
         raise ValueError("Execution budgets must be positive")
     if (boot_pboot or boot_reset) and not boot_config:
@@ -51,6 +51,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         raise ValueError('Aux clock 0x90 hypothesis requires --clock-boot-bits and bits within 0x0018FFFF')
     if clock_inversion_word is not None and (not early_irq or not 0 <= clock_inversion_word <= 0xFFFFFFFF):
         raise ValueError('Clock inversion hypothesis requires --early-irq and a 32-bit word')
+    if aux_clock04_bits is not None and (clock_boot_bits is None or not 0 <= aux_clock04_bits <= 3):
+        raise ValueError('Aux clock 0x04 hypothesis requires --clock-boot-bits and bits within 0x3')
     if cgc_initial_word is not None and (clock_boot_bits is None or not 0 <= cgc_initial_word <= 0xFFFFFFFF):
         raise ValueError("CGC hypothesis requires --clock-boot-bits and a 32-bit word")
     uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -115,7 +117,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         raise ValueError('GPIO setup requires the early register window')
     irq = EarlyInterruptRegisters(timer_setup=timer_setup, gpio_setup=gpio_setup, gpio_drive_reset=gpio_drive_reset, clock_misc_reset=clock_misc_reset, clock_boot_bits=clock_boot_bits, pll_initial_mode=pll_initial_mode, mclk_initial_word=mclk_initial_word, mclk_divider_bits=mclk_divider_bits, clock_inversion_word=clock_inversion_word) if early_irq else None
     secondary_gpio = SecondaryGPIORegisters() if gpio_setup else None
-    auxiliary_clock = AuxiliaryClockInit(aux_clock94_bits, aux_clock90_bits) if clock_boot_bits is not None else None
+    auxiliary_clock = AuxiliaryClockInit(aux_clock94_bits, aux_clock90_bits, aux_clock04_bits) if clock_boot_bits is not None else None
     clock_gate = ClockGateInit() if clock_boot_bits is not None and firmware.sha256 == S0189128_SHA else None
     cgc_banks = [ClockCGCRegisters(base, cgc_initial_word) for base in (0x90000000, 0x90001000, 0x90002000, 0x90003000, 0x90006000)] if cgc_initial_word is not None else []
     memory_refresh = MemoryRefreshRegisters() if mclk_initial_word is not None else None
@@ -144,6 +146,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['assumptions'].append(f'Unverified initial preserved auxiliary clock bits 0x90005094={aux_clock94_bits:#x} within 0x3FF3FFFF; discarded bits represented by zero')
     if aux_clock90_bits is not None:
         report['assumptions'].append(f'Unverified initial preserved auxiliary clock bits 0x90005090={aux_clock90_bits:#x} within 0x0018FFFF; overwritten initial bits represented by zero')
+    if aux_clock04_bits is not None:
+        report['assumptions'].append(f'Unverified initial auxiliary clock bits 0x90005004={aux_clock04_bits:#x} within 0x3; guest writes retained, other bits always cleared by observed stores; gate effects not modeled')
     if clock_inversion_word is not None:
         report['assumptions'].append(f'Unverified initial inversion words 0x80000124/0x80000128={clock_inversion_word:#x}; physical signal inversion not modeled')
     if counter:
@@ -423,13 +427,14 @@ def main():
     parser.add_argument('--aux-clock94-bits', type=lambda v: int(v, 0), default=None, help='Unverified preserved bits of auxiliary control 0x94 within 0x3FF3FFFF')
     parser.add_argument('--aux-clock90-bits', type=lambda v: int(v, 0), default=None, help='Unverified preserved bits of auxiliary control 0x90 within 0x0018FFFF')
     parser.add_argument('--clock-inversion-word', type=lambda v: int(v, 0), default=None, help='Unverified initial 32-bit inversion words 0x124/0x128')
+    parser.add_argument('--aux-clock04-bits', type=lambda v: int(v, 0), default=None, help='Unverified initial bits 0-1 of auxiliary control 0x04')
     parser.add_argument("--cgc-initial-word", type=lambda v: int(v, 0), default=None, help="Unverified initial 32-bit word shared by eight CGC registers")
     args = parser.parse_args()
     path = args.firmware or next(Path('sky-pandora-sources').rglob('*.pdl'))
     regions = [tuple(int(v, 0) for v in item.split(':')) for item in args.ram]
     if any(len(region) != 2 for region in regions):
         parser.error('--ram requires ADDRESS:SIZE')
-    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode, args.mclk_initial_word, args.mclk_divider_bits, args.aux_clock94_bits, args.aux_clock90_bits, args.clock_inversion_word, args.cgc_initial_word)
+    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode, args.mclk_initial_word, args.mclk_divider_bits, args.aux_clock94_bits, args.aux_clock90_bits, args.clock_inversion_word, args.cgc_initial_word, args.aux_clock04_bits)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
     print(f"Stop: {result['stop']}; instructions: {result['instructions']}; PC: {result['registers']['pc']:#x}")

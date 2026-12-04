@@ -485,6 +485,34 @@ class BootProbeTests(unittest.TestCase):
             self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x56D070)
             self.assertEqual(device.value, old | 0x10)
 
+    def test_original_aux_clock04_updates_keep_only_bits_zero_and_one(self):
+        page = 0x56C000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x2000]
+        fragments = ((0x56C128, 0x56C130, lambda v: v & 1), (0x56C13A, 0x56C142, lambda v: v & 1),
+                     (0x56C5D8, 0x56C5E0, lambda v: v & 2), (0x56CE04, 0x56CE0E, lambda v: (v & 1) + 2),
+                     (0x56CE18, 0x56CE22, lambda v: (v & 1) + 2), (0x56D31C, 0x56D326, lambda v: (v & 2) + 1))
+        for old in (0, 1, 2, 3, 0xFFFFFFFC, 0xFFFFFFFF):
+            for begin, end, expected in fragments:
+                uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+                uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+                uc.mem_map(page, 0x2000)
+                uc.mem_write(page, code)
+                writes = []
+                def read(engine, offset, size, user):
+                    self.assertEqual((offset, size), (4, 4))
+                    return old
+                def write(engine, offset, size, value, user):
+                    writes.append((offset, size, value))
+                uc.mmio_map(0xFB805000, 0x1000, read, None, write, None)
+                uc.reg_write(UC_ARM_REG_R0+5, 0xFB805000)
+                uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                uc.emu_start(begin | 1, end, count=6)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
+                self.assertEqual(writes, [(4, 4, expected(old))])
+                self.assertLessEqual(writes[0][2], 3)
+
     def test_original_cgc_preserved_words_use_exact_masks(self):
         page = 0x180F000
         segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
@@ -597,6 +625,28 @@ class BootProbeTests(unittest.TestCase):
                     uc.emu_start(begin | 1, end, count=10)
                     self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
                     self.assertEqual(device.read(offset, 4), (old & mask) | (bit if enable else 0))
+
+    def test_aux_clock04_profile_sets_bit_one_and_reaches_interrupt_shadow_write(self):
+        result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['unsupported_register']['address'], 0x80000260)
+        self.assertEqual(result['unsupported_register']['operation'], 'write')
+        self.assertEqual(result['unsupported_register']['value'], 0)
+        self.assertEqual(result['registers']['pc'], 0x18105C0)
+        self.assertEqual(result['instructions'], 3542088)
+        aux = result['auxiliary_clock_init']
+        self.assertEqual((aux['control04_value'], aux['control04_writes']), (2, [2]))
+        self.assertTrue(any('0x90005004=0x0' in a for a in result['assumptions']))
+        self.assertFalse(result['display_trace']['events'])
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
 
     def test_cgc_profile_passes_all_banks_and_reaches_next_unknown_control(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],

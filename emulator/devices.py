@@ -205,18 +205,24 @@ class AuxiliaryClockInit:
                          0x8C, 0x90, 0x94, 0xAC, 0xB0, 0xBC)
     control94_mask = 0x3FF3FFFF
     control90_mask = 0x0018FFFF
+    control04_mask = 0x3
 
-    def __init__(self, control94_bits=None, control90_bits=None):
+    def __init__(self, control94_bits=None, control90_bits=None, control04_bits=None):
         if control94_bits is not None and (control94_bits < 0 or control94_bits & ~self.control94_mask):
             raise ValueError('Auxiliary clock 0x94 bits must fit mask 0x3FF3FFFF')
         if control90_bits is not None and (control90_bits < 0 or control90_bits & ~self.control90_mask):
             raise ValueError('Auxiliary clock 0x90 bits must fit mask 0x0018FFFF')
+        if control04_bits is not None and (control04_bits < 0 or control04_bits & ~self.control04_mask):
+            raise ValueError('Auxiliary clock 0x04 bits must fit mask 0x3')
         self.reads = self.writes = 0
         self.value = None
         self.initial_read = self.initial_written = False
         self.clear_read = self.clear_written = False
         self.control94_bits = control94_bits
         self.control90_bits = control90_bits
+        self.control04_bits = control04_bits
+        self.control04 = control04_bits
+        self.control04_writes = []
         self.parameters = {} if control94_bits is None else {0x94: control94_bits}
         if control90_bits is not None:
             self.parameters[0x90] = control90_bits
@@ -232,6 +238,9 @@ class AuxiliaryClockInit:
         if size == 4 and offset in self.parameters and offset != 0xBC:
             self.reads += 1
             return self.parameters[offset]
+        if (offset, size) == (4, 4) and self.control04 is not None:
+            self.reads += 1
+            return self.control04
         if offset == 0 and size == 4 and self.clear_written:
             self.reads += 1
             return self.value
@@ -242,6 +251,15 @@ class AuxiliaryClockInit:
         return 0  # immediately discarded by original ASR, not hardware status
 
     def write(self, offset, size, value):
+        if (offset, size) == (4, 4):
+            # Every observed AMSS/OEMSBL store is a read-modify-write within bits 0-1.
+            if self.control04 is None or not 0 <= value <= self.control04_mask:
+                raise UnsupportedRegister(f'Unsupported auxiliary clock 0x04 write {value:#x}')
+            self.control04 = value
+            self.writes += 1
+            if len(self.control04_writes) < 64:
+                self.control04_writes.append(value)
+            return
         if size == 4 and offset in self.parameter_offsets and 0 <= value <= 0xFFFFFFFF:
             if offset == 0x94 and value & 0xC0000000:
                 raise UnsupportedRegister('Unsupported high auxiliary clock 0x94 bits')
@@ -280,6 +298,8 @@ class AuxiliaryClockInit:
                     control94_bits_hypothesis=self.control94_bits,
                     control94_preserved_mask=self.control94_mask, switch_commands=self.switch_commands,
                     control90_bits_hypothesis=self.control90_bits, control90_preserved_mask=self.control90_mask,
+                    control04_bits_hypothesis=self.control04_bits, control04_mask=self.control04_mask,
+                    control04_value=self.control04, control04_writes=self.control04_writes,
                     hardware_effects_modeled=False)
 
 
