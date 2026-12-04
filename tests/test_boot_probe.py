@@ -274,6 +274,70 @@ class BootProbeTests(unittest.TestCase):
             uc.emu_start(0x18100E3, 0x18100E6, count=2)
             self.assertEqual(device.read(0x158, 4), 1)
 
+    def test_original_pll_getter_classifies_mode_bits_without_lock_status(self):
+        uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+        for page, size in ((0x56B000, 0x1000), (0x1A15000, 0x1000), (0x7FFF0000, 0x10000)):
+            uc.mem_map(page, size)
+            for segment in self.firmware.segments:
+                lo, hi = max(page, segment.virtual), min(page+size, segment.virtual+segment.file_size)
+                if lo < hi:
+                    uc.mem_write(lo, self.firmware.data[segment.offset+lo-segment.virtual:
+                                                       segment.offset+hi-segment.virtual])
+        self.assertEqual(bytes(uc.mem_read(0x1A15864, 4)), bytes((4, 5, 7, 6)))
+        device = EarlyInterruptRegisters()
+        reads = []
+        def read(engine, offset, size, user):
+            reads.append(offset)
+            return device.read(offset, size)
+        def reject_write(*_):
+            raise AssertionError('PLL getter unexpectedly writes hardware')
+        uc.mmio_map(0xFAD00000, 0x1000, read, None, reject_write, None)
+        for mode in range(16):
+            for offset in (0x30, 0x4C, 0x68, 0x84):
+                device.write(offset, 4, mode)
+            for logical, physical in enumerate((0x30, 0x4C, 0x84, 0x68)):
+                uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                uc.reg_write(UC_ARM_REG_R0, logical)
+                uc.reg_write(UC_ARM_REG_SP, 0x7FFFE000)
+                uc.reg_write(UC_ARM_REG_LR, 0x7FFFF001)
+                uc.emu_start(0x56B95F, 0x7FFFF000, count=100)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x7FFFF000)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 4 if mode == 7 else 0)
+                self.assertEqual(reads[-1], physical)
+
+    def test_pll_off_profile_programs_three_banks_before_unmodeled_clock_word(self):
+        result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['instructions'], 3526628)
+        self.assertEqual(result['unsupported_register']['operation'], 'read')
+        self.assertEqual(result['unsupported_register']['address'], 0x80000104)
+        self.assertEqual(result['registers']['pc'], 0x180F920)
+        pll = result['interrupt_device']['pll']
+        self.assertEqual((pll['reads'], pll['writes']), (12, 24))
+        self.assertEqual(pll['mode_history'],
+                         [dict(offset=offset, value=value) for offset in (0x30, 0x4C, 0x84)
+                          for value in (2, 6, 7)])
+        self.assertEqual(pll['registers'][0x68], 0)
+        for offset, params in ((0x30, (12, 4, 5, 0, 0x10480)),
+                               (0x4C, (31, 0, 1, 0, 0x18481)),
+                               (0x84, (9, 3, 5, 0, 0x10480))):
+            self.assertEqual(pll['registers'][offset], 7)
+            self.assertEqual(tuple(pll['registers'][offset+4*i] for i in range(1, 6)), params)
+        self.assertFalse(pll['lock_status_modeled'])
+        pause = result['interrupt_device']['clock_pause']
+        self.assertEqual((pause['writes'], pause['total_requested_units']), (6, 5832))
+        self.assertFalse(pause['stall_modeled'])
+        self.assertTrue(any('CPU stall and elapsed hardware time not modeled' in item
+                            for item in result['assumptions']))
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
+
     def test_clock_boot_profile_max_reaches_unmodeled_pll_word(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,

@@ -9,7 +9,7 @@ from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_CPSR, UC_ARM_REG_PC,
 from emulator.armv5 import enter_exception, cp_read, cp_write, classify_fault, effective_address
 from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedRegister,
                               GPIOConfigPort, SecondaryGPIORegisters, GPIODriveStrength, MiscClockControl,
-                              ClockBootControl, AuxiliaryClockInit)
+                              ClockBootControl, AuxiliaryClockInit, PLLRegisters)
 
 
 class ExceptionTests(unittest.TestCase):
@@ -138,6 +138,45 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_clock_pause_counts_requests_without_fabricated_status(self):
+        device = EarlyInterruptRegisters()
+        device.write(0x220, 4, 1260)
+        device.write(0x220, 4, 684)
+        pause = device.state()['clock_pause']
+        self.assertEqual((pause['writes'], pause['total_requested_units'], pause['last_value']),
+                         (2, 1944, 684))
+        self.assertFalse(pause['stall_modeled'])
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x220, 4)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0x220, 2, 1)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0x220, 4, 0)
+
+    def test_pll_registers_report_programmed_modes_without_fabricated_lock(self):
+        pll = PLLRegisters()
+        with self.assertRaises(UnsupportedRegister):
+            pll.read(0x30, 4)
+        for value in (2, 6, 7, 0):
+            pll.write(0x30, 4, value)
+            self.assertEqual(pll.read(0x30, 4), value)
+        pll.write(0x34, 4, 0x12345678)
+        self.assertEqual(pll.read(0x34, 4), 0x12345678)
+        for offset, size, value in ((0x30, 4, 16), (0x48, 4, 0), (0x34, 2, 0)):
+            with self.assertRaises(UnsupportedRegister):
+                pll.write(offset, size, value)
+        with self.assertRaises(UnsupportedRegister):
+            pll.read(0x38, 4)
+        with self.assertRaises(ValueError):
+            PLLRegisters(16)
+        state = pll.state()
+        self.assertEqual([item['value'] for item in state['mode_history']], [2, 6, 7, 0])
+        self.assertFalse(state['lock_status_modeled'])
+        self.assertFalse(state['frequencies_modeled'])
+        device = EarlyInterruptRegisters(pll_initial_mode=0)
+        device.write(0x84, 4, 7)
+        self.assertEqual(device.read(0x84, 4), 7)
+
     def test_auxiliary_clock_init_does_not_invent_status_or_repeat_operations(self):
         device = AuxiliaryClockInit()
         with self.assertRaises(UnsupportedRegister):

@@ -64,6 +64,41 @@ class ClockBootControl:
                     frequencies_modeled=False, pll_lock_modeled=False)
 
 
+class PLLRegisters:
+    """PLL mode/configuration readback inferred from original clock drivers."""
+    modes = (0x30, 0x4C, 0x68, 0x84)
+
+    def __init__(self, initial_mode=None):
+        if initial_mode is not None and not 0 <= initial_mode <= 15:
+            raise ValueError('PLL initial mode must fit four bits')
+        self.initial_mode = initial_mode
+        self.offsets = {mode+delta for mode in self.modes for delta in (0, 4, 8, 12, 16, 20)}
+        self.values = {} if initial_mode is None else {mode: initial_mode for mode in self.modes}
+        self.reads = self.writes = 0
+        self.mode_history = []
+
+    def read(self, offset, size):
+        if size != 4 or offset not in self.values:
+            raise UnsupportedRegister(f'Unknown PLL register value {offset:#x}/{size}')
+        self.reads += 1
+        return self.values[offset]
+
+    def write(self, offset, size, value):
+        if size != 4 or offset not in self.offsets or not 0 <= value <= 0xFFFFFFFF:
+            raise UnsupportedRegister(f'Unsupported PLL register write {offset:#x}/{value:#x}')
+        if offset in self.modes and value & ~15:
+            raise UnsupportedRegister('PLL mode supports only the observed four bits')
+        self.values[offset] = value
+        self.writes += 1
+        if offset in self.modes and len(self.mode_history) < 128:
+            self.mode_history.append(dict(offset=offset, value=value))
+
+    def state(self):
+        return dict(initial_mode_hypothesis=self.initial_mode, registers=self.values,
+                    reads=self.reads, writes=self.writes, mode_history=self.mode_history,
+                    readback_only=True, lock_status_modeled=False, frequencies_modeled=False)
+
+
 class AuxiliaryClockInit:
     """Only the observed discarded-read/full-write sequence in clk_regime_init."""
     base = 0x90005000
@@ -179,7 +214,7 @@ class EarlyInterruptRegisters:
     base = 0x80000000
     size = 0x1000
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -193,11 +228,20 @@ class EarlyInterruptRegisters:
         self.misc_clock = MiscClockControl(clock_misc_reset)
         self.clock_latches = {}
         self.clock_boot = ClockBootControl(clock_boot_bits)
+        self.pll = PLLRegisters(pll_initial_mode)
+        self.pause_writes = self.pause_units = 0
+        self.pause_last = None
 
     def write(self, offset, size, value):
         if size != 4 or offset % 4:
             raise UnsupportedRegister(f'Unsupported interrupt write {offset:#x}/{size}')
-        if offset in (0, 4, 0x158):
+        if offset == 0x220 and 0 < value <= 0xFFFFFFFF:
+            self.pause_writes += 1
+            self.pause_units += value
+            self.pause_last = value
+        elif offset in self.pll.offsets:
+            self.pll.write(offset, size, value)
+        elif offset in (0, 4, 0x158):
             self.clock_boot.write(offset, size, value)
         elif offset in (0x10, 0xAC, 0xB0, 0x228):
             # Full writes in clk_regime_init; no generated status or frequency.
@@ -224,6 +268,8 @@ class EarlyInterruptRegisters:
             raise UnsupportedRegister(f'Unknown interrupt write {offset:#x}')
 
     def read(self, offset, size):
+        if offset in self.pll.offsets:
+            return self.pll.read(offset, size)
         if offset in (0, 4, 0x158):
             return self.clock_boot.read(offset, size)
         if size == 4 and offset in self.clock_latches:
@@ -246,6 +292,9 @@ class EarlyInterruptRegisters:
             result['gpio_drive'] = self.gpio_drive.state()
         result['misc_clock'] = dict(**self.misc_clock.state(), register_latches=self.clock_latches)
         result['clock_boot'] = self.clock_boot.state()
+        result['pll'] = self.pll.state()
+        result['clock_pause'] = dict(writes=self.pause_writes, total_requested_units=self.pause_units,
+                                    last_value=self.pause_last, stall_modeled=False, units_calibrated=False)
         return result
 
 
