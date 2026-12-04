@@ -58,11 +58,14 @@ class SlowCounter:
     base = 0x80005000
     size = 0x1000
 
-    def __init__(self, instruction_count, instructions_per_tick=128):
+    def __init__(self, instruction_count, instructions_per_tick=128, watchdog=False):
         if instructions_per_tick <= 0:
             raise ValueError('Counter scale must be positive')
         self.instruction_count = instruction_count
         self.instructions_per_tick = instructions_per_tick
+        self.watchdog = watchdog
+        self.watchdog_kicks = 0
+        self.last_watchdog_kick = None
 
     def read(self, offset, size):
         if offset != 0x408 or size != 4:
@@ -70,8 +73,15 @@ class SlowCounter:
         return (self.instruction_count() // self.instructions_per_tick) & 0xFFFFFFFF
 
     def write(self, offset, size, value):
+        if self.watchdog and offset == 0x40C and size == 4 and value == 1:
+            # Guest dog.c service routine 0x01B4DFDE. Watchdog expiry is not modeled.
+            self.watchdog_kicks += 1
+            self.last_watchdog_kick = self.instruction_count()
+            return
         raise UnsupportedRegister(f'Unknown slow-counter write {offset:#x}/{size}')
 
     def state(self):
         return dict(value=self.read(0x408, 4), instructions_per_tick=self.instructions_per_tick,
-                    calibrated=False, interrupts=False)
+                    calibrated=False, interrupts=False, watchdog_service=self.watchdog,
+                    watchdog_kicks=self.watchdog_kicks, last_watchdog_kick=self.last_watchdog_kick,
+                    watchdog_expiry_modeled=False)

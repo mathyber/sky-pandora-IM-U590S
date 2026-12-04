@@ -103,6 +103,23 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_watchdog_service_tracks_kicks_without_resetting_clock(self):
+        instructions = [256]
+        device = SlowCounter(lambda: instructions[0], watchdog=True)
+        device.write(0x40C, 4, 1)
+        self.assertEqual(device.read(0x408, 4), 2)
+        instructions[0] = 512
+        device.write(0x40C, 4, 1)
+        self.assertEqual(device.state()['watchdog_kicks'], 2)
+        self.assertEqual(device.state()['last_watchdog_kick'], 512)
+        self.assertEqual(device.read(0x408, 4), 4)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0x40C, 4, 0)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x40C, 4)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0x410, 4, 1)
+
     def test_unknown_registers_do_not_behave_like_ram(self):
         device = EarlyInterruptRegisters()
         with self.assertRaises(UnsupportedRegister):

@@ -74,6 +74,19 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(result['additional_ram_hypotheses'], [(0x100000, 0x100000)])
         self.assertTrue(result['payload_verified'])
 
+    def test_watchdog_passes_to_original_missing_config_diagnostic(self):
+        result = probe(self.firmware, 2000000, 90, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True, diagnostics=True)
+        self.assertEqual(result['stop'], 'self_branch')
+        self.assertEqual(result['registers']['pc'], 0x2DE71D4)
+        self.assertEqual(result['instructions'], 1644221)
+        self.assertEqual(result['slow_counter']['watchdog_kicks'], 3)
+        messages = [item['text'] for event in result['guest_diagnostics'] for item in event['strings']]
+        self.assertTrue(any('[ERROR_FATAL]' in value and 'boot_cfg_table.c 180' in value
+                            and 'Shared segment for Config data not found' in value for value in messages))
+        self.assertTrue(result['payload_verified'])
+
 
 if __name__ == '__main__':
     unittest.main()

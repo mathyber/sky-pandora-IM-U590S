@@ -10,7 +10,7 @@ if (-not (Test-Path -LiteralPath $probePython)) {
 }
 Push-Location $PSScriptRoot
 try {
-    & $probePython -m emulator.run --instructions $Instructions --seconds $Seconds --ram 0x100000:0x100000 --bootinfo-ram --early-irq --timer-setup --exceptions --slow-counter --out $Out
+    & $probePython -m emulator.run --instructions $Instructions --seconds $Seconds --ram 0x100000:0x100000 --bootinfo-ram --early-irq --timer-setup --exceptions --slow-counter --watchdog --diagnostics --out $Out
     $probeExitCode = $LASTEXITCODE
 } finally {
     Pop-Location

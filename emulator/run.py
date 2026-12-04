@@ -21,8 +21,11 @@ from .devices import EarlyInterruptRegisters, SlowCounter, UnsupportedRegister
 from .armv5 import enter_exception, effective_address
 from .bootinfo import BootInfo
 
+DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
+                    0x02DE71BC: 'AMSS terminal routine (inferred)'}
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False):
+
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False):
     if limit <= 0 or seconds <= 0:
         raise ValueError("Execution budgets must be positive")
     uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -65,6 +68,9 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                   additional_ram_hypotheses=list(ram_regions),
                   stop="instruction_budget", unmapped=None)
     report['mmio'] = []
+    report['guest_diagnostics'] = []
+    if diagnostics and firmware.sha256 != '9175746281764279dbcebf778cdc296c3b30716c0c4682eb0a579c6fe97107a2':
+        raise ValueError('Diagnostic hook addresses require the verified S0189128 image')
     if bootinfo:
         report['bootinfo'] = bootinfo.summary()
     report['exceptions'] = []
@@ -78,7 +84,11 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     if timer_setup and not early_irq:
         raise ValueError('Timer setup requires the early register window')
     irq = EarlyInterruptRegisters(timer_setup=timer_setup) if early_irq else None
-    counter = SlowCounter(lambda: report['instructions']) if slow_counter else None
+    if watchdog and not slow_counter:
+        raise ValueError('Watchdog service requires the slow counter register window')
+    counter = SlowCounter(lambda: report['instructions'], watchdog=watchdog) if slow_counter else None
+    if watchdog:
+        report['assumptions'].append('Watchdog service writes counted; expiry/reset not modeled')
     if irq:
         report['assumptions'].append('Partial SURF interrupt setup registers; no IRQ delivery')
     if counter:
@@ -151,6 +161,38 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 return (small & 0xFFFFF000) | (address & 4095)
         raise ValueError(f'Unsupported observer translation for {address:#x}: {desc:#x}')
 
+    def guest_bytes(address, size):
+        return bytes(uc.mem_read(instruction_physical(address+i), 1)[0] for i in range(size))
+
+    def diagnostic_snapshot(address):
+        event = dict(pc=address, site=DIAGNOSTIC_SITES[address], instruction_count=report['instructions'],
+                     registers={f'r{i}': uc.reg_read(UC_ARM_REG_R0+i) for i in range(4)}, strings=[])
+        pointers = list(event['registers'].items())
+        for label, pointer in list(pointers)[:2]:
+            try:
+                words = struct.unpack('<8I', guest_bytes(pointer, 32))
+                pointers.extend((f'{label}[{i}]', value) for i, value in enumerate(words))
+            except (UcError, ValueError):
+                pass
+        for label, pointer in pointers:
+            if pointer < 0x100000:
+                continue
+            data = bytearray()
+            try:
+                for i in range(256):
+                    value = guest_bytes(pointer+i, 1)[0]
+                    if value == 0:
+                        break
+                    if value not in (9, 10, 13) and not 32 <= value < 127:
+                        data.clear()
+                        break
+                    data.append(value)
+            except (UcError, ValueError):
+                data.clear()
+            if len(data) >= 4:
+                event['strings'].append(dict(source=label, address=pointer, text=data.decode('ascii')))
+        report['guest_diagnostics'].append(event)
+
     def instruction(engine, address, size, _):
         nonlocal last_instruction
         report['instructions'] += 1
@@ -173,6 +215,12 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         item = dict(pc=address, physical=physical, bytes=raw.hex(), thumb=thumb,
                     instruction=(insn.mnemonic+' '+insn.op_str) if insn else 'unknown')
         trace.append(item)
+        if diagnostics and address in DIAGNOSTIC_SITES and len(report['guest_diagnostics']) < 128:
+            diagnostic_snapshot(address)
+        if insn and insn.mnemonic in ('b', 'b.w') and insn.op_str == f'#{address:#x}':
+            report['stop'] = 'self_branch'
+            engine.emu_stop()
+            return
         if insn and insn.mnemonic in ('mcr', 'mrc', 'mcrr', 'mrrc'):
             if len(report['system_instructions']) < 100:
                 report['system_instructions'].append(item)
@@ -268,12 +316,14 @@ def main():
     parser.add_argument('--exceptions', action='store_true', help='Deliver SVC and proven ARMv5 translation/domain aborts to guest vectors')
     parser.add_argument('--slow-counter', action='store_true', help='Enable inferred free-running counter with uncalibrated instruction clock')
     parser.add_argument('--bootinfo-ram', action='store_true', help='Map RAM pools inferred from the v7 bootinfo stream')
+    parser.add_argument('--watchdog', action='store_true', help='Accept observed dog.c watchdog service writes without simulating expiry')
+    parser.add_argument('--diagnostics', action='store_true', help='Read-only message snapshots at verified S0189128 diagnostic sites')
     args = parser.parse_args()
     path = args.firmware or next(Path('sky-pandora-sources').rglob('*.pdl'))
     regions = [tuple(int(v, 0) for v in item.split(':')) for item in args.ram]
     if any(len(region) != 2 for region in regions):
         parser.error('--ram requires ADDRESS:SIZE')
-    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram)
+    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
     print(f"Stop: {result['stop']}; instructions: {result['instructions']}; PC: {result['registers']['pc']:#x}")
