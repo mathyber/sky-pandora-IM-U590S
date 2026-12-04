@@ -9,7 +9,7 @@ from emulator.run import probe
 from emulator.display import DisplayTrace, DISPLAY_SITES
 from emulator.bootinfo import BootInfo
 from emulator.devices import (EarlyInterruptRegisters, SecondaryGPIORegisters, AuxiliaryClockInit,
-                              MemoryRefreshRegisters)
+                              MemoryRefreshRegisters, ClockCGCRegisters)
 from emulator.bootstrap import configuration_table, progressive_boot_table, reset_boot_table, section_directory
 import hashlib
 import struct
@@ -458,6 +458,66 @@ class BootProbeTests(unittest.TestCase):
             self.assertEqual(writes, expected_writes)
             self.assertEqual(device.parameters[0x90], old & 0x18FFFF)
 
+    def test_original_auxiliary_control_enable_preserves_written_bits(self):
+        page = 0x56D000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        for old in (0, 0xFFFFFFFF):
+            device = AuxiliaryClockInit()
+            device.read(0, 4)
+            device.write(0, 4, 0xFFFFFFFF)
+            device.read(0, 4, discarded_clear=True)
+            device.write(0, 4, 0)
+            device.write(0, 4, old)
+            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+            uc.mem_map(page, 0x1000)
+            uc.mem_write(page, code)
+            def read(engine, offset, size, user):
+                return device.read(offset, size)
+            def write(engine, offset, size, value, user):
+                device.write(offset, size, value)
+            uc.mmio_map(0xFB805000, 0x1000, read, None, write, None)
+            uc.reg_write(UC_ARM_REG_R0+5, 0xFB805000)
+            uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+            uc.emu_start(0x56D069, 0x56D070, count=4)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x56D070)
+            self.assertEqual(device.value, old | 0x10)
+
+    def test_original_cgc_preserved_words_use_exact_masks(self):
+        page = 0x180F000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        for old in (0, 0xFFFFFFFF):
+            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+            uc.mem_map(page, 0x1000)
+            uc.mem_write(page, code)
+            banks = [ClockCGCRegisters(0x90000000, old), ClockCGCRegisters(0x90002000, old)]
+            def read(engine, offset, size, device):
+                return device.read(offset, size)
+            def write(engine, offset, size, value, device):
+                device.write(offset, size, value)
+            for device in banks:
+                uc.mmio_map(device.base+0x6B800000, 0x1000, read, device, write, device)
+            uc.reg_write(UC_ARM_REG_R0+6, 2)
+            cases = ((0xFB800480, ((0x180F2B0,0x180F2B8),(0x180F2C4,0x180F2CC),
+                                   (0x180F2D8,0x180F2DE),(0x180F2EA,0x180F2F2))),
+                     (0xFB800680, ((0x180F300,0x180F306),(0x180F312,0x180F31A),
+                                   (0x180F326,0x180F32C),(0x180F338,0x180F340))),
+                     (0xFB802400, ((0x180F39A,0x180F3A2),(0x180F3AE,0x180F3B6))),
+                     (0xFB802500, ((0x180F3C4,0x180F3CC),(0x180F3D8,0x180F3E0))))
+            for base, fragments in cases:
+                uc.reg_write(UC_ARM_REG_R0+5, base)
+                for begin, end in fragments:
+                    uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                    uc.emu_start(begin | 1, end, count=8)
+                    self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
+            for device, mask in zip(banks, (0xFFFFFFFC, 0xFFFFFFFE)):
+                self.assertEqual(set(device.values.values()), {old & mask})
+
     def test_original_cgc_init_overwrites_loaded_word_before_store(self):
         page = 0x180F000
         segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
@@ -537,6 +597,33 @@ class BootProbeTests(unittest.TestCase):
                     uc.emu_start(begin | 1, end, count=10)
                     self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
                     self.assertEqual(device.read(offset, 4), (old & mask) | (bit if enable else 0))
+
+    def test_cgc_profile_passes_all_banks_and_reaches_next_unknown_control(self):
+        result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0, cgc_initial_word=0)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['unsupported_register']['address'], 0x90005004)
+        self.assertEqual(result['unsupported_register']['operation'], 'read')
+        self.assertEqual(result['registers']['pc'], 0x56CE04)
+        self.assertEqual(result['instructions'], 3538594)
+        banks = result['cgc_banks']
+        self.assertEqual(banks['0x90000000']['registers'], {0x494: 0, 0x4A4: 0, 0x694: 0, 0x6A4: 0})
+        self.assertEqual(banks['0x90001000']['registers'], {0x3C: 0, 0x40: 2, 0x910: 0, 0x918: 0})
+        self.assertEqual(sum(b['reads'] for b in banks.values()), 12)
+        self.assertEqual(sum(b['writes'] for b in banks.values()), 21)
+        self.assertEqual(result['clock_gate_init']['clear_writes'], 1)
+        self.assertEqual(result['auxiliary_clock_init']['written_value'], 0x4F0)
+        self.assertTrue(any('Unverified initial CGC' in a for a in result['assumptions']))
+        self.assertTrue(any('retains guest writes' in a for a in result['assumptions']))
+        self.assertFalse(result['display_trace']['events'])
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
 
     def test_clock_inversion_profile_passes_clear_and_reaches_cgc_preserved_word(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],

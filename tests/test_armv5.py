@@ -10,7 +10,7 @@ from emulator.armv5 import enter_exception, cp_read, cp_write, classify_fault, e
 from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedRegister,
                               GPIOConfigPort, SecondaryGPIORegisters, GPIODriveStrength, MiscClockControl,
                               ClockBootControl, AuxiliaryClockInit, PLLRegisters, MCLKRegisters,
-                              MemoryRefreshRegisters, ClockInversionRegisters, ClockGateInit)
+                              MemoryRefreshRegisters, ClockInversionRegisters, ClockGateInit, ClockCGCRegisters)
 
 
 class ExceptionTests(unittest.TestCase):
@@ -139,6 +139,28 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_cgc_banks_require_explicit_initial_state_and_limit_offsets(self):
+        strict = ClockCGCRegisters(0x90000000)
+        with self.assertRaises(UnsupportedRegister):
+            strict.read(0x494, 4)
+        for invalid in (-1, 0x100000000):
+            with self.assertRaises(ValueError):
+                ClockCGCRegisters(0x90000000, invalid)
+        seeded = ClockCGCRegisters(0x90000000, 0xFFFFFFFF)
+        self.assertEqual(seeded.read(0x494, 4), 0xFFFFFFFF)
+        seeded.write(0x494, 4, 0xFFFFFFFC)
+        self.assertEqual(seeded.read(0x494, 4), 0xFFFFFFFC)
+        with self.assertRaises(UnsupportedRegister):
+            seeded.read(0x490, 4)
+        with self.assertRaises(UnsupportedRegister):
+            seeded.write(0x494, 2, 0)
+        full = ClockCGCRegisters(0x90001000)
+        full.write(0x40, 4, 2)
+        full.write(0x910, 4, 0)
+        with self.assertRaises(UnsupportedRegister):
+            full.write(0x40, 4, 0)
+        self.assertFalse(seeded.state()['gate_effects_modeled'])
+
     def test_clock_gate_init_accepts_only_observed_discard_then_write(self):
         device = ClockGateInit()
         with self.assertRaises(UnsupportedRegister):
@@ -287,7 +309,7 @@ class RegisterTests(unittest.TestCase):
         with self.assertRaises(UnsupportedRegister):
             device.write(0, 4, 0xFFFFFFFF)
 
-    def test_auxiliary_clear_requires_verified_discarded_read_and_is_one_shot(self):
+    def test_auxiliary_clear_requires_verified_read_before_control_readback(self):
         device = AuxiliaryClockInit()
         with self.assertRaises(UnsupportedRegister):
             device.read(0, 4, discarded_clear=True)
@@ -301,11 +323,14 @@ class RegisterTests(unittest.TestCase):
         device.write(0, 4, 0)
         self.assertEqual(device.state()['written_value'], 0)
         self.assertTrue(device.state()['clear_written'])
-        for action in (lambda: device.read(0, 4),
-                       lambda: device.read(0, 4, discarded_clear=True),
-                       lambda: device.write(0, 4, 0)):
-            with self.assertRaises(UnsupportedRegister):
-                action()
+        self.assertEqual(device.read(0, 4), 0)
+        device.write(0, 4, 0x10)
+        self.assertEqual(device.read(0, 4), 0x10)
+        self.assertTrue(device.state()['control_readback_modeled'])
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0, 4, discarded_clear=True)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0, 2, 0)
 
     def test_auxiliary_clock_parameters_require_a_full_prior_write(self):
         device = AuxiliaryClockInit()

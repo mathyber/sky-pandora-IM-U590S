@@ -232,6 +232,9 @@ class AuxiliaryClockInit:
         if size == 4 and offset in self.parameters and offset != 0xBC:
             self.reads += 1
             return self.parameters[offset]
+        if offset == 0 and size == 4 and self.clear_written:
+            self.reads += 1
+            return self.value
         if offset != 0 or size != 4 or self.initial_read or self.initial_written:
             raise UnsupportedRegister('Unsupported auxiliary clock-init read')
         self.initial_read = True
@@ -257,6 +260,10 @@ class AuxiliaryClockInit:
             self.value = value
             self.writes += 1
             return
+        if offset == 0 and size == 4 and self.clear_written and 0 <= value <= 0xFFFFFFFF:
+            self.value = value
+            self.writes += 1
+            return
         if offset != 0 or size != 4 or value != 0xFFFFFFFF or self.initial_written or not self.initial_read:
             raise UnsupportedRegister('Unsupported auxiliary clock-init write')
         self.initial_written = True
@@ -267,6 +274,7 @@ class AuxiliaryClockInit:
         return dict(discarded_initial_read_representative=0, reset_value_known=False,
                     discarded_clear_read_representative=0, clear_read=self.clear_read,
                     clear_written=self.clear_written,
+                    control_readback_modeled=self.clear_written,
                     reads=self.reads, writes=self.writes, written_value=self.value,
                     programmed_registers=self.parameters,
                     control94_bits_hypothesis=self.control94_bits,
@@ -282,6 +290,7 @@ class ClockGateInit:
 
     def __init__(self):
         self.reads = self.writes = 0
+        self.clear_writes = 0
 
     def read(self, offset, size):
         if (offset, size) != (0xD08, 4) or self.reads or self.writes:
@@ -290,15 +299,60 @@ class ClockGateInit:
         return 0  # overwritten by MOVS r1,#1 before the original STR
 
     def write(self, offset, size, value):
+        if (offset, size, value) == (0x970, 4, 0):
+            self.clear_writes += 1
+            return
         if (offset, size, value) != (0xD08, 4, 1) or not self.reads or self.writes:
             raise UnsupportedRegister('Unknown clock-gate register write')
         self.writes += 1
 
     def state(self):
         return dict(reads=self.reads, writes=self.writes,
+                    clear_writes=self.clear_writes,
                     discarded_initial_read_representative=0,
                     written_value=1 if self.writes else None,
                     reset_value_known=False, gate_effects_modeled=False)
+
+
+class ClockCGCRegisters:
+    """Finite CGC words observed in AMSS; initial state is an explicit hypothesis."""
+    size = 0x1000
+    preserved = {0x90000000: (0x494, 0x4A4, 0x694, 0x6A4),
+                 0x90002000: (0x42C, 0x430, 0x52C, 0x530)}
+    full_writes = {0x90001000: (0x03C, 0x040, 0x910, 0x918),
+                   0x90002000: (0x008, 0x00C),
+                   0x90003000: (0x0A8, 0x0AC), 0x90006000: (0x030,)}
+
+    def __init__(self, base, initial_word=None):
+        if base not in self.preserved and base not in self.full_writes:
+            raise ValueError('Unknown CGC bank')
+        if initial_word is not None and not 0 <= initial_word <= 0xFFFFFFFF:
+            raise ValueError('CGC initial word must fit 32 bits')
+        self.base = base
+        self.initial_word = initial_word
+        self.values = {} if initial_word is None else dict.fromkeys(self.preserved.get(base, ()), initial_word)
+        self.reads = self.writes = 0
+
+    def read(self, offset, size):
+        if size != 4 or offset not in self.values:
+            raise UnsupportedRegister(f'Unknown CGC word {self.base+offset:#x}/{size}')
+        self.reads += 1
+        return self.values[offset]
+
+    def write(self, offset, size, value):
+        allowed = self.preserved.get(self.base, ()) + self.full_writes.get(self.base, ())
+        if size != 4 or offset not in allowed or not 0 <= value <= 0xFFFFFFFF:
+            raise UnsupportedRegister(f'Unknown CGC write {self.base+offset:#x}/{size}')
+        if self.base in (0x90003000, 0x90006000) and value != 0:
+            raise UnsupportedRegister('Only observed CGC zero writes are supported')
+        if self.base == 0x90001000 and value != (2 if offset == 0x40 else 0):
+            raise UnsupportedRegister('Unknown CGC full-write value')
+        self.values[offset] = value
+        self.writes += 1
+
+    def state(self):
+        return dict(initial_word_hypothesis=self.initial_word, registers=self.values,
+                    reads=self.reads, writes=self.writes, gate_effects_modeled=False)
 
 
 class GPIOConfigPort:
