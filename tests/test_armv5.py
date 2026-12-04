@@ -8,7 +8,7 @@ from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_CPSR, UC_ARM_REG_PC,
                                UC_ARM_REG_R0)
 from emulator.armv5 import enter_exception, cp_read, cp_write, classify_fault, effective_address
 from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedRegister,
-                              GPIOConfigPort, SecondaryGPIORegisters)
+                              GPIOConfigPort, SecondaryGPIORegisters, GPIODriveStrength)
 
 
 class ExceptionTests(unittest.TestCase):
@@ -137,6 +137,29 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_gpio_drive_requires_explicit_initial_state_and_masks_reserved_bits(self):
+        unknown = GPIODriveStrength()
+        with self.assertRaises(UnsupportedRegister):
+            unknown.read(0xAAC, 4)
+        unknown.write(0xAAC, 4, 0x1234567)
+        self.assertEqual(unknown.read(0xAAC, 4), 0x1234567)
+        seeded = GPIODriveStrength(7)
+        self.assertEqual(seeded.read(0xAAC, 4), 0x77777777)
+        self.assertEqual(seeded.read(0xAE0, 4), 0x7777)
+        for offset, size, value in ((0xAAC, 4, 8), (0xAE0, 4, 0x10000),
+                                    (0xAAC, 2, 0), (0xAE4, 4, 0)):
+            with self.assertRaises(UnsupportedRegister):
+                seeded.write(offset, size, value)
+        with self.assertRaises(ValueError):
+            GPIODriveStrength(8)
+        with self.assertRaises(ValueError):
+            EarlyInterruptRegisters(gpio_drive_reset=0)
+        device = EarlyInterruptRegisters(gpio_setup=True, gpio_drive_reset=0)
+        self.assertEqual(device.read(0xAAC, 4), 0)
+        device.write(0xAAC, 4, 0x76543210)
+        self.assertEqual(device.read(0xAAC, 4), 0x76543210)
+        self.assertEqual(device.state()['gpio_drive']['reset_code_hypothesis'], 0)
+
     def test_gpio_config_is_indexed_and_rejects_unproven_operations(self):
         port = GPIOConfigPort()
         with self.assertRaises(UnsupportedRegister):

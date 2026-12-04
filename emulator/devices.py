@@ -28,6 +28,34 @@ class GPIOConfigPort:
                     external_levels=False, irq_delivery=False)
 
 
+class GPIODriveStrength:
+    """Four bits per pin, three meaningful; reset code is an explicit hypothesis."""
+    def __init__(self, reset_code=None):
+        if reset_code is not None and not 0 <= reset_code <= 7:
+            raise ValueError('GPIO drive reset code must be 0..7')
+        self.masks = {0xAAC+4*i: 0x77777777 if i < 13 else 0x7777 for i in range(14)}
+        self.reset_code = reset_code
+        self.values = {} if reset_code is None else {
+            offset: (reset_code * 0x11111111) & mask for offset, mask in self.masks.items()}
+        self.reads = self.writes = 0
+
+    def read(self, offset, size):
+        if size != 4 or offset not in self.values:
+            raise UnsupportedRegister(f'Unknown GPIO drive initial value {offset:#x}/{size}')
+        self.reads += 1
+        return self.values[offset]
+
+    def write(self, offset, size, value):
+        if size != 4 or offset not in self.masks or value & ~self.masks[offset]:
+            raise UnsupportedRegister(f'Unsupported GPIO drive write {offset:#x}/{value:#x}')
+        self.values[offset] = value
+        self.writes += 1
+
+    def state(self):
+        return dict(reset_code_hypothesis=self.reset_code, registers=self.values,
+                    reads=self.reads, writes=self.writes, milliamps_calibrated=False)
+
+
 class SecondaryGPIORegisters:
     """Second TLMM config pair and group latches from the guest initializer."""
     base = 0x84004000
@@ -65,7 +93,9 @@ class EarlyInterruptRegisters:
     base = 0x80000000
     size = 0x1000
 
-    def __init__(self, timer_setup=False, gpio_setup=False):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None):
+        if gpio_drive_reset is not None and not gpio_setup:
+            raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
         self.enable = [0, 0]
         self.acknowledged = [0, 0]
@@ -73,11 +103,14 @@ class EarlyInterruptRegisters:
         self.timer_control = None
         self.gpio = GPIOConfigPort() if gpio_setup else None
         self.gpio_latches = {}
+        self.gpio_drive = GPIODriveStrength(gpio_drive_reset) if gpio_setup else None
 
     def write(self, offset, size, value):
         if size != 4 or offset % 4:
             raise UnsupportedRegister(f'Unsupported interrupt write {offset:#x}/{size}')
-        if self.gpio and offset in (0x900, 0x904, 0x908, 0x90C, 0x910, 0x914, 0x918, 0x91C):
+        if self.gpio_drive and offset in self.gpio_drive.masks:
+            self.gpio_drive.write(offset, size, value)
+        elif self.gpio and offset in (0x900, 0x904, 0x908, 0x90C, 0x910, 0x914, 0x918, 0x91C):
             self.gpio_latches[offset] = value
         elif offset in (0x920, 0x924) and self.gpio:
             self.gpio.write(offset-0x920, size, value)
@@ -95,6 +128,8 @@ class EarlyInterruptRegisters:
             raise UnsupportedRegister(f'Unknown interrupt write {offset:#x}')
 
     def read(self, offset, size):
+        if self.gpio_drive and offset in self.gpio_drive.masks:
+            return self.gpio_drive.read(offset, size)
         if self.gpio and size == 4 and offset in self.gpio_latches:
             return self.gpio_latches[offset]
         if size == 4 and offset in (0x430, 0x434):
@@ -106,6 +141,7 @@ class EarlyInterruptRegisters:
                       irq_delivery=False, timer_control=self.timer_control)
         if self.gpio:
             result['gpio_config'] = dict(**self.gpio.state(), register_latches=self.gpio_latches)
+            result['gpio_drive'] = self.gpio_drive.state()
         return result
 
 

@@ -169,6 +169,39 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(device.state()['gpio_config']['config'], {5: 0x16, 9: 0x0D})
         self.assertEqual(secondary.state()['config'], {40: 0x19})
 
+    def test_original_oemsbl_drive_setter_preserves_other_pin_fields(self):
+        section = section_directory(self.firmware.data)['OEMSBL']
+        raw = self.firmware.data[section['offset']:section['offset']+section['size']]
+        code = b''.join(raw[i+0x800:i+0x20000] for i in range(0, len(raw), 0x20000))
+        uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+        for address, size in ((0x60000, 0x80000), (0xAA00000, 0x200000), (0x7FFF0000, 0x10000)):
+            uc.mem_map(address, size)
+        uc.mem_write(0x60000, code)
+        device = EarlyInterruptRegisters(gpio_setup=True, gpio_drive_reset=7)
+        def read(engine, offset, size, user):
+            return device.read(offset, size)
+        def write(engine, offset, size, value, user):
+            device.write(offset, size, value)
+        uc.mmio_map(device.base, device.size, read, None, write, None)
+        def call(address, args=()):
+            uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+            for i, arg in enumerate(args):
+                uc.reg_write(UC_ARM_REG_R0+i, arg)
+            uc.reg_write(UC_ARM_REG_SP, 0x7FFFE000)
+            uc.reg_write(UC_ARM_REG_LR, 0x7FFFF001)
+            uc.emu_start(address | 1, 0x7FFFF000, count=10000)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x7FFFF000)
+        call(0x86DA8)
+        table = struct.unpack_from('<I', code, 0x87164-0x60000)[0]
+        for i in range(14):
+            self.assertEqual(struct.unpack('<2I', uc.mem_read(table+8*i, 8)),
+                             (0x80000AAC+4*i, 0x77777777 if i < 13 else 0x7777))
+        call(0x86F40, (7, 2))
+        call(0x86F40, (107, 5))
+        self.assertEqual(device.read(0xAAC, 4), 0x27777777)
+        self.assertEqual(device.read(0xAE0, 4), 0x5777)
+
     def test_shared_config_removes_config_fatal_and_reaches_pboot_check(self):
         result = probe(self.firmware, 2000000, 90, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -237,6 +270,32 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(first['register_latches'],
                          {0x910: 0xE23A3FFB, 0x914: 53, 0x918: 2294874624, 0x91C: 423})
         self.assertEqual(second['register_latches'], {0x400: 32585, 0x404: 512})
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
+
+    def test_gpio_drive_seed_seven_passes_setup_and_preserves_skipped_pins(self):
+        result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=7)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['instructions'], 3525015)
+        self.assertEqual(result['unsupported_register']['operation'], 'read')
+        self.assertEqual(result['unsupported_register']['address'], 0x80000014)
+        self.assertEqual(result['registers']['pc'], 0x180FF06)
+        drive = result['interrupt_device']['gpio_drive']
+        self.assertEqual(drive['reset_code_hypothesis'], 7)
+        self.assertEqual((drive['reads'], drive['writes']), (15, 15))
+        # Golden final registers from the separate seed-zero research run.
+        zero = [65536, 286261248, 286331153, 286331153, 572662305, 286331153,
+                286331153, 285217041, 1145323793, 1145324612, 286326784,
+                268439825, 1118481, 17]
+        for i, value in enumerate(zero):
+            expected = value | (0x00770000 if i == 7 else 0)
+            self.assertEqual(drive['registers'][0xAAC+4*i], expected)
+        self.assertTrue(any('Unverified initial GPIO drive-strength code 7' in item
+                            for item in result['assumptions']))
         self.assertFalse(result['guest_diagnostics'])
         self.assertTrue(result['payload_verified'])
 
