@@ -99,6 +99,65 @@ class PLLRegisters:
                     readback_only=True, lock_status_modeled=False, frequencies_modeled=False)
 
 
+class MCLKRegisters:
+    """Observed MCLK plan words; initial contents require an explicit hypothesis."""
+    initial_offsets = (0x104, 0x108, 0x21C)
+    offsets = initial_offsets + (0x13C, 0x200)
+
+    def __init__(self, initial_word=None):
+        if initial_word is not None and not 0 <= initial_word <= 0xFFFFFFFF:
+            raise ValueError('MCLK initial word must fit 32 bits')
+        self.initial_word = initial_word
+        self.values = {} if initial_word is None else dict.fromkeys(self.initial_offsets, initial_word)
+        self.reads = self.writes = 0
+        self.switch_commands = []
+
+    def read(self, offset, size):
+        if size != 4 or offset not in self.values or offset == 0x200:
+            raise UnsupportedRegister(f'Unknown MCLK register {offset:#x}/{size}')
+        self.reads += 1
+        return self.values[offset]
+
+    def write(self, offset, size, value):
+        if size != 4 or offset not in self.offsets or not 0 <= value <= 0xFFFFFFFF:
+            raise UnsupportedRegister(f'Unsupported MCLK write {offset:#x}/{value:#x}')
+        if offset == 0x200:
+            if value not in (0, 1):
+                raise UnsupportedRegister('Unsupported MCLK switch command')
+            if len(self.switch_commands) < 64:
+                self.switch_commands.append(value)
+        self.values[offset] = value
+        self.writes += 1
+
+    def state(self):
+        return dict(initial_word_hypothesis=self.initial_word, registers=self.values,
+                    reads=self.reads, writes=self.writes, switch_commands=self.switch_commands,
+                    switch_status_modeled=False, frequencies_modeled=False)
+
+
+class MemoryRefreshRegisters:
+    """Observed MPMC refresh programming; backing RAM has no retention model."""
+    base = 0x80001000
+    size = 0x1000
+
+    def __init__(self):
+        self.value = None
+        self.writes = 0
+
+    def write(self, offset, size, value):
+        if offset != 0x24 or size != 4 or not 0 <= value <= 0xFFFFFFFF:
+            raise UnsupportedRegister(f'Unsupported MPMC refresh write {offset:#x}/{value:#x}')
+        self.value = value
+        self.writes += 1
+
+    def read(self, offset, size):
+        raise UnsupportedRegister(f'Unknown MPMC refresh read {offset:#x}/{size}')
+
+    def state(self):
+        return dict(programmed_value=self.value, writes=self.writes,
+                    refresh_intervals_modeled=False, dram_retention_modeled=False)
+
+
 class AuxiliaryClockInit:
     """Only the observed discarded-read/full-write sequence in clk_regime_init."""
     base = 0x90005000
@@ -214,7 +273,7 @@ class EarlyInterruptRegisters:
     base = 0x80000000
     size = 0x1000
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -229,13 +288,16 @@ class EarlyInterruptRegisters:
         self.clock_latches = {}
         self.clock_boot = ClockBootControl(clock_boot_bits)
         self.pll = PLLRegisters(pll_initial_mode)
+        self.mclk = MCLKRegisters(mclk_initial_word)
         self.pause_writes = self.pause_units = 0
         self.pause_last = None
 
     def write(self, offset, size, value):
         if size != 4 or offset % 4:
             raise UnsupportedRegister(f'Unsupported interrupt write {offset:#x}/{size}')
-        if offset == 0x220 and 0 < value <= 0xFFFFFFFF:
+        if offset in self.mclk.offsets:
+            self.mclk.write(offset, size, value)
+        elif offset == 0x220 and 0 < value <= 0xFFFFFFFF:
             self.pause_writes += 1
             self.pause_units += value
             self.pause_last = value
@@ -268,6 +330,8 @@ class EarlyInterruptRegisters:
             raise UnsupportedRegister(f'Unknown interrupt write {offset:#x}')
 
     def read(self, offset, size):
+        if offset in self.mclk.offsets:
+            return self.mclk.read(offset, size)
         if offset in self.pll.offsets:
             return self.pll.read(offset, size)
         if offset in (0, 4, 0x158):
@@ -293,6 +357,7 @@ class EarlyInterruptRegisters:
         result['misc_clock'] = dict(**self.misc_clock.state(), register_latches=self.clock_latches)
         result['clock_boot'] = self.clock_boot.state()
         result['pll'] = self.pll.state()
+        result['mclk'] = self.mclk.state()
         result['clock_pause'] = dict(writes=self.pause_writes, total_requested_units=self.pause_units,
                                     last_value=self.pause_last, stall_modeled=False, units_calibrated=False)
         return result

@@ -17,16 +17,18 @@ from unicorn import (Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM,
 from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_PC,
                                UC_ARM_REG_CPSR, UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR)
 from .firmware import Firmware
-from .devices import EarlyInterruptRegisters, SlowCounter, SecondaryGPIORegisters, AuxiliaryClockInit, UnsupportedRegister
+from .devices import (EarlyInterruptRegisters, SlowCounter, SecondaryGPIORegisters,
+                      AuxiliaryClockInit, MemoryRefreshRegisters, UnsupportedRegister)
 from .armv5 import enter_exception, effective_address
 from .bootinfo import BootInfo
 from .bootstrap import prepare_shared_configuration
+from .display import DisplayTrace
 
 DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
                     0x02DE71BC: 'AMSS terminal routine (inferred)'}
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None):
     if limit <= 0 or seconds <= 0:
         raise ValueError("Execution budgets must be positive")
     if (boot_pboot or boot_reset) and not boot_config:
@@ -39,6 +41,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         raise ValueError('Clock boot hypothesis requires --early-irq and bits within 0x00160000')
     if pll_initial_mode is not None and (not early_irq or not 0 <= pll_initial_mode <= 15):
         raise ValueError('PLL mode hypothesis requires --early-irq and a four-bit mode')
+    if mclk_initial_word is not None and (not early_irq or not 0 <= mclk_initial_word <= 0xFFFFFFFF):
+        raise ValueError('MCLK hypothesis requires --early-irq and a 32-bit word')
     uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     uc.ctl_set_cpu_model(UC_CPU_ARM_926)
     bootinfo = BootInfo(firmware) if bootinfo_ram else None
@@ -82,6 +86,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     if boot_config:
         report['boot_configuration'] = prepare_shared_configuration(uc, firmware, progressive=boot_pboot, reset=boot_reset)
     report['guest_diagnostics'] = []
+    display_trace = DisplayTrace(firmware) if diagnostics else None
     if diagnostics and firmware.sha256 != '9175746281764279dbcebf778cdc296c3b30716c0c4682eb0a579c6fe97107a2':
         raise ValueError('Diagnostic hook addresses require the verified S0189128 image')
     if bootinfo:
@@ -98,9 +103,10 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         raise ValueError('Timer setup requires the early register window')
     if gpio_setup and not early_irq:
         raise ValueError('GPIO setup requires the early register window')
-    irq = EarlyInterruptRegisters(timer_setup=timer_setup, gpio_setup=gpio_setup, gpio_drive_reset=gpio_drive_reset, clock_misc_reset=clock_misc_reset, clock_boot_bits=clock_boot_bits, pll_initial_mode=pll_initial_mode) if early_irq else None
+    irq = EarlyInterruptRegisters(timer_setup=timer_setup, gpio_setup=gpio_setup, gpio_drive_reset=gpio_drive_reset, clock_misc_reset=clock_misc_reset, clock_boot_bits=clock_boot_bits, pll_initial_mode=pll_initial_mode, mclk_initial_word=mclk_initial_word) if early_irq else None
     secondary_gpio = SecondaryGPIORegisters() if gpio_setup else None
     auxiliary_clock = AuxiliaryClockInit() if clock_boot_bits is not None else None
+    memory_refresh = MemoryRefreshRegisters() if mclk_initial_word is not None else None
     if watchdog and not slow_counter:
         raise ValueError('Watchdog service requires the slow counter register window')
     counter = SlowCounter(lambda: report['instructions'], watchdog=watchdog) if slow_counter else None
@@ -118,6 +124,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['assumptions'].append(f'Unverified initial clock retained bits {clock_boot_bits:#x} within mask 0x00160000; other word0 bits and discarded word4/word158 and auxiliary init reads represented by zero; no clock frequencies modeled')
     if pll_initial_mode is not None:
         report['assumptions'].append(f'Unverified initial mode {pll_initial_mode} for four PLL control words; register readback only, no lock status or frequency modeled')
+    if mclk_initial_word is not None:
+        report['assumptions'].append(f'Unverified initial MCLK words 0x104/0x108/0x21C={mclk_initial_word:#x}; no frequency modeled')
     if counter:
         report['assumptions'].append('Inferred free-running counter: one tick per 128 observed instructions, uncalibrated')
 
@@ -153,7 +161,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
 
         uc.mmio_map(device.base, device.size, io_read, None, io_write, None)
 
-    for device in (irq, counter, secondary_gpio, auxiliary_clock):
+    for device in (irq, counter, secondary_gpio, auxiliary_clock, memory_refresh):
         if device:
             attach_device(device)
     trace = deque(maxlen=64)
@@ -228,6 +236,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             report['executed_entries'].append(dict(pc=address, instruction_count=report['instructions'],
                                                    mode=engine.reg_read(UC_ARM_REG_CPSR) & 31,
                                                    component=component_names.get(address)))
+        if display_trace and address in display_trace.sites:
+            display_trace.observe(engine, address, report['instructions'])
         thumb = bool(engine.reg_read(UC_ARM_REG_CPSR) & 32)
         try:
             physical = instruction_physical(address)
@@ -315,6 +325,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['backend_error'] = str(error)
         if report['stop'] == 'instruction_budget':
             report['stop'] = 'backend_error'
+    if display_trace:
+        report['display_trace'] = display_trace.summary()
     report['elapsed_seconds'] = time.monotonic() - started
     report['exception_counts'] = dict(exception_counts)
     report['exception_tail'] = list(exception_tail)
@@ -326,6 +338,10 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['secondary_gpio'] = secondary_gpio.state()
     if auxiliary_clock:
         report['auxiliary_clock_init'] = auxiliary_clock.state()
+    if memory_refresh:
+        report['memory_refresh'] = memory_refresh.state()
+        if memory_refresh.writes:
+            report['assumptions'].append('MPMC refresh programming recorded; physical DRAM intervals and retention not modeled')
     if counter:
         report['slow_counter'] = counter.state()
     if boot_reset:
@@ -363,12 +379,13 @@ def main():
     parser.add_argument('--clock-misc-reset', type=lambda v: int(v, 0), default=None, help='Unverified initial 9-bit misc clock control value; requires --early-irq')
     parser.add_argument('--clock-boot-bits', type=lambda v: int(v, 0), default=None, help='Experimental retained bits within 0x00160000 and bounded discarded-read representatives')
     parser.add_argument('--pll-initial-mode', type=int, choices=range(16), default=None, help='Unverified initial four-bit PLL mode; only mode/config readback is modeled')
+    parser.add_argument('--mclk-initial-word', type=lambda v: int(v, 0), default=None, help='Unverified initial MCLK plan word for offsets 0x104/0x108/0x21C')
     args = parser.parse_args()
     path = args.firmware or next(Path('sky-pandora-sources').rglob('*.pdl'))
     regions = [tuple(int(v, 0) for v in item.split(':')) for item in args.ram]
     if any(len(region) != 2 for region in regions):
         parser.error('--ram requires ADDRESS:SIZE')
-    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode)
+    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode, args.mclk_initial_word)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
     print(f"Stop: {result['stop']}; instructions: {result['instructions']}; PC: {result['registers']['pc']:#x}")

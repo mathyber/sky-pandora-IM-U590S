@@ -9,7 +9,8 @@ param(
     [ValidateRange(0, 1441792)]
     [Nullable[int]]$ClockBootBits = $null,
     [ValidateRange(0, 15)]
-    [Nullable[int]]$PllInitialMode = $null
+    [Nullable[int]]$PllInitialMode = $null,
+    [Nullable[uint32]]$MclkInitialWord = $null
 )
 $ErrorActionPreference = "Stop"
 $probePython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -31,6 +32,9 @@ try {
     }
     if ($null -ne $PllInitialMode) {
         $clockArgs += @("--pll-initial-mode", "$PllInitialMode")
+    }
+    if ($null -ne $MclkInitialWord) {
+        $clockArgs += @("--mclk-initial-word", "$MclkInitialWord")
     }
     & $probePython -m emulator.run --instructions $Instructions --seconds $Seconds --ram 0x100000:0x100000 --bootinfo-ram --early-irq --timer-setup --exceptions --slow-counter --watchdog --diagnostics --boot-config --boot-pboot --boot-reset --gpio-setup @driveArgs @clockArgs --out $Out
     $probeExitCode = $LASTEXITCODE

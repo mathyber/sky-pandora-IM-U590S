@@ -9,7 +9,8 @@ from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_CPSR, UC_ARM_REG_PC,
 from emulator.armv5 import enter_exception, cp_read, cp_write, classify_fault, effective_address
 from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedRegister,
                               GPIOConfigPort, SecondaryGPIORegisters, GPIODriveStrength, MiscClockControl,
-                              ClockBootControl, AuxiliaryClockInit, PLLRegisters)
+                              ClockBootControl, AuxiliaryClockInit, PLLRegisters, MCLKRegisters,
+                              MemoryRefreshRegisters)
 
 
 class ExceptionTests(unittest.TestCase):
@@ -138,6 +139,47 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_memory_refresh_records_full_writes_without_status(self):
+        device = MemoryRefreshRegisters()
+        device.write(0x24, 4, 29)
+        self.assertEqual(device.state()['programmed_value'], 29)
+        self.assertFalse(device.state()['dram_retention_modeled'])
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x24, 4)
+        for offset, size, value in ((0x20, 4, 0), (0x24, 2, 1), (0x24, 4, -1)):
+            with self.assertRaises(UnsupportedRegister):
+                device.write(offset, size, value)
+
+    def test_mclk_initial_state_is_explicit_and_writes_are_preserved(self):
+        clock = MCLKRegisters()
+        with self.assertRaises(UnsupportedRegister):
+            clock.read(0x104, 4)
+        clock.write(0x104, 4, 0x12345678)
+        self.assertEqual(clock.read(0x104, 4), 0x12345678)
+        with self.assertRaises(UnsupportedRegister):
+            clock.read(0x108, 4)
+        profile = EarlyInterruptRegisters(mclk_initial_word=0)
+        with self.assertRaises(UnsupportedRegister):
+            profile.read(0x13C, 4)
+        profile.write(0x13C, 4, 36)
+        self.assertEqual(profile.read(0x13C, 4), 36)
+        profile.write(0x200, 4, 1)
+        profile.write(0x200, 4, 0)
+        self.assertEqual(profile.state()['mclk']['switch_commands'], [1, 0])
+        with self.assertRaises(UnsupportedRegister):
+            profile.read(0x200, 4)
+        with self.assertRaises(UnsupportedRegister):
+            profile.write(0x200, 4, 2)
+        for offset in (0x104, 0x108, 0x21C):
+            self.assertEqual(profile.read(offset, 4), 0)
+            profile.write(offset, 4, offset)
+            self.assertEqual(profile.read(offset, 4), offset)
+        for offset, size, value in ((0x100, 4, 0), (0x104, 2, 0), (0x104, 4, -1)):
+            with self.assertRaises(UnsupportedRegister):
+                clock.write(offset, size, value)
+        with self.assertRaises(ValueError):
+            MCLKRegisters(0x100000000)
+
     def test_clock_pause_counts_requests_without_fabricated_status(self):
         device = EarlyInterruptRegisters()
         device.write(0x220, 4, 1260)

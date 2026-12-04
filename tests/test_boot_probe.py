@@ -6,8 +6,10 @@ from pathlib import Path
 import unittest
 from emulator.firmware import Firmware
 from emulator.run import probe
+from emulator.display import DisplayTrace, DISPLAY_SITES
 from emulator.bootinfo import BootInfo
-from emulator.devices import EarlyInterruptRegisters, SecondaryGPIORegisters, AuxiliaryClockInit
+from emulator.devices import (EarlyInterruptRegisters, SecondaryGPIORegisters, AuxiliaryClockInit,
+                              MemoryRefreshRegisters)
 from emulator.bootstrap import configuration_table, progressive_boot_table, reset_boot_table, section_directory
 import hashlib
 import struct
@@ -305,6 +307,103 @@ class BootProbeTests(unittest.TestCase):
                 self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x7FFFF000)
                 self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 4 if mode == 7 else 0)
                 self.assertEqual(reads[-1], physical)
+
+    def test_display_trace_uses_verified_symbols_and_only_reads_registers(self):
+        from types import SimpleNamespace
+        with self.assertRaises(ValueError):
+            DisplayTrace(SimpleNamespace(sha256='different'))
+        trace = DisplayTrace(self.firmware, capacity=2)
+        reads = []
+        class ReadOnlyCPU:
+            def reg_read(self, register):
+                reads.append(register)
+                return register+100
+        cpu = ReadOnlyCPU()
+        trace.observe(cpu, 0x1234, 1)
+        self.assertFalse(reads)
+        for i, address in enumerate(list(DISPLAY_SITES)[:3]):
+            trace.observe(cpu, address, i+100)
+        report = trace.summary()
+        self.assertEqual(len(report['watched_sites']), 6)
+        self.assertEqual(len(report['events']), 2)
+        self.assertEqual(report['dropped_events'], 1)
+        self.assertEqual(len(reads), 8)
+        self.assertEqual(report['events'][0]['arguments']['r0'], UC_ARM_REG_R0+100)
+        self.assertTrue(report['observation_only'])
+        self.assertFalse(report['frame_captured'])
+
+    def test_original_mclk_comparison_selects_switch_when_plan_differs(self):
+        page = 0x180F000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        for initial in (0, 0x1234):
+            device = EarlyInterruptRegisters(mclk_initial_word=initial)
+            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+            uc.mem_map(page, 0x1000)
+            uc.mem_write(page, code)
+            uc.mem_map(0x7FFF0000, 0x1000)
+            uc.mem_write(0x7FFF0020, struct.pack('<I', 0x1234))
+            def read(engine, offset, size, user):
+                return device.read(offset, size)
+            def reject_write(*_):
+                raise AssertionError('MCLK comparison unexpectedly writes hardware')
+            uc.mmio_map(0xFAD00000, 0x1000, read, None, reject_write, None)
+            uc.reg_write(UC_ARM_REG_R0, 0xFAD00100)
+            uc.reg_write(UC_ARM_REG_R0+4, 0x7FFF0000)
+            uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+            uc.emu_start(0x180F921, 0xFFFFFFFF, count=4)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x180F928 if initial == 0x1234 else 0x180F976)
+
+    def test_original_mpmc_setter_fragment_records_refresh_word(self):
+        page = 0x1FB1000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        source = self.firmware.data[segment.offset+page-segment.virtual:
+                                    segment.offset+page-segment.virtual+0x1000]
+        uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+        uc.mem_map(page, 0x1000)
+        uc.mem_write(page, source)
+        device = MemoryRefreshRegisters()
+        def write(engine, offset, size, value, user):
+            device.write(offset, size, value)
+        def reject_read(*_):
+            raise AssertionError('MPMC setter unexpectedly reads hardware')
+        virtual = struct.unpack('<I', uc.mem_read(0x1FB1BB0, 4))[0]
+        uc.mmio_map(virtual, 0x1000, reject_read, None, write, None)
+        uc.reg_write(UC_ARM_REG_R0, 29)
+        uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+        uc.emu_start(0x1FB1BAB, 0x1FB1BAE, count=2)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x1FB1BAE)
+        self.assertEqual(device.state()['programmed_value'], 29)
+
+    def test_mclk_zero_profile_programs_switch_and_reports_display_progress(self):
+        result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['instructions'], 3526938)
+        self.assertEqual(result['unsupported_register']['operation'], 'read')
+        self.assertEqual(result['unsupported_register']['address'], 0x80000118)
+        self.assertEqual(result['registers']['pc'], 0x180FAFA)
+        mclk = result['interrupt_device']['mclk']
+        self.assertEqual(mclk['registers'], {0x104: 0, 0x108: 20, 0x21C: 1, 0x13C: 36, 0x200: 0})
+        self.assertEqual((mclk['reads'], mclk['writes']), (3, 6))
+        self.assertEqual(mclk['switch_commands'], [1, 0])
+        self.assertFalse(mclk['switch_status_modeled'])
+        self.assertEqual(result['memory_refresh']['programmed_value'], 29)
+        self.assertEqual(result['memory_refresh']['writes'], 1)
+        self.assertFalse(result['memory_refresh']['dram_retention_modeled'])
+        display = result['display_trace']
+        self.assertEqual(len(display['watched_sites']), 6)
+        self.assertFalse(display['events'])
+        self.assertTrue(display['observation_only'])
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
 
     def test_pll_off_profile_programs_three_banks_before_unmodeled_clock_word(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
