@@ -7,7 +7,8 @@ from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_CPSR, UC_ARM_REG_PC,
                                UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_SPSR,
                                UC_ARM_REG_R0)
 from emulator.armv5 import enter_exception, cp_read, cp_write, classify_fault, effective_address
-from emulator.devices import EarlyInterruptRegisters, SlowCounter, UnsupportedRegister
+from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedRegister,
+                              GPIOConfigPort, SecondaryGPIORegisters)
 
 
 class ExceptionTests(unittest.TestCase):
@@ -136,6 +137,46 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_gpio_config_is_indexed_and_rejects_unproven_operations(self):
+        port = GPIOConfigPort()
+        with self.assertRaises(UnsupportedRegister):
+            port.write(4, 4, 0x12)
+        port.write(0, 4, 3)
+        port.write(4, 4, 0x16)
+        port.write(0, 4, 8)
+        port.write(4, 4, 0x21)
+        port.write(0, 4, 3)
+        port.write(4, 4, 0)
+        self.assertEqual(port.state()['config'], {3: 0, 8: 0x21})
+        for offset, size, value in ((0, 4, 108), (4, 4, 64), (0, 2, 1), (8, 4, 0)):
+            with self.assertRaises(UnsupportedRegister):
+                port.write(offset, size, value)
+        disabled = EarlyInterruptRegisters()
+        with self.assertRaises(UnsupportedRegister):
+            disabled.write(0x920, 4, 0)
+        device = EarlyInterruptRegisters(gpio_setup=True)
+        device.write(0x920, 4, 0)
+        device.write(0x924, 4, 1)
+        self.assertEqual(device.state()['gpio_config']['config'], {0: 1})
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x924, 4)
+        secondary = SecondaryGPIORegisters()
+        secondary.write(0x430, 4, 40)
+        secondary.write(0x434, 4, 0x19)
+        self.assertEqual(secondary.state()['config'], {40: 0x19})
+        with self.assertRaises(UnsupportedRegister):
+            secondary.read(0x434, 4)
+        with self.assertRaises(UnsupportedRegister):
+            secondary.read(0x400, 4)
+        secondary.write(0x400, 4, 0x1234)
+        self.assertEqual(secondary.read(0x400, 4), 0x1234)
+        device.write(0x910, 4, 0x12345678)
+        self.assertEqual(device.read(0x910, 4), 0x12345678)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x934, 4)  # external input is not the output latch
+        with self.assertRaises(UnsupportedRegister):
+            secondary.write(0x440, 4, 0)
+
     def test_watchdog_service_tracks_kicks_without_resetting_clock(self):
         instructions = [256]
         device = SlowCounter(lambda: instructions[0], watchdog=True)

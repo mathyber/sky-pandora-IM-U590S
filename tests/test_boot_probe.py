@@ -7,9 +7,13 @@ import unittest
 from emulator.firmware import Firmware
 from emulator.run import probe
 from emulator.bootinfo import BootInfo
+from emulator.devices import EarlyInterruptRegisters, SecondaryGPIORegisters
 from emulator.bootstrap import configuration_table, progressive_boot_table, reset_boot_table, section_directory
 import hashlib
 import struct
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM
+from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_R0, UC_ARM_REG_CPSR,
+                               UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC)
 
 
 class BootProbeTests(unittest.TestCase):
@@ -126,6 +130,45 @@ class BootProbeTests(unittest.TestCase):
                          [dict(address=0x80005418, size=4, value=0)])
         self.assertGreater(metadata['preparation_instructions'], 100)
 
+    def test_original_gpio_initializer_and_config_writer_use_indexed_port(self):
+        uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+        for address, size in ((0x1E08000, 0x2000), (0x30CE000, 0x1000),
+                              (0x4634000, 0x1000), (0x200000, 0x2000)):
+            uc.mem_map(address, size)
+            for segment in self.firmware.segments:
+                lo, hi = max(address, segment.virtual), min(address+size, segment.virtual+segment.file_size)
+                if lo < hi:
+                    uc.mem_write(lo, self.firmware.data[segment.offset+lo-segment.virtual:
+                                                       segment.offset+hi-segment.virtual])
+        device = EarlyInterruptRegisters(gpio_setup=True)
+        secondary = SecondaryGPIORegisters()
+        # Isolated routine has MMU off: map the original virtual MMIO operand.
+        def write(engine, offset, size, value, user):
+            device.write(offset, size, value)
+        def secondary_write(engine, offset, size, value, user):
+            secondary.write(offset, size, value)
+        def reject_read(*_):
+            raise AssertionError('GPIO initializer/writer unexpectedly reads hardware')
+        uc.mmio_map(0xFAD00000, 0x1000, reject_read, None, write, None)
+        uc.mmio_map(0xFAC04000, 0x1000, reject_read, None, secondary_write, None)
+        def call(address, args=()):
+            uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+            for i, arg in enumerate(args):
+                uc.reg_write(UC_ARM_REG_R0+i, arg)
+            uc.reg_write(UC_ARM_REG_SP, 0x201000)
+            uc.reg_write(UC_ARM_REG_LR, 0x202001)
+            uc.emu_start(address | 1, 0x202000, count=1000)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x202000)
+        call(0x1E08850)
+        self.assertEqual(struct.unpack('<4I', uc.mem_read(0x4634820, 16)),
+                         (0xFAD00920, 0xFAD00924, 0xFAC04430, 0xFAC04434))
+        call(0x1E088F0, (5, 0, (2 << 17) | 5))
+        call(0x1E088F0, (9, 0, (1 << 17) | 3))
+        call(0x1E088F0, (40, 2, (1 << 17) | 6))
+        self.assertEqual(device.state()['gpio_config']['config'], {5: 0x16, 9: 0x0D})
+        self.assertEqual(secondary.state()['config'], {40: 0x19})
+
     def test_shared_config_removes_config_fatal_and_reaches_pboot_check(self):
         result = probe(self.firmware, 2000000, 90, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -169,6 +212,31 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(reset['lookup_status'], 0)
         self.assertEqual(reset['runtime_pointer'], reset['payload_address'])
         self.assertEqual(reset['runtime_words'][0], 0xABCDEF01)
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
+
+    def test_gpio_setup_configures_board_pins_and_preserves_group_masks(self):
+        result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['instructions'], 3522651)
+        self.assertEqual(result['unsupported_register']['operation'], 'read')
+        self.assertEqual(result['unsupported_register']['address'], 0x80000AAC)
+        self.assertEqual(result['registers']['pc'], 0x17E7CB0)
+        first = result['interrupt_device']['gpio_config']
+        second = result['secondary_gpio']
+        self.assertEqual(first['writes'], 164)
+        self.assertEqual(second['writes'], 52)
+        self.assertEqual(set(first['config']) | set(second['config']), set(range(108)) - {60, 61})
+        self.assertEqual(len(first['config']), 80)
+        self.assertEqual(len(second['config']), 26)
+        self.assertFalse(set(first['config']) & set(second['config']))
+        self.assertEqual(first['register_latches'],
+                         {0x910: 0xE23A3FFB, 0x914: 53, 0x918: 2294874624, 0x91C: 423})
+        self.assertEqual(second['register_latches'], {0x400: 32585, 0x404: 512})
         self.assertFalse(result['guest_diagnostics'])
         self.assertTrue(result['payload_verified'])
 

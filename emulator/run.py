@@ -17,7 +17,7 @@ from unicorn import (Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM,
 from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_PC,
                                UC_ARM_REG_CPSR, UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR)
 from .firmware import Firmware
-from .devices import EarlyInterruptRegisters, SlowCounter, UnsupportedRegister
+from .devices import EarlyInterruptRegisters, SlowCounter, SecondaryGPIORegisters, UnsupportedRegister
 from .armv5 import enter_exception, effective_address
 from .bootinfo import BootInfo
 from .bootstrap import prepare_shared_configuration
@@ -26,7 +26,7 @@ DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
                     0x02DE71BC: 'AMSS terminal routine (inferred)'}
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False):
     if limit <= 0 or seconds <= 0:
         raise ValueError("Execution budgets must be positive")
     if (boot_pboot or boot_reset) and not boot_config:
@@ -88,7 +88,10 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     report['assumptions'].append('Exception delivery: SVC and proven translation/domain faults only' if exceptions else 'CPU exceptions stop execution')
     if timer_setup and not early_irq:
         raise ValueError('Timer setup requires the early register window')
-    irq = EarlyInterruptRegisters(timer_setup=timer_setup) if early_irq else None
+    if gpio_setup and not early_irq:
+        raise ValueError('GPIO setup requires the early register window')
+    irq = EarlyInterruptRegisters(timer_setup=timer_setup, gpio_setup=gpio_setup) if early_irq else None
+    secondary_gpio = SecondaryGPIORegisters() if gpio_setup else None
     if watchdog and not slow_counter:
         raise ValueError('Watchdog service requires the slow counter register window')
     counter = SlowCounter(lambda: report['instructions'], watchdog=watchdog) if slow_counter else None
@@ -96,6 +99,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['assumptions'].append('Watchdog service writes counted; expiry/reset not modeled')
     if irq:
         report['assumptions'].append('Partial SURF interrupt setup registers; no IRQ delivery')
+    if gpio_setup:
+        report['assumptions'].append('Inferred GPIO indexed configuration and written-register readback; no external pin levels or GPIO IRQ')
     if counter:
         report['assumptions'].append('Inferred free-running counter: one tick per 128 observed instructions, uncalibrated')
 
@@ -131,7 +136,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
 
         uc.mmio_map(device.base, device.size, io_read, None, io_write, None)
 
-    for device in (irq, counter):
+    for device in (irq, counter, secondary_gpio):
         if device:
             attach_device(device)
     trace = deque(maxlen=64)
@@ -298,6 +303,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     report['exception_tail'] = list(exception_tail)
     if irq:
         report['interrupt_device'] = irq.state()
+    if secondary_gpio:
+        report['secondary_gpio'] = secondary_gpio.state()
     if counter:
         report['slow_counter'] = counter.state()
     if boot_reset:
@@ -330,12 +337,13 @@ def main():
     parser.add_argument('--boot-config', action='store_true', help='Reconstruct shared config using original QCSBL and AMSS helper code')
     parser.add_argument('--boot-pboot', action='store_true', help='Build shared Progressive Boot Block using original QCSBL ELF parser')
     parser.add_argument('--boot-reset', action='store_true', help='Create ID 14 using original OEMSBL code with a cold-reset hypothesis')
+    parser.add_argument('--gpio-setup', action='store_true', help='Enable inferred GPIO config ports and output/direction latches; requires --early-irq')
     args = parser.parse_args()
     path = args.firmware or next(Path('sky-pandora-sources').rglob('*.pdl'))
     regions = [tuple(int(v, 0) for v in item.split(':')) for item in args.ram]
     if any(len(region) != 2 for region in regions):
         parser.error('--ram requires ADDRESS:SIZE')
-    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset)
+    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
     print(f"Stop: {result['stop']}; instructions: {result['instructions']}; PC: {result['registers']['pc']:#x}")

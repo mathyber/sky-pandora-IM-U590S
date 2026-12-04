@@ -5,6 +5,55 @@ class UnsupportedRegister(ValueError):
     pass
 
 
+class GPIOConfigPort:
+    """Observed TLMM index/config pair; no external levels or IRQ behavior."""
+    def __init__(self):
+        self.selected = None
+        self.config = {}
+        self.writes = 0
+
+    def write(self, offset, size, value):
+        if size != 4:
+            raise UnsupportedRegister('GPIO config requires 32-bit writes')
+        if offset == 0 and 0 <= value < 108:
+            self.selected = value
+        elif offset == 4 and self.selected is not None and 0 <= value <= 0x3F:
+            self.config[self.selected] = value
+        else:
+            raise UnsupportedRegister(f'Unsupported GPIO config write {offset:#x}/{value:#x}')
+        self.writes += 1
+
+    def state(self):
+        return dict(selected=self.selected, config=self.config, writes=self.writes,
+                    external_levels=False, irq_delivery=False)
+
+
+class SecondaryGPIORegisters:
+    """Second TLMM config pair and group latches from the guest initializer."""
+    base = 0x84004000
+    size = 0x1000
+
+    def __init__(self):
+        self.gpio = GPIOConfigPort()
+        self.latches = {}
+
+    def write(self, offset, size, value):
+        if size == 4 and offset in (0x400, 0x404, 0x408, 0x40C):
+            self.latches[offset] = value
+            return
+        if offset not in (0x430, 0x434):
+            raise UnsupportedRegister(f'Unknown secondary GPIO write {offset:#x}')
+        self.gpio.write(offset-0x430, size, value)
+
+    def read(self, offset, size):
+        if size == 4 and offset in self.latches:
+            return self.latches[offset]
+        raise UnsupportedRegister(f'Unknown secondary GPIO read {offset:#x}/{size}')
+
+    def state(self):
+        return dict(**self.gpio.state(), register_latches=self.latches)
+
+
 class EarlyInterruptRegisters:
     """SURF interrupt setup window; no IRQ delivery and no invented read status.
 
@@ -16,17 +65,23 @@ class EarlyInterruptRegisters:
     base = 0x80000000
     size = 0x1000
 
-    def __init__(self, timer_setup=False):
+    def __init__(self, timer_setup=False, gpio_setup=False):
         self.config = {}
         self.enable = [0, 0]
         self.acknowledged = [0, 0]
         self.timer_setup = timer_setup
         self.timer_control = None
+        self.gpio = GPIOConfigPort() if gpio_setup else None
+        self.gpio_latches = {}
 
     def write(self, offset, size, value):
         if size != 4 or offset % 4:
             raise UnsupportedRegister(f'Unsupported interrupt write {offset:#x}/{size}')
-        if offset == 0xB34 and self.timer_setup and value == 2:
+        if self.gpio and offset in (0x900, 0x904, 0x908, 0x90C, 0x910, 0x914, 0x918, 0x91C):
+            self.gpio_latches[offset] = value
+        elif offset in (0x920, 0x924) and self.gpio:
+            self.gpio.write(offset-0x920, size, value)
+        elif offset == 0xB34 and self.timer_setup and value == 2:
             # Guest 0xF0012ECC: disable/setup of probable kernel tick source.
             # No running counter, completion flags or IRQ are synthesized.
             self.timer_control = value
@@ -40,13 +95,18 @@ class EarlyInterruptRegisters:
             raise UnsupportedRegister(f'Unknown interrupt write {offset:#x}')
 
     def read(self, offset, size):
+        if self.gpio and size == 4 and offset in self.gpio_latches:
+            return self.gpio_latches[offset]
         if size == 4 and offset in (0x430, 0x434):
             return self.enable[(offset-0x430)//4]
         raise UnsupportedRegister(f'Unknown interrupt read {offset:#x}/{size}')
 
     def state(self):
-        return dict(config=self.config, enable=self.enable, acknowledged=self.acknowledged,
-                    irq_delivery=False, timer_control=self.timer_control)
+        result = dict(config=self.config, enable=self.enable, acknowledged=self.acknowledged,
+                      irq_delivery=False, timer_control=self.timer_control)
+        if self.gpio:
+            result['gpio_config'] = dict(**self.gpio.state(), register_latches=self.gpio_latches)
+        return result
 
 
 class SlowCounter:
