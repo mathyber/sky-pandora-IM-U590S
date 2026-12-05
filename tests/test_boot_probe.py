@@ -559,6 +559,35 @@ class BootProbeTests(unittest.TestCase):
             uc.emu_start(0x18105CB, 0, count=4)
             self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x18105D8 if status & 1 else 0x18105D2)
 
+    def test_original_hw_misc_ctl_init_masks_and_discarded_load(self):
+        page = 0x2DE7000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        for old in (0, 0x12345678, 0xFFFFFFFF):
+            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+            uc.mem_map(page, 0x1000)
+            uc.mem_write(page, code)
+            writes = []
+            def read(engine, offset, size, user):
+                self.assertEqual(size, 4)
+                return old
+            def write(engine, offset, size, value, user):
+                writes.append((offset, value))
+            uc.mmio_map(0xFB805000, 0x1000, read, None, write, None)
+            for loads, begin, end in ((0x2DE753A, 0x2DE7542, 0x2DE7550),
+                                      (0x2DE7558, 0x2DE7560, 0x2DE756C)):
+                uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                uc.emu_start(loads | 1, loads + 4, count=2)
+                uc.emu_start(begin | 1, end, count=8)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
+            uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+            uc.emu_start(0x2DE7579, 0x2DE7580, count=4)
+            self.assertEqual(writes, [(0x808, (old & 0x00FFCD87) | 0x0F002248),
+                                      (0x80C, (old & 0x30000000) | 0x0448107F),
+                                      (0x830, 0x1A0)])
+
     def test_original_cgc_preserved_words_use_exact_masks(self):
         page = 0x180F000
         segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
@@ -1393,6 +1422,35 @@ class BootProbeTests(unittest.TestCase):
             first = (old & 6) + 1
             second = (first & 5) + 2
             self.assertEqual(device.pic_control.history, [first, second, 7])
+
+    @slow
+    def test_hw_misc_profile_passes_init_and_reaches_timer_channel_write(self):
+        result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0,
+                       clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0, mao_irq_word=0,
+                       dmov_clock_bits=0, dmov_bus_bits=0, dmov_debug_bit0=0,
+                       dmov_start_status_bits=0, timer_write_status_bit0=1, hw_misc_word=0)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['unsupported_register']['operation'], 'write')
+        self.assertEqual(result['unsupported_register']['address'], 0x80005004)
+        self.assertEqual(result['unsupported_register']['value'], 1)
+        self.assertEqual(result['registers']['pc'], 0xFC1EFA)
+        self.assertEqual(result['instructions'], 3768898)
+        aux = result['auxiliary_clock_init']
+        self.assertEqual(aux['hw_misc']['registers'], {0x808: 0x0F002248, 0x80C: 0x0448107F, 0x830: 0x1A0})
+        self.assertEqual(aux['hw_misc']['discarded_reads'], 1)
+        self.assertEqual(aux['write_only_constants'], {0x81C: 1, 0x504: 1, 0x5AC: 1})
+        self.assertEqual(result['slow_counter']['mao_initialization']['registers'][0x33C], 4)
+        self.assertTrue(any('hw_misc' in a for a in result['assumptions']))
+        self.assertFalse(result['display_trace']['events'])
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
 
     @slow
     def test_timer_status_profile_returns_and_reaches_hw_misc_control(self):

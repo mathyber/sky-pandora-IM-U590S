@@ -28,7 +28,7 @@ DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
                     0x02DE71BC: 'AMSS terminal routine (inferred)'}
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None):
     if limit <= 0 or seconds <= 0:
         raise ValueError("Execution budgets must be positive")
     if (boot_pboot or boot_reset) and not boot_config:
@@ -73,6 +73,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         raise ValueError("DMOV start status hypothesis requires --dmov-debug-bit0 and bits within 0xF8000000")
     if timer_write_status_bit0 is not None and (not slow_counter or timer_write_status_bit0 not in (0, 1)):
         raise ValueError("Timer write status requires --slow-counter and a single bit")
+    if hw_misc_word is not None and (clock_boot_bits is None or not 0 <= hw_misc_word <= 0xFFFFFFFF):
+        raise ValueError('hw_misc hypothesis requires --clock-boot-bits and a 32-bit word')
     uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     uc.ctl_set_cpu_model(UC_CPU_ARM_926)
     bootinfo = BootInfo(firmware) if bootinfo_ram else None
@@ -136,7 +138,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     irq = EarlyInterruptRegisters(timer_setup=timer_setup, gpio_setup=gpio_setup, gpio_drive_reset=gpio_drive_reset, clock_misc_reset=clock_misc_reset, clock_boot_bits=clock_boot_bits, pll_initial_mode=pll_initial_mode, mclk_initial_word=mclk_initial_word, mclk_divider_bits=mclk_divider_bits, clock_inversion_word=clock_inversion_word, clock_a00_bit0=clock_a00_bit0, pic_control_bits=pic_control_bits, pic_trigger_word=pic_trigger_word) if early_irq else None
     secondary_gpio = SecondaryGPIORegisters() if gpio_setup else None
     secondary_pic = SecondaryPICRegisters(pic_trigger_word) if pic_trigger_word is not None else None
-    auxiliary_clock = AuxiliaryClockInit(aux_clock94_bits, aux_clock90_bits, aux_clock04_bits, dmov_clock_bits) if clock_boot_bits is not None else None
+    auxiliary_clock = AuxiliaryClockInit(aux_clock94_bits, aux_clock90_bits, aux_clock04_bits, dmov_clock_bits, hw_misc_word) if clock_boot_bits is not None else None
     dmov_bus = DMOVBusControl(dmov_bus_bits, dmov_debug_bit0, dmov_start_status_bits) if dmov_bus_bits is not None else None
     clock_gate = ClockGateInit() if clock_boot_bits is not None and firmware.sha256 == S0189128_SHA else None
     cgc_banks = [ClockCGCRegisters(base, cgc_initial_word) for base in (0x90000000, 0x90001000, 0x90002000, 0x90003000, 0x90006000)] if cgc_initial_word is not None else []
@@ -188,6 +190,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['assumptions'].append(f'Unverified DMOV DBG_0 bit 0={dmov_debug_bit0} for eight channels at verified bit-test sites; upper bits represented by zero, hardware status/error generation not modeled')
     if dmov_start_status_bits is not None:
         report['assumptions'].append(f'Unverified DMOV channel-start STATUS bits {dmov_start_status_bits:#x} within 0xF8000000 at verified PC 0x14EAE32; lower bits represented by zero; applies to channel/SDc indices 0..7/0..3; FIFO contents and hardware status generation not modeled')
+    if hw_misc_word is not None:
+        report['assumptions'].append(f'Unverified initial hw_misc words 0x90005808/0x9000580C={hw_misc_word:#x} masked by preserved 0x00FFCD87/0x30000000; discarded 0x90005830 read represented by zero; guest writes retained for readback; hardware effects not modeled')
     if timer_write_status_bit0 is not None:
         report['assumptions'].append(f'Unverified timer write status 0x800054C0 bit 0={timer_write_status_bit0} after compare write at verified PC 0x2EE94D8; no hardware synchronization, expiration or IRQ generation modeled')
     if counter:
@@ -219,6 +223,9 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 elif (device is auxiliary_clock and event['pc'] in (0x56DD56, 0x56DD68)
                         and firmware.sha256 == S0189128_SHA):
                     value = device.read(offset, size, discarded_pulse=True)
+                elif (device is auxiliary_clock and offset == 0x830 and event['pc'] == 0x2DE7578
+                        and firmware.sha256 == S0189128_SHA):
+                    value = device.read(offset, size, discarded_hw_misc=True)
                 elif (device is auxiliary_clock and event['pc'] == 0x56C72A
                         and firmware.sha256 == S0189128_SHA):
                     value = device.read(offset, size, discarded_clear=True)
@@ -526,13 +533,14 @@ def main():
     parser.add_argument("--dmov-bus-bits", type=lambda v: int(v, 0), default=None, help="Unverified preserved bits of DMOV bus word 0x904003D8 within 0xFFFFFC00")
     parser.add_argument("--dmov-debug-bit0", type=lambda v: int(v, 0), default=None, help="Unverified DBG_0 bit zero at guarded bit-test sites (0 or 1)")
     parser.add_argument("--dmov-start-status-bits", type=lambda v: int(v, 0), default=None, help="Unverified STATUS fields used by channel start within 0xF8000000")
+    parser.add_argument('--hw-misc-word', type=lambda v: int(v, 0), default=None, help='Unverified initial word for preserved bits of hw_misc 0x90005808/80C')
     parser.add_argument("--timer-write-status-bit0", type=lambda v: int(v, 0), default=None, help="Unverified post-write timer status bit at guarded site (0 retries, 1 returns)")
     args = parser.parse_args()
     path = args.firmware or next(Path('sky-pandora-sources').rglob('*.pdl'))
     regions = [tuple(int(v, 0) for v in item.split(':')) for item in args.ram]
     if any(len(region) != 2 for region in regions):
         parser.error('--ram requires ADDRESS:SIZE')
-    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode, args.mclk_initial_word, args.mclk_divider_bits, args.aux_clock94_bits, args.aux_clock90_bits, args.clock_inversion_word, args.cgc_initial_word, args.aux_clock04_bits, args.clock_a00_bit0, args.pic_control_bits, args.pic_trigger_word, args.mao_irq_word, args.dmov_clock_bits, args.dmov_bus_bits, args.dmov_debug_bit0, args.dmov_start_status_bits, args.timer_write_status_bit0)
+    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode, args.mclk_initial_word, args.mclk_divider_bits, args.aux_clock94_bits, args.aux_clock90_bits, args.clock_inversion_word, args.cgc_initial_word, args.aux_clock04_bits, args.clock_a00_bit0, args.pic_control_bits, args.pic_trigger_word, args.mao_irq_word, args.dmov_clock_bits, args.dmov_bus_bits, args.dmov_debug_bit0, args.dmov_start_status_bits, args.timer_write_status_bit0, args.hw_misc_word)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
     print(f"Stop: {result['stop']}; instructions: {result['instructions']}; PC: {result['registers']['pc']:#x}")

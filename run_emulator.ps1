@@ -25,7 +25,8 @@ param(
     [Nullable[uint32]]$DmovBusBits = $null,
     [Nullable[uint32]]$DmovDebugBit0 = $null,
     [Nullable[uint32]]$DmovStartStatusBits = $null,
-    [Nullable[uint32]]$TimerWriteStatusBit0 = $null
+    [Nullable[uint32]]$TimerWriteStatusBit0 = $null,
+    [Nullable[uint32]]$HwMiscWord = $null
 )
 $ErrorActionPreference = "Stop"
 $probePython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -95,6 +96,9 @@ try {
     }
     if ($null -ne $TimerWriteStatusBit0) {
         $clockArgs += @("--timer-write-status-bit0", "$TimerWriteStatusBit0")
+    }
+    if ($null -ne $HwMiscWord) {
+        $clockArgs += @("--hw-misc-word", "$HwMiscWord")
     }
     & $probePython -m emulator.run --instructions $Instructions --seconds $Seconds --ram 0x100000:0x100000 --bootinfo-ram --early-irq --timer-setup --exceptions --slow-counter --watchdog --diagnostics --boot-config --boot-pboot --boot-reset --gpio-setup @driveArgs @clockArgs --out $Out
     $probeExitCode = $LASTEXITCODE

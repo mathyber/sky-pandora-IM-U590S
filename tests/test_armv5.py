@@ -10,7 +10,8 @@ from emulator.armv5 import enter_exception, cp_read, cp_write, classify_fault, e
 from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedRegister, SecondaryPICRegisters,
                               GPIOConfigPort, SecondaryGPIORegisters, GPIODriveStrength, MiscClockControl,
                               ClockBootControl, AuxiliaryClockInit, PLLRegisters, MCLKRegisters,
-                              MemoryRefreshRegisters, ClockInversionRegisters, ClockGateInit, ClockCGCRegisters, DMOVBusControl)
+                              MemoryRefreshRegisters, ClockInversionRegisters, ClockGateInit, ClockCGCRegisters, DMOVBusControl,
+                              HwMiscControl)
 
 
 class ExceptionTests(unittest.TestCase):
@@ -859,6 +860,45 @@ class RegisterTests(unittest.TestCase):
         with self.assertRaises(UnsupportedRegister):
             device.read(0x81C, 4)
         self.assertEqual(device.state()['write_only_constants'], {0x81C: 1})
+
+    def test_hw_misc_words_require_hypothesis_and_mask_initial_reads(self):
+        strict = AuxiliaryClockInit()
+        for offset in (0x808, 0x80C):
+            with self.assertRaises(UnsupportedRegister):
+                strict.read(offset, 4)
+        with self.assertRaises(UnsupportedRegister):
+            strict.write(0x808, 4, 0)
+        with self.assertRaises(ValueError):
+            HwMiscControl(-1)
+        device = AuxiliaryClockInit(hw_misc_word=0xFFFFFFFF)
+        self.assertEqual(device.read(0x808, 4), 0x00FFCD87)
+        self.assertEqual(device.read(0x80C, 4), 0x30000000)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x830, 4)
+        self.assertEqual(device.read(0x830, 4, discarded_hw_misc=True), 0)
+        device.write(0x830, 4, 0x1A0)
+        self.assertEqual(device.read(0x830, 4), 0x1A0)
+        device.write(0x808, 4, 0x0FFFEFCF)
+        self.assertEqual(device.read(0x808, 4), 0x0FFFEFCF)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x808, 2)
+        state = device.state()['hw_misc']
+        self.assertEqual((state['discarded_reads'], state['writes']), (1, 2))
+        self.assertFalse(state['hardware_effects_modeled'])
+
+    def test_further_constant_stores_accept_only_observed_values(self):
+        device = AuxiliaryClockInit()
+        for offset in (0x504, 0x5AC):
+            device.write(offset, 4, 1)
+            with self.assertRaises(UnsupportedRegister):
+                device.write(offset, 4, 2)
+            with self.assertRaises(UnsupportedRegister):
+                device.read(offset, 4)
+        counter = SlowCounter(lambda: 0)
+        counter.write(0x33C, 4, 0)
+        counter.write(0x33C, 4, 4)
+        with self.assertRaises(UnsupportedRegister):
+            counter.write(0x33C, 4, 5)
 
     def test_unknown_registers_do_not_behave_like_ram(self):
         device = EarlyInterruptRegisters()

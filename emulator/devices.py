@@ -195,6 +195,47 @@ class MemoryRefreshRegisters:
                     refresh_intervals_modeled=False, dram_retention_modeled=False)
 
 
+class HwMiscControl:
+    """hw_misc_ctl_init words 0x90005808/80C/830; initial preserved bits are a hypothesis."""
+    preserved = {0x808: 0x00FFCD87, 0x80C: 0x30000000}
+    offsets = (0x808, 0x80C, 0x830)
+
+    def __init__(self, initial_word=None):
+        if initial_word is not None and not 0 <= initial_word <= 0xFFFFFFFF:
+            raise ValueError('hw_misc initial word must fit 32 bits')
+        self.initial_word = initial_word
+        self.values = {}
+        self.reads = self.writes = 0
+        self.discarded_reads = 0
+
+    def read(self, offset, size, discarded=False):
+        if size != 4 or offset not in self.offsets:
+            raise UnsupportedRegister(f'Unknown hw_misc read {offset:#x}/{size}')
+        if offset in self.values:
+            self.reads += 1
+            return self.values[offset]  # last guest write, modeled readback
+        if discarded and offset == 0x830 and self.initial_word is not None:
+            self.discarded_reads += 1
+            self.reads += 1
+            return 0  # overwritten by MOVS before the original STR
+        if offset in self.preserved and self.initial_word is not None and not discarded:
+            self.reads += 1
+            return self.initial_word & self.preserved[offset]  # cleared bits represented by zero
+        raise UnsupportedRegister(f'Unknown initial hw_misc word {offset:#x}')
+
+    def write(self, offset, size, value):
+        if size != 4 or offset not in self.offsets or self.initial_word is None or not 0 <= value <= 0xFFFFFFFF:
+            raise UnsupportedRegister(f'Unknown hw_misc write {offset:#x}/{size}')
+        self.values[offset] = value
+        self.writes += 1
+
+    def state(self):
+        return dict(initial_word_hypothesis=self.initial_word, preserved_masks=self.preserved,
+                    registers=self.values, reads=self.reads, writes=self.writes,
+                    discarded_reads=self.discarded_reads, readback_after_write_modeled=True,
+                    hardware_effects_modeled=False)
+
+
 class AuxiliaryClockInit:
     """Observed init sequence and explicitly programmed clock parameter words."""
     base = 0x90005000
@@ -207,9 +248,9 @@ class AuxiliaryClockInit:
     control90_mask = 0x0018FFFF
     control04_mask = 0x3
     # Write-only constant stores in clk_regime_init; no guest read observed.
-    constant_writes = {0x81C: (1,)}
+    constant_writes = {0x81C: (1,), 0x504: (1,), 0x5AC: (1,)}
 
-    def __init__(self, control94_bits=None, control90_bits=None, control04_bits=None, dmov_clock_bits=None):
+    def __init__(self, control94_bits=None, control90_bits=None, control04_bits=None, dmov_clock_bits=None, hw_misc_word=None):
         if control94_bits is not None and (control94_bits < 0 or control94_bits & ~self.control94_mask):
             raise ValueError('Auxiliary clock 0x94 bits must fit mask 0x3FF3FFFF')
         if control90_bits is not None and (control90_bits < 0 or control90_bits & ~self.control90_mask):
@@ -219,6 +260,7 @@ class AuxiliaryClockInit:
         if dmov_clock_bits is not None and (dmov_clock_bits < 0 or dmov_clock_bits & ~0x3FC):
             raise ValueError("DMOV clock bits must fit mask 0x3FC")
         self.dmov_clock_bits = dmov_clock_bits
+        self.hw_misc = HwMiscControl(hw_misc_word)
         self.reads = self.writes = 0
         self.value = None
         self.initial_read = self.initial_written = False
@@ -240,7 +282,9 @@ class AuxiliaryClockInit:
         self.pulse_reads = self.pulse_writes = 0
         self.pulse_commands = []
 
-    def read(self, offset, size, discarded_clear=False, discarded_pulse=False):
+    def read(self, offset, size, discarded_clear=False, discarded_pulse=False, discarded_hw_misc=False):
+        if offset in self.hw_misc.offsets or discarded_hw_misc:
+            return self.hw_misc.read(offset, size, discarded=discarded_hw_misc)
         if discarded_pulse:
             if offset != 0xC or size != 4 or self.pulse_read_pending:
                 raise UnsupportedRegister('Unknown discarded clock pulse read')
@@ -270,6 +314,8 @@ class AuxiliaryClockInit:
         return 0  # immediately discarded by original ASR, not hardware status
 
     def write(self, offset, size, value):
+        if offset in self.hw_misc.offsets:
+            return self.hw_misc.write(offset, size, value)
         if offset == 0xC:
             expected = 1 if self.pulse_phase == 0 else 0
             if size != 4 or not self.pulse_read_pending or value != expected:
@@ -340,7 +386,7 @@ class AuxiliaryClockInit:
                     reset_pulse=dict(reads=self.pulse_reads, writes=self.pulse_writes,
                                      commands=self.pulse_commands, phase=self.pulse_phase,
                                      discarded_read_representative=0, hardware_effects_modeled=False),
-                    write_only_constants=self.constants,
+                    write_only_constants=self.constants, hw_misc=self.hw_misc.state(),
                     hardware_effects_modeled=False)
 
 
@@ -1119,8 +1165,9 @@ class SlowCounter:
             return self.timer_compare.write(size, value)
         if offset in self.mao_interrupt.offsets:
             return self.mao_interrupt.write(offset, size, value)
-        constants = {0x310: 0x80, 0x33C: 0, 0x36C: 0, 0x344: 1, 0x318: 0x630008}
-        if size == 4 and ((offset in constants and value == constants[offset])
+        # 0x33C=4 is a further full constant store at 0x025404DC (RAM-flag guarded).
+        constants = {0x310: (0x80,), 0x33C: (0, 4), 0x36C: (0,), 0x344: (1,), 0x318: (0x630008,)}
+        if size == 4 and ((offset in constants and value in constants[offset])
                           or (offset == 0x338 and 0 <= value <= 0xFFFFFFFF)):
             self.mao_registers[offset] = value
             self.mao_writes += 1
