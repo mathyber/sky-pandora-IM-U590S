@@ -244,30 +244,80 @@ class AuxSSBIChannels:
     """
     constants = {0x0: (1,), 0x4: (1,), 0xC: (1,), 0x18: (0x14E5,)}
     shadow_fields = (0x8,)
+    # Transfer words (AMSS 0x00FC2184 write / 0x00FC22CE read with bit 4 of the channel word set):
+    # 0x60C and 0x610 receive 1 << (n+2) before each command, CMD at +0x10, done bits in 0x614
+    # (polled at 0x00FC2162), read byte at +0x1C (0x00FC23FE).
+    done_words = (0x60C, 0x610)
 
-    def __init__(self, busy_bit0=None):
+    def __init__(self, busy_bit0=None, bbrx=None):
         if busy_bit0 not in (None, 0, 1):
             raise ValueError('SSBI busy hypothesis must be 0 or 1')
         self.busy_bit0 = busy_bit0
         self.values = {}
         self.writes = self.busy_reads = 0
+        # Channel routing inferred from adie_bbrx_read_byte (SBI device 2) reaching channel 2.
+        self.slaves = {2: bbrx}
+        self.bbrx = bbrx
+        self.armed = set()
+        self.done_channel = None
+        self.read_data = None
+        self.commands = self.status_reads = self.data_reads = 0
 
     def owns(self, offset):
-        if offset in (0x600, 0x604):
+        if offset in (0x600, 0x604, 0x614) + self.done_words:
             return True
         rel = offset - 0x580
-        return 0 <= rel < 3 * 0x28 and rel % 0x28 in tuple(self.constants) + self.shadow_fields + (0x20,)
+        return 0 <= rel < 3 * 0x28 and rel % 0x28 in tuple(self.constants) + self.shadow_fields + (0x10, 0x1C, 0x20)
 
     def read(self, offset, size, busy_poll=False):
-        if not busy_poll or size != 4 or (offset - 0x580) % 0x28 != 0x20 or self.busy_bit0 is None:
+        if size == 4 and offset == 0x614 and self.done_channel is not None:
+            self.status_reads += 1
+            mask, self.done_channel = 1 << (self.done_channel + 2), None
+            return mask  # representative: only the finished channel's bit
+        rel = (offset - 0x580) % 0x28
+        if size == 4 and rel == 0x1C and offset < 0x600 and self.read_data is not None:
+            self.data_reads += 1
+            value, self.read_data = self.read_data, None
+            return value
+        if not busy_poll or size != 4 or rel != 0x20 or self.busy_bit0 is None:
             raise UnsupportedRegister(f'Unknown aux SSBI channel read {offset:#x}/{size}')
         self.busy_reads += 1
         return self.busy_bit0
+
+    def command(self, n, value):
+        target = self.slaves.get(n)
+        ctl = self.values.get(0x580 + n * 0x28 + 8)
+        if (target is None or ctl is None or self.armed != {n} or self.done_channel is not None
+                or value & ~0x01FF00FF or (value & 0x01000000 and value & 0xFF)):
+            raise UnsupportedRegister(f'Unsupported aux SBI command channel {n}={value:#x}')
+        slave, address = (ctl >> 8) & 0x3F, (value >> 16) & 0xFF
+        if value & 0x01000000:
+            self.read_data = target.read(slave, address)
+        else:
+            target.write(slave, address, value & 0xFF)
+            self.read_data = None
+        self.armed = set()
+        self.done_channel = n
+        self.commands += 1
 
     def write(self, offset, size, value):
         rel = (offset - 0x580) % 0x28
         if size != 4 or not 0 <= value <= 0xFFFFFFFF:
             raise UnsupportedRegister(f'Unknown aux SSBI channel write {offset:#x}/{size}')
+        if offset in self.done_words and self.bbrx is not None and value in (4, 8, 0x10):
+            n = value.bit_length() - 3
+            if offset == 0x610:
+                self.armed = {n}
+            elif self.armed != {n}:
+                raise UnsupportedRegister(f'Unexpected aux SSBI word order {offset:#x}={value:#x}')
+            self.values[offset] = value
+            self.writes += 1
+            return
+        if rel == 0x10 and offset < 0x600:
+            self.writes += 1
+            return self.command((offset - 0x580) // 0x28, value)
+        if offset in self.done_words or offset == 0x614 or rel in (0x1C, 0x20):
+            raise UnsupportedRegister(f'Unknown aux SSBI channel write {offset:#x}={value:#x}')
         if offset == 0x600:
             ok = value == 0
         elif offset == 0x604 or rel in self.shadow_fields:
@@ -282,7 +332,9 @@ class AuxSSBIChannels:
     def state(self):
         return dict(registers=self.values, writes=self.writes, readback_modeled=False,
                     busy_bit0_hypothesis=self.busy_bit0, busy_reads=self.busy_reads,
-                    transfers_modeled=False, irq_delivery_modeled=False)
+                    commands=self.commands, status_reads=self.status_reads, data_reads=self.data_reads,
+                    bbrx=self.bbrx.state() if self.bbrx else None, channel_routing={2: 'BBRX'},
+                    transfers_complete_immediately=self.bbrx is not None, irq_delivery_modeled=False)
 
 
 class AuxiliaryClockInit:
@@ -299,7 +351,7 @@ class AuxiliaryClockInit:
     # Write-only constant stores in clk_regime_init; no guest read observed.
     constant_writes = {0x81C: (1,), 0x504: (1,)}
 
-    def __init__(self, control94_bits=None, control90_bits=None, control04_bits=None, dmov_clock_bits=None, hw_misc_word=None, ssbi_busy_bit0=None):
+    def __init__(self, control94_bits=None, control90_bits=None, control04_bits=None, dmov_clock_bits=None, hw_misc_word=None, ssbi_busy_bit0=None, bbrx=None):
         if control94_bits is not None and (control94_bits < 0 or control94_bits & ~self.control94_mask):
             raise ValueError('Auxiliary clock 0x94 bits must fit mask 0x3FF3FFFF')
         if control90_bits is not None and (control90_bits < 0 or control90_bits & ~self.control90_mask):
@@ -310,7 +362,7 @@ class AuxiliaryClockInit:
             raise ValueError("DMOV clock bits must fit mask 0x3FC")
         self.dmov_clock_bits = dmov_clock_bits
         self.hw_misc = HwMiscControl(hw_misc_word)
-        self.ssbi_channels = AuxSSBIChannels(ssbi_busy_bit0)
+        self.ssbi_channels = AuxSSBIChannels(ssbi_busy_bit0, bbrx)
         self.reads = self.writes = 0
         self.value = None
         self.initial_read = self.initial_written = False
@@ -1273,6 +1325,11 @@ class PMICRegisters:
                     writes=self.writes, read_log=self.read_log, write_log=self.write_log,
                     readback_after_write_modeled=True, analog_effects_modeled=False,
                     interrupts_modeled=False)
+
+
+class BbrxRegisters(PMICRegisters):
+    """Byte registers of the ADIE BBRX part reached over aux SBI channel 2; values are explicit hypotheses."""
+    name, option = 'BBRX', '--bbrx-reg'
 
 
 class AdieRegisters(PMICRegisters):

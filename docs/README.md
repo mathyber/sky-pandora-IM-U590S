@@ -40,6 +40,7 @@
 - [SSBI-подобные каналы: инициализация и опрос занятости](SSBI_CHANNELS_RU.md).
 - [Передачи SBI и явные регистры PMIC](SBI_PMIC_TRANSFERS_RU.md).
 - [adie_init: слова 0x80000A04 и 0x80000A34](ADIE_INIT_RU.md).
+- [Вторая раскладка SBI и регистр BBRX](AUX_SBI_BBRX_RU.md).
 - [Скрытые режимы загрузки по комбинациям клавиш](HIDDEN_BOOT_MODES_RU.md).
 - [Ранее составленное досье](../Pantech_IM-U590S_research.md).
 

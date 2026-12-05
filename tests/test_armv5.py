@@ -12,7 +12,7 @@ from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedR
                               ClockBootControl, AuxiliaryClockInit, PLLRegisters, MCLKRegisters,
                               MemoryRefreshRegisters, ClockInversionRegisters, ClockGateInit, ClockCGCRegisters, DMOVBusControl,
                               HwMiscControl, SSBIChannels, AuxSSBIChannels,
-                              PMICRegisters, AdieControl, AdieRegisters)
+                              PMICRegisters, AdieControl, AdieRegisters, BbrxRegisters)
 
 
 class ExceptionTests(unittest.TestCase):
@@ -997,6 +997,40 @@ class RegisterTests(unittest.TestCase):
         state = device.state()['adie_control']
         self.assertEqual((state['reads'], state['writes'], state['discarded_reads']), (2, 2, 1))
         self.assertFalse(state['analog_effects_modeled'])
+
+    def test_aux_sbi_channel_two_transfers_reach_bbrx(self):
+        strict = AuxSSBIChannels(0)
+        with self.assertRaises(UnsupportedRegister):
+            strict.write(0x610, 4, 0x10)  # no BBRX hypothesis: transfers stay unsupported
+        bbrx = BbrxRegisters({0x01: 3})
+        aux = AuxSSBIChannels(0, bbrx)
+        aux.write(0x5D8, 4, 0x8095)  # channel 2 control shadow (+8), slave 0
+        with self.assertRaises(UnsupportedRegister):
+            aux.write(0x5E0, 4, 0x01010000)  # command without 0x610/0x60C arming
+        aux.write(0x610, 4, 0x10)
+        aux.write(0x60C, 4, 0x10)
+        aux.write(0x5E0, 4, 0x01010000)
+        self.assertEqual(aux.read(0x614, 4), 0x10)
+        self.assertEqual(aux.read(0x5EC, 4), 3)
+        with self.assertRaises(UnsupportedRegister):
+            aux.read(0x5EC, 4)  # read byte consumed once
+        aux.write(0x610, 4, 0x10)
+        aux.write(0x60C, 4, 0x10)
+        aux.write(0x5E0, 4, 0x00520042)  # write 0x42 to register 0x52
+        self.assertEqual(aux.read(0x614, 4), 0x10)
+        self.assertEqual(bbrx.values[0x52], 0x42)
+        aux.write(0x610, 4, 0x10)
+        aux.write(0x60C, 4, 0x10)
+        with self.assertRaisesRegex(UnsupportedRegister, 'Unknown BBRX register 0x02'):
+            aux.write(0x5E0, 4, 0x01020000)
+        aux2 = AuxSSBIChannels(0, bbrx)
+        aux2.write(0x5B0, 4, 0x8095)
+        aux2.write(0x610, 4, 8)
+        aux2.write(0x60C, 4, 8)
+        with self.assertRaises(UnsupportedRegister):
+            aux2.write(0x5B8, 4, 0x01010000)  # channel 1 of this layout has no known slave
+        state = aux.state()
+        self.assertEqual((state['commands'], state['status_reads'], state['data_reads']), (2, 2, 1))
 
     def test_sbi_channel_one_goes_to_adie_not_pmic(self):
         pmic = PMICRegisters({0x02: 0xB0}, fill=0)

@@ -662,6 +662,21 @@ class BootProbeTests(unittest.TestCase):
             uc.emu_start(0xFC2133, 0x7000F00, count=3000)
             self.assertEqual(uc.reg_read(UC_ARM_REG_R0), result)
             self.assertEqual(seen, [0x494] * reads)
+        # Channel word bit 4 (0x12 = channel 2, aux layout): done bit 1 << (2+2) in 0x90005614.
+        for status, result, reads in ((0x10, 0, 1), (0xFF, 0, 1), (0x0F, 1, 101), (0x08, 1, 101)):
+            uc = self._ssbi_engine()
+            seen = []
+            def aux_done_read(engine, offset, size, user):
+                seen.append(offset)
+                return status
+            uc.mmio_map(0xFB805000, 0x1000, aux_done_read, None, None, None)
+            uc.reg_write(UC_ARM_REG_SP, 0x7000800)
+            uc.reg_write(UC_ARM_REG_LR, 0x7000F00)
+            uc.reg_write(UC_ARM_REG_R0, 0x12)
+            uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+            uc.emu_start(0xFC2133, 0x7000F00, count=3000)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_R0), result)
+            self.assertEqual(seen, [0x614] * reads)
 
     def test_original_cgc_preserved_words_use_exact_masks(self):
         page = 0x180F000
@@ -1497,6 +1512,32 @@ class BootProbeTests(unittest.TestCase):
             first = (old & 6) + 1
             second = (first & 5) + 2
             self.assertEqual(device.pic_control.history, [first, second, 7])
+
+    @slow
+    def test_bbrx_profile_reads_bbrx_register_and_reaches_irq_word_08(self):
+        result = probe(self.firmware, 4200000, 240, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0,
+                       clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0, mao_irq_word=0,
+                       dmov_clock_bits=0, dmov_bus_bits=0, dmov_debug_bit0=0,
+                       dmov_start_status_bits=0, timer_write_status_bit0=1, hw_misc_word=0,
+                       ssbi_busy_bit0=0, pmic_registers={0x02: 0xB0}, pmic_fill=0, adie_a04_bits=0,
+                       bbrx_registers={0x01: 0})
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['unsupported_register']['address'], 0x80000008)
+        self.assertEqual(result['unsupported_register']['operation'], 'read')
+        self.assertEqual(result['registers']['pc'], 0x56D876)
+        self.assertEqual(result['instructions'], 4006465)
+        aux = result['auxiliary_clock_init']['ssbi_channels']
+        self.assertEqual((aux['commands'], aux['status_reads'], aux['data_reads']), (1, 1, 1))
+        self.assertEqual(aux['bbrx']['read_log'], [dict(slave=0, address=1, value=0)])
+        self.assertTrue(any('BBRX register hypotheses 0x01=0x00' in a for a in result['assumptions']))
+        self.assertTrue(result['payload_verified'])
 
     @slow
     def test_adie_profile_passes_adie_init_and_reaches_aux_ssbi_write(self):

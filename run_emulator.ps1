@@ -29,6 +29,7 @@ param(
     [Nullable[uint32]]$HwMiscWord = $null,
     [Nullable[uint32]]$SsbiBusyBit0 = $null,
     [string[]]$PmicReg = @(),
+    [string[]]$BbrxReg = @(),
     [Nullable[uint32]]$PmicFill = $null,
     [Nullable[uint32]]$AdieA04Bits = $null
 )
@@ -112,6 +113,9 @@ try {
     }
     if ($null -ne $PmicFill) {
         $clockArgs += @("--pmic-fill", "$PmicFill")
+    }
+    foreach ($reg in $BbrxReg) {
+        $clockArgs += @("--bbrx-reg", "$reg")
     }
     foreach ($reg in $PmicReg) {
         $clockArgs += @("--pmic-reg", "$reg")
