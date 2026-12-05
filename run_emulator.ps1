@@ -42,7 +42,9 @@ param(
     [Nullable[uint32]]$HwRevisionWord = $null,
     [string[]]$MddiReg = @(),
     [string[]]$MddiClientReg = @(),
-    [string[]]$GpioInputBits = @()
+    [string[]]$GpioInputBits = @(),
+    [string[]]$MdpReg = @(),
+    [string[]]$MdpDebugBus = @()
 )
 $ErrorActionPreference = "Stop"
 $probePython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -139,6 +141,12 @@ try {
     }
     if ($ProbeIdleIrq) {
         $clockArgs += "--probe-idle-irq"
+    }
+    foreach ($bus in $MdpDebugBus) {
+        $clockArgs += @("--mdp-debug-bus", "$bus")
+    }
+    foreach ($reg in $MdpReg) {
+        $clockArgs += @("--mdp-reg", "$reg")
     }
     foreach ($bits in $GpioInputBits) {
         $clockArgs += @("--gpio-input-bits", "$bits")

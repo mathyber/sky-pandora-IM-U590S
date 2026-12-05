@@ -851,6 +851,34 @@ class RegisterTests(unittest.TestCase):
         with self.assertRaises(UnsupportedRegister):
             secondary.write(0x440, 4, 0)
 
+    def test_mdp_window_is_byte_granular_with_debug_bus_hypotheses(self):
+        with self.assertRaises(ValueError):
+            EarlyInterruptRegisters(mdp_debug_bus={0x2C0: 0})  # requires the MDP window
+        disabled = EarlyInterruptRegisters()
+        with self.assertRaises(UnsupportedRegister):
+            disabled.write(0xE0C, 2, 0x1801)
+        device = EarlyInterruptRegisters(mdp_registers={0x00: 0}, mdp_debug_bus={0x2C0: 0x31000000})
+        device.write(0xE0C, 2, 0x1801)
+        self.assertEqual(device.read(0xE0C, 2), 0x1801)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0xE0C, 4)  # high half never written or hypothesized
+        device.write(0xE20, 2, 0)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0xE20, 4)
+        # mdp_read_debug_bus: save select, write index, read data, restore select.
+        saved = device.read(0xE00, 4)
+        device.write(0xE00, 4, 0x2C0)
+        self.assertEqual(device.read(0xE40, 4), 0x31000000)
+        device.write(0xE00, 4, saved)
+        device.write(0xE00, 4, 0x141)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0xE40, 4)  # index without hypothesis
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0xE40, 4, 0)
+        state = device.state()['mdp']
+        self.assertEqual(state['debug_bus_reads'], [0x2C0])
+        self.assertEqual(state['words'][0xC], 0x1801)
+
     def test_gpio_input_combines_output_latch_with_input_hypothesis(self):
         with self.assertRaises(ValueError):
             EarlyInterruptRegisters(gpio_input_bits={5: 0})  # requires GPIO setup

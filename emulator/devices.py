@@ -998,6 +998,81 @@ class PICControlRegister:
                     write_history=self.history, irq_delivery_modeled=False)
 
 
+class MDPRegisters:
+    """MDP (display processor) words at physical 0x80000E00..0x80000EFF (guest virtual 0xFAD00E00).
+
+    mdp_hw_init (0x027E7110) mixes halfword and word accesses to the same words, so the window is
+    byte-granular. Initial bytes come only from explicit per-word hypotheses; guest writes read back.
+    A read touching a byte that is neither hypothesized nor written stops the run. Scripts, DMA,
+    status and interrupts are not modeled.
+    """
+    window = range(0xE00, 0xF00)
+    # mdp_read_debug_bus 0x027ECA6E: save +0, write a bus index to +0, read +0x40, restore +0.
+    DEBUG_SELECT, DEBUG_DATA = 0x00, 0x40
+
+    def __init__(self, initial=None, debug_bus=None):
+        initial = dict(initial or {})
+        debug_bus = dict(debug_bus or {})
+        for index, value in debug_bus.items():
+            if not 0 <= index <= 0xFFFFFFFF or not 0 <= value <= 0xFFFFFFFF:
+                raise ValueError('MDP debug bus hypotheses must be 32-bit index=value')
+        self.debug_bus = debug_bus
+        self.debug_reads = []
+        self.bytes = {}
+        for offset, value in initial.items():
+            if offset % 4 or not 0 <= offset < 0x100 or not 0 <= value <= 0xFFFFFFFF:
+                raise ValueError('MDP hypotheses must be word offset 0..0xFC = 32-bit value')
+            for i in range(4):
+                self.bytes[offset + i] = (value >> (8*i)) & 0xFF
+        self.hypotheses = initial
+        self.writes = []
+        self.reads = []
+
+    def read(self, offset, size):
+        rel = offset - 0xE00
+        if rel % size:
+            raise UnsupportedRegister(f'Unaligned MDP read {offset:#x}/{size}')
+        if (rel, size) == (self.DEBUG_DATA, 4):
+            return self.read_debug_bus()
+        missing = [rel + i for i in range(size) if rel + i not in self.bytes]
+        if missing:
+            raise UnsupportedRegister(f'Unknown MDP register {offset:#x}/{size}; use --mdp-reg')
+        value = sum(self.bytes[rel + i] << (8*i) for i in range(size))
+        if len(self.reads) < 256:
+            self.reads.append((rel, size, value))
+        return value
+
+    def read_debug_bus(self):
+        if any(i not in self.bytes for i in range(4)):
+            raise UnsupportedRegister('MDP debug bus read before an index was selected')
+        index = sum(self.bytes[i] << (8*i) for i in range(4))
+        if index not in self.debug_bus:
+            raise UnsupportedRegister(f'Unknown MDP debug bus index {index:#x}; use --mdp-debug-bus')
+        if len(self.debug_reads) < 256:
+            self.debug_reads.append(index)
+        return self.debug_bus[index]
+
+    def write(self, offset, size, value):
+        rel = offset - 0xE00
+        if rel % size:
+            raise UnsupportedRegister(f'Unaligned MDP write {offset:#x}/{size}')
+        if rel in range(self.DEBUG_DATA, self.DEBUG_DATA + 4):
+            raise UnsupportedRegister(f'Unexpected MDP debug data write {offset:#x}/{size}')
+        for i in range(size):
+            self.bytes[rel + i] = (value >> (8*i)) & 0xFF
+        if len(self.writes) < 256:
+            self.writes.append((rel, size, value))
+
+    def state(self):
+        words = {}
+        for rel, byte in self.bytes.items():
+            words[rel & ~3] = words.get(rel & ~3, 0) | byte << (8*(rel & 3))
+        return dict(hypotheses=self.hypotheses, debug_bus_hypotheses=self.debug_bus,
+                    debug_bus_reads=self.debug_reads, words=words, first_writes=self.writes,
+                    first_reads=self.reads, written_values_read_back=True,
+                    scripts_modeled=False, interrupts_modeled=False)
+
+
 class MDDIHostRegisters:
     """MDDI host words at physical 0x80000800..0x800008FF (guest virtual 0xFAF00800, aliased by the AMSS page table).
 
@@ -1435,7 +1510,7 @@ class EarlyInterruptRegisters:
     # Bank IN words from the S0189128 GPIO bank table 0x02C9A5C4 ([OUT, IN, OE] per bank).
     gpio_in_banks = {0x934: 0, 0x938: 1, 0x93C: 4, 0x940: 5}
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -1453,6 +1528,9 @@ class EarlyInterruptRegisters:
                 raise ValueError(f'Unsupported GPIO input hypothesis {bank}={bits:#x}')
         # External pin levels for bits configured as inputs (OE bit clear); explicit hypothesis.
         self.gpio_input_bits = dict(gpio_input_bits or {})
+        if mdp_debug_bus is not None and mdp_registers is None:
+            raise ValueError('MDP debug bus hypotheses require the MDP window')
+        self.mdp = MDPRegisters(mdp_registers, mdp_debug_bus) if mdp_registers is not None else None
         self.gpio_in_reads = []
         self.gpio_in_read_count = 0
         self.gpio_drive = GPIODriveStrength(gpio_drive_reset) if gpio_setup else None
@@ -1488,6 +1566,8 @@ class EarlyInterruptRegisters:
         self.gpio_interrupt = GPIOInterruptRegisters() if gpio_setup else None
 
     def write(self, offset, size, value):
+        if self.mdp and offset in MDPRegisters.window:
+            return self.mdp.write(offset, size, value)
         if size != 4 or offset % 4:
             raise UnsupportedRegister(f'Unsupported interrupt write {offset:#x}/{size}')
         if self.mddi_host and offset in MDDIHostRegisters.window:
@@ -1555,6 +1635,8 @@ class EarlyInterruptRegisters:
             raise UnsupportedRegister(f'Unknown interrupt write {offset:#x}')
 
     def read(self, offset, size, discarded_adie=False, empty_pic_stack=False):
+        if self.mdp and offset in MDPRegisters.window:
+            return self.mdp.read(offset, size)
         if offset == 0x4A8 and empty_pic_stack:
             return self.single_pending.read_empty_stack(size)
         if offset in (0x4A4, 0x4A8):
@@ -1650,6 +1732,7 @@ class EarlyInterruptRegisters:
         result['pic_control'] = self.pic_control.state()
         result['adie_control'] = self.adie.state()
         result['mddi_host'] = self.mddi_host.state() if self.mddi_host else None
+        result['mdp'] = self.mdp.state() if self.mdp else None
         result['hw_revision'] = dict(word_hypothesis=self.hw_revision_word, reads=self.hw_revision_reads,
                                      version=None if self.hw_revision_word is None else self.hw_revision_word >> 28,
                                      part_number=None if self.hw_revision_word is None else (self.hw_revision_word >> 12) & 0x1FFF,
