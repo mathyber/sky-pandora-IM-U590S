@@ -12,7 +12,7 @@ from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedR
                               ClockBootControl, AuxiliaryClockInit, PLLRegisters, MCLKRegisters,
                               MemoryRefreshRegisters, ClockInversionRegisters, ClockGateInit, ClockCGCRegisters, DMOVBusControl,
                               HwMiscControl, SSBIChannels, AuxSSBIChannels,
-                              PMICRegisters)
+                              PMICRegisters, AdieControl)
 
 
 class ExceptionTests(unittest.TestCase):
@@ -974,6 +974,29 @@ class RegisterTests(unittest.TestCase):
         state = pmic.state()
         self.assertEqual(state['registers'][0x40], 0x5A)
         self.assertEqual([e['address'] for e in state['read_log']], [0x02, 0x40])
+
+    def test_adie_control_requires_hypothesis_and_reads_back_writes(self):
+        strict = EarlyInterruptRegisters()
+        with self.assertRaises(UnsupportedRegister):
+            strict.read(0xA04, 4)
+        with self.assertRaises(UnsupportedRegister):
+            strict.write(0xA34, 4, 1)
+        with self.assertRaises(ValueError):
+            AdieControl(0x1000)  # bit 12 is replaced by the firmware, not preserved
+        device = EarlyInterruptRegisters(adie_a04_bits=0x20)
+        old = device.read(0xA04, 4)
+        self.assertEqual(old, 0x20)
+        device.write(0xA04, 4, (old & 0x3EFBF) + 0x1000)
+        self.assertEqual(device.read(0xA04, 4), 0x1020)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0xA34, 4)
+        self.assertEqual(device.read(0xA34, 4, discarded_adie=True), 0)
+        device.write(0xA34, 4, 1)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0xA34, 4, 2)
+        state = device.state()['adie_control']
+        self.assertEqual((state['reads'], state['writes'], state['discarded_reads']), (2, 2, 1))
+        self.assertFalse(state['analog_effects_modeled'])
 
     def test_pmic_fill_is_explicit_and_listed_registers_override_it(self):
         with self.assertRaises(ValueError):

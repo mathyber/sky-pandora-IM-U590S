@@ -945,6 +945,45 @@ class PICControlRegister:
                     write_history=self.history, irq_delivery_modeled=False)
 
 
+class AdieControl:
+    """adie_init words 0x80000A04 (masked RMW) and 0x80000A34 (discarded load, store 1)."""
+    mask04 = 0x3EFBF  # bits kept by the first original update (0x0245F264)
+
+    def __init__(self, initial_bits=None):
+        if initial_bits is not None and (initial_bits < 0 or initial_bits & ~self.mask04):
+            raise ValueError('ADIE 0xA04 bits must fit mask 0x3EFBF')
+        self.initial_bits = initial_bits
+        self.values = {}
+        self.reads = self.writes = self.discarded_reads = 0
+
+    def read(self, offset, size, discarded=False):
+        if size != 4:
+            raise UnsupportedRegister(f'Unknown ADIE control read {offset:#x}/{size}')
+        if offset == 0xA34 and discarded:
+            self.discarded_reads += 1
+            return 0  # replaced by the original STR of r6=1
+        if offset == 0xA04 and offset in self.values:
+            self.reads += 1
+            return self.values[offset]
+        if offset == 0xA04 and self.initial_bits is not None:
+            self.reads += 1
+            return self.initial_bits  # bits outside 0x3EFBF represented by zero
+        raise UnsupportedRegister(f'Unknown ADIE control read {offset:#x}')
+
+    def write(self, offset, size, value):
+        if size != 4 or self.initial_bits is None or not (
+                (offset == 0xA34 and value == 1) or (offset == 0xA04 and 0 <= value <= 0x3FFFF)):
+            raise UnsupportedRegister(f'Unknown ADIE control write {offset:#x}={value:#x}')
+        self.values[offset] = value
+        self.writes += 1
+
+    def state(self):
+        return dict(initial_bits_hypothesis=self.initial_bits, preserved_mask=self.mask04,
+                    registers=self.values, reads=self.reads, writes=self.writes,
+                    discarded_reads=self.discarded_reads, readback_after_write_modeled=True,
+                    analog_effects_modeled=False)
+
+
 class EarlyInterruptRegisters:
     """SURF interrupt setup window; no IRQ delivery and no invented read status.
 
@@ -963,7 +1002,7 @@ class EarlyInterruptRegisters:
     # Write-only words stored from AMSS RAM shadows; no guest read observed.
     shadow_write_offsets = (0x260,)
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -987,6 +1026,7 @@ class EarlyInterruptRegisters:
         if clock_a00_bit0 not in (None, 0, 1):
             raise ValueError('Clock status 0xA00 hypothesis is a single bit')
         self.clock_a00_bit0 = clock_a00_bit0
+        self.adie = AdieControl(adie_a04_bits)
         self.clock_a00_reads = 0
         self.pic_control = PICControlRegister(pic_control_bits)
         self.pic_trigger = PICTriggerRegisters(pic_trigger_word)
@@ -996,6 +1036,8 @@ class EarlyInterruptRegisters:
     def write(self, offset, size, value):
         if size != 4 or offset % 4:
             raise UnsupportedRegister(f'Unsupported interrupt write {offset:#x}/{size}')
+        if offset in (0xA04, 0xA34):
+            return self.adie.write(offset, size, value)
         if self.gpio_interrupt and offset in self.gpio_interrupt.offsets:
             return self.gpio_interrupt.write(offset, size, value)
         if offset in self.pic_groups.offsets:
@@ -1046,7 +1088,7 @@ class EarlyInterruptRegisters:
         else:
             raise UnsupportedRegister(f'Unknown interrupt write {offset:#x}')
 
-    def read(self, offset, size):
+    def read(self, offset, size, discarded_adie=False):
         if (offset, size) == (0x494, 4) and self.sbi_completion is not None:
             return self.sbi_completion()
         if self.gpio_interrupt and offset in self.gpio_interrupt.offsets:
@@ -1057,6 +1099,8 @@ class EarlyInterruptRegisters:
             return self.pic_trigger.read(offset, size)
         if offset == 0x46C:
             return self.pic_control.read(size)
+        if offset in (0xA04, 0xA34):
+            return self.adie.read(offset, size, discarded=discarded_adie)
         if (offset, size) == (0xA00, 4) and self.clock_a00_bit0 is not None:
             # Only bit 0 is consumed (LSLS #31; BMI); upper bits represented by zero.
             self.clock_a00_reads += 1
@@ -1097,6 +1141,7 @@ class EarlyInterruptRegisters:
         if self.gpio_interrupt:
             result['gpio_interrupt'] = self.gpio_interrupt.state()
         result['pic_control'] = self.pic_control.state()
+        result['adie_control'] = self.adie.state()
         result['clock_status_a00'] = dict(bit0_hypothesis=self.clock_a00_bit0, reads=self.clock_a00_reads,
                                           upper_bits_known=False, writes_supported=False)
         result['shadow_writes'] = dict(registers={k: v[0] for k, v in self.shadow_writes.items()},
