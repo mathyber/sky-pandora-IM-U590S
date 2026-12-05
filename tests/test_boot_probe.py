@@ -1982,6 +1982,36 @@ class BootProbeTests(unittest.TestCase):
         self.assertTrue(result['payload_verified'])
 
     @slow
+    def test_qdsp_download_completes_and_boot_reaches_rf_pa(self):
+        result = probe(self.firmware, 300000000, 3000, [(0x100000, 0x100000), (0x70000000, 0xC00000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0,
+                       clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0, mao_irq_word=0,
+                       dmov_clock_bits=0, dmov_bus_bits=0, dmov_debug_bit0=0,
+                       dmov_start_status_bits=0, timer_write_status_bit0=1, hw_misc_word=0,
+                       ssbi_busy_bit0=0, pmic_registers={0x02: 0xB0}, pmic_fill=0, adie_a04_bits=0,
+                       bbrx_registers={0x01: 0}, clock_reset_word=0, i2c_control_words={8: 0, 0xA: 0},
+                       probe_idle_irq=True, probe_idle_irq_source=27, probe_idle_irq_count=32,
+                       probe_idle_irq_spacing=32768, co_registers={7: 0},
+                       hw_revision_word=0x100C00E1, mddi_registers={0x68: 0, 0x8C: 0x10, 0x30: 0, 0x58: 0},
+                       mddi_client_registers={0xBB: 0}, gpio_input_bits={5: 0, 2: 0},
+                       mdp_registers={0x00: 0, 0x20: 0, 0x1C: 0}, mdp_debug_bus={0x2C0: 0x31000000}, flash_type_bit0=1, nand_controller=True, nand_select_word=2,
+                       nand_registers={0x31C: 0, 0x328: 0, 0x330: 0, 0x320: 0xADBC}, nand_mibib_from_pdl=True, nand_pdl_payloads=True,
+                       i2c_status_word=0, qdsp_control=True, trace_every=1024)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['instructions'], 133983490)
+        stop = result['unsupported_register']
+        self.assertEqual((stop['operation'], stop['address'], stop['pc']), ('read', 0x9000509C, 0x1EB31FA))
+        self.assertEqual(result['qdsp_control']['writes'], [(0, 1), (0x10, 0x3FB), (0, 0)])
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
+
+    @slow
     def test_main_panel_boot_reaches_cross_subpage_memory_fill_guard(self):
         result = probe(self.firmware, 24000000, 1200, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,

@@ -1643,6 +1643,38 @@ class UIMInitializationRegisters:
                     card_presence_known=False, card_responses_modeled=False, irq_delivery_modeled=False)
 
 
+class QDSPControl:
+    """Write-only QDSP control words at 0x70C00000 (virtual 0xFAA00000).
+
+    qdsp_fw_ctrl_func (0x0023EF7C) writes 1/0 to +0 around qdspdown_download_image;
+    qdsp_post_download_actions writes 0x3FB to +0x10. Meaning not established;
+    no DSP execution, reads or interrupts are modeled.
+    """
+    base = 0x70C00000
+    size = 0x1000
+    offsets = (0x00, 0x10)
+
+    def __init__(self):
+        self.words = {}
+        self.writes = []
+        self.write_count = 0
+
+    def write(self, offset, size, value):
+        if size != 4 or offset not in self.offsets:
+            raise UnsupportedRegister(f'Unknown QDSP control write {offset:#x}/{size}')
+        self.words[offset] = value
+        self.write_count += 1
+        if len(self.writes) < 256:
+            self.writes.append((offset, value))
+
+    def read(self, offset, size):
+        raise UnsupportedRegister(f'Unknown QDSP control read {offset:#x}/{size}')
+
+    def state(self):
+        return dict(words=self.words, writes=self.writes, write_count=self.write_count,
+                    dsp_execution_modeled=False)
+
+
 class I2CMasterWrites:
     """Passive log of WRITE_DATA words (0x80000A44) of the hardware I2C master.
 

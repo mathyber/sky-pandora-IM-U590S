@@ -963,6 +963,19 @@ class RegisterTests(unittest.TestCase):
         self.assertEqual(state['gpio_input'], dict(input_bits_hypothesis={2: 0}, reads=1))
         self.assertIn('bus5_i2c_trace', state)
 
+    def test_qdsp_control_logs_only_observed_word_writes(self):
+        from emulator.devices import QDSPControl
+        qdsp = QDSPControl()
+        for offset, value in ((0, 1), (0x10, 0x3FB), (0, 0)):
+            qdsp.write(offset, 4, value)
+        self.assertEqual(qdsp.state(), dict(words={0: 0, 0x10: 0x3FB}, writes=[(0, 1), (0x10, 0x3FB), (0, 0)],
+                                            write_count=3, dsp_execution_modeled=False))
+        for args in ((4, 4, 0), (0, 2, 0)):
+            with self.assertRaises(UnsupportedRegister):
+                qdsp.write(*args)
+        with self.assertRaises(UnsupportedRegister):
+            qdsp.read(0, 4)
+
     def test_i2c_status_hypothesis_is_constant_and_counted(self):
         with self.assertRaises(ValueError):
             EarlyInterruptRegisters(i2c_status_word=0x10000)
