@@ -1499,6 +1499,31 @@ class BootProbeTests(unittest.TestCase):
             self.assertEqual(device.pic_control.history, [first, second, 7])
 
     @slow
+    def test_pmic_fill_profile_finishes_pmic_init_and_reaches_a04_control(self):
+        result = probe(self.firmware, 4200000, 240, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0,
+                       clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0, mao_irq_word=0,
+                       dmov_clock_bits=0, dmov_bus_bits=0, dmov_debug_bit0=0,
+                       dmov_start_status_bits=0, timer_write_status_bit0=1, hw_misc_word=0,
+                       ssbi_busy_bit0=0, pmic_registers={0x02: 0xB0}, pmic_fill=0)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['unsupported_register']['address'], 0x80000A04)
+        self.assertEqual(result['unsupported_register']['operation'], 'read')
+        self.assertEqual(result['registers']['pc'], 0x245F264)
+        self.assertEqual(result['instructions'], 3994632)
+        pmic = result['slow_counter']['ssbi_channels']['pmic']
+        self.assertEqual((pmic['reads'], pmic['writes']), (538, 71))
+        self.assertTrue(any('all other registers 0x00' in a for a in result['assumptions']))
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
+
+    @slow
     def test_pmic_rev_id_profile_reads_rev_id_and_reaches_vreg_status(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,

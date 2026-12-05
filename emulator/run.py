@@ -28,7 +28,7 @@ DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
                     0x02DE71BC: 'AMSS terminal routine (inferred)'}
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None):
     if limit <= 0 or seconds <= 0:
         raise ValueError("Execution budgets must be positive")
     if (boot_pboot or boot_reset) and not boot_config:
@@ -73,6 +73,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         raise ValueError("DMOV start status hypothesis requires --dmov-debug-bit0 and bits within 0xF8000000")
     if timer_write_status_bit0 is not None and (not slow_counter or timer_write_status_bit0 not in (0, 1)):
         raise ValueError("Timer write status requires --slow-counter and a single bit")
+    if pmic_fill is not None and pmic_registers is None:
+        pmic_registers = {}
     if pmic_registers is not None and ssbi_busy_bit0 is None:
         raise ValueError('PMIC register hypotheses require --ssbi-busy-bit0')
     if ssbi_busy_bit0 is not None and (not slow_counter or clock_boot_bits is None or ssbi_busy_bit0 not in (0, 1)):
@@ -149,7 +151,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     memory_refresh = MemoryRefreshRegisters() if mclk_initial_word is not None else None
     if watchdog and not slow_counter:
         raise ValueError('Watchdog service requires the slow counter register window')
-    counter = SlowCounter(lambda: report['instructions'], watchdog=watchdog, mao_irq_word=mao_irq_word, timer_write_status_bit0=timer_write_status_bit0, ssbi_busy_bit0=ssbi_busy_bit0, pmic=PMICRegisters(pmic_registers) if pmic_registers is not None else None) if slow_counter else None
+    counter = SlowCounter(lambda: report['instructions'], watchdog=watchdog, mao_irq_word=mao_irq_word, timer_write_status_bit0=timer_write_status_bit0, ssbi_busy_bit0=ssbi_busy_bit0, pmic=PMICRegisters(pmic_registers, pmic_fill) if pmic_registers is not None else None) if slow_counter else None
     if irq and counter and pmic_registers is not None:
         irq.sbi_completion = counter.ssbi_channels.completion_status
     if watchdog:
@@ -197,7 +199,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     if dmov_start_status_bits is not None:
         report['assumptions'].append(f'Unverified DMOV channel-start STATUS bits {dmov_start_status_bits:#x} within 0xF8000000 at verified PC 0x14EAE32; lower bits represented by zero; applies to channel/SDc indices 0..7/0..3; FIFO contents and hardware status generation not modeled')
     if pmic_registers is not None:
-        report['assumptions'].append('Unverified PMIC register hypotheses ' + ', '.join(f'{a:#04x}={v:#04x}' for a, v in sorted(pmic_registers.items())) + '; SBI transfers complete immediately with representative status 0xF at 0x80000494; written bytes read back; analog effects not modeled')
+        report['assumptions'].append('Unverified PMIC register hypotheses ' + ', '.join(f'{a:#04x}={v:#04x}' for a, v in sorted(pmic_registers.items())) + (f'; all other registers {pmic_fill:#04x}' if pmic_fill is not None else '') + '; SBI transfers complete immediately with representative status 0xF at 0x80000494; written bytes read back; analog effects not modeled')
     if ssbi_busy_bit0 is not None:
         report['assumptions'].append(f'Unverified SSBI-like channel busy bit 0={ssbi_busy_bit0} at verified polls 0xFC2124/0xFC2120 (0 ready, 1 times out after 100 tries); serial transfers, PMIC and IRQs not modeled')
     if hw_misc_word is not None:
@@ -552,6 +554,7 @@ def main():
     parser.add_argument("--dmov-bus-bits", type=lambda v: int(v, 0), default=None, help="Unverified preserved bits of DMOV bus word 0x904003D8 within 0xFFFFFC00")
     parser.add_argument("--dmov-debug-bit0", type=lambda v: int(v, 0), default=None, help="Unverified DBG_0 bit zero at guarded bit-test sites (0 or 1)")
     parser.add_argument("--dmov-start-status-bits", type=lambda v: int(v, 0), default=None, help="Unverified STATUS fields used by channel start within 0xF8000000")
+    parser.add_argument('--pmic-fill', type=lambda v: int(v, 0), default=None, help='Unverified value for every PMIC register not given by --pmic-reg')
     parser.add_argument('--pmic-reg', action='append', default=None, metavar='ADDR=VALUE', help='Unverified initial PMIC register byte (repeatable)')
     parser.add_argument('--ssbi-busy-bit0', type=lambda v: int(v, 0), default=None, help='Unverified busy bit of SSBI-like channel status polls (0 ready, 1 busy)')
     parser.add_argument('--hw-misc-word', type=lambda v: int(v, 0), default=None, help='Unverified initial word for preserved bits of hw_misc 0x90005808/80C')
@@ -561,7 +564,7 @@ def main():
     regions = [tuple(int(v, 0) for v in item.split(':')) for item in args.ram]
     if any(len(region) != 2 for region in regions):
         parser.error('--ram requires ADDRESS:SIZE')
-    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode, args.mclk_initial_word, args.mclk_divider_bits, args.aux_clock94_bits, args.aux_clock90_bits, args.clock_inversion_word, args.cgc_initial_word, args.aux_clock04_bits, args.clock_a00_bit0, args.pic_control_bits, args.pic_trigger_word, args.mao_irq_word, args.dmov_clock_bits, args.dmov_bus_bits, args.dmov_debug_bit0, args.dmov_start_status_bits, args.timer_write_status_bit0, args.hw_misc_word, args.ssbi_busy_bit0, None if args.pmic_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.pmic_reg)})
+    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode, args.mclk_initial_word, args.mclk_divider_bits, args.aux_clock94_bits, args.aux_clock90_bits, args.clock_inversion_word, args.cgc_initial_word, args.aux_clock04_bits, args.clock_a00_bit0, args.pic_control_bits, args.pic_trigger_word, args.mao_irq_word, args.dmov_clock_bits, args.dmov_bus_bits, args.dmov_debug_bit0, args.dmov_start_status_bits, args.timer_write_status_bit0, args.hw_misc_word, args.ssbi_busy_bit0, None if args.pmic_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.pmic_reg)}, args.pmic_fill)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
     print(f"Stop: {result['stop']}; instructions: {result['instructions']}; PC: {result['registers']['pc']:#x}")

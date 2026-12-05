@@ -975,6 +975,18 @@ class RegisterTests(unittest.TestCase):
         self.assertEqual(state['registers'][0x40], 0x5A)
         self.assertEqual([e['address'] for e in state['read_log']], [0x02, 0x40])
 
+    def test_pmic_fill_is_explicit_and_listed_registers_override_it(self):
+        with self.assertRaises(ValueError):
+            PMICRegisters(fill=0x100)
+        pmic = PMICRegisters({0x02: 0xB0}, fill=0x11)
+        self.assertEqual(pmic.read(0, 0x02), 0xB0)
+        self.assertEqual(pmic.read(0, 0xFF), 0x11)
+        pmic.write(0, 0x40, 0x5A)
+        self.assertEqual(pmic.read(0, 0x40), 0x5A)
+        state = pmic.state()
+        self.assertEqual(state['fill_hypothesis'], 0x11)
+        self.assertEqual(state['registers'], {0x40: 0x5A})
+
     def test_unknown_registers_do_not_behave_like_ram(self):
         device = EarlyInterruptRegisters()
         with self.assertRaises(UnsupportedRegister):

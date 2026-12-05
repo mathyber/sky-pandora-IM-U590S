@@ -28,7 +28,8 @@ param(
     [Nullable[uint32]]$TimerWriteStatusBit0 = $null,
     [Nullable[uint32]]$HwMiscWord = $null,
     [Nullable[uint32]]$SsbiBusyBit0 = $null,
-    [string[]]$PmicReg = @()
+    [string[]]$PmicReg = @(),
+    [Nullable[uint32]]$PmicFill = $null
 )
 $ErrorActionPreference = "Stop"
 $probePython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -104,6 +105,9 @@ try {
     }
     if ($null -ne $SsbiBusyBit0) {
         $clockArgs += @("--ssbi-busy-bit0", "$SsbiBusyBit0")
+    }
+    if ($null -ne $PmicFill) {
+        $clockArgs += @("--pmic-fill", "$PmicFill")
     }
     foreach ($reg in $PmicReg) {
         $clockArgs += @("--pmic-reg", "$reg")

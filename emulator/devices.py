@@ -1189,13 +1189,18 @@ class PMICRegisters:
     last written byte. Unknown registers stop emulation. Analog effects, interrupts and
     read-only status semantics are not modeled.
     """
-    def __init__(self, initial=None):
+    def __init__(self, initial=None, fill=None):
         initial = dict(initial or {})
         for address, value in initial.items():
             if not (0 <= address <= 0xFF and 0 <= value <= 0xFF):
                 raise ValueError('PMIC register hypotheses must be byte address=byte value')
+        if fill is not None and not 0 <= fill <= 0xFF:
+            raise ValueError('PMIC fill hypothesis must be a byte')
         self.initial = initial
+        self.fill = fill  # explicit value for every register not listed in initial
         self.values = dict(initial)
+        if fill is not None:
+            self.values = {address: initial.get(address, fill) for address in range(0x100)}
         self.read_log = []
         self.write_log = []
         self.reads = self.writes = 0
@@ -1215,7 +1220,9 @@ class PMICRegisters:
             self.write_log.append(dict(slave=slave, address=address, value=value))
 
     def state(self):
-        return dict(initial_hypotheses=self.initial, registers=self.values, reads=self.reads,
+        changed = {a: v for a, v in self.values.items() if a not in self.initial and v != self.fill}
+        return dict(initial_hypotheses=self.initial, fill_hypothesis=self.fill,
+                    registers=self.values if self.fill is None else changed, reads=self.reads,
                     writes=self.writes, read_log=self.read_log, write_log=self.write_log,
                     readback_after_write_modeled=True, analog_effects_modeled=False,
                     interrupts_modeled=False)
