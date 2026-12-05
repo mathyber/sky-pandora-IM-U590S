@@ -1,5 +1,6 @@
 """Narrow early-boot register models inferred from the guest's own code."""
 import struct
+from .i2c_trace import I2CTrace
 
 
 class UnsupportedRegister(ValueError):
@@ -1798,6 +1799,7 @@ class EarlyInterruptRegisters:
                 raise ValueError(f'Unsupported GPIO input hypothesis {bank}={bits:#x}')
         # External pin levels for bits configured as inputs (OE bit clear); explicit hypothesis.
         self.gpio_input_bits = dict(gpio_input_bits or {})
+        self.led_i2c_trace = I2CTrace() if 5 in self.gpio_input_bits else None
         if mdp_debug_bus is not None and mdp_registers is None:
             raise ValueError('MDP debug bus hypotheses require the MDP window')
         self.mdp = MDPRegisters(mdp_registers, mdp_debug_bus) if mdp_registers is not None else None
@@ -1901,6 +1903,12 @@ class EarlyInterruptRegisters:
             self.gpio_drive.write(offset, size, value)
         elif self.gpio and offset in (0x900, 0x904, 0x908, 0x90C, 0x910, 0x914, 0x918, 0x91C):
             self.gpio_latches[offset] = value
+            if (self.led_i2c_trace and offset in (0x90C, 0x91C)
+                    and 0x90C in self.gpio_latches and 0x91C in self.gpio_latches):
+                enable = self.gpio_latches[0x91C]
+                levels = ((self.gpio_latches[0x90C] & enable)
+                          | (self.gpio_input_bits[5] & ~enable & 0xFFFFFFFF))
+                self.led_i2c_trace.observe(levels & 0x80, levels & 0x100)
         elif offset in (0x920, 0x924) and self.gpio:
             self.gpio.write(offset-0x920, size, value)
         elif offset == 0xB34 and self.timer_setup and value == 2:
@@ -2000,6 +2008,8 @@ class EarlyInterruptRegisters:
         result = dict(config=self.config, enable=self.enable, acknowledged=self.acknowledged,
                       irq_delivery=False, timer_control=self.timer_control)
         if self.gpio:
+            if self.led_i2c_trace:
+                result['led_i2c_trace'] = self.led_i2c_trace.state()
             result['gpio_config'] = dict(**self.gpio.state(), register_latches=self.gpio_latches)
             result['gpio_input'] = dict(input_bits_hypothesis=self.gpio_input_bits,
                                         reads=self.gpio_in_read_count,

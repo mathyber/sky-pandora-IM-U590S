@@ -5,10 +5,28 @@ import unittest
 
 from emulator.devices import NANDController, NANDStatus, UnsupportedRegister
 from emulator.firmware import Firmware
-from emulator.nand import SparseNAND, reconstruct_mibib, crc32_mibib
+from emulator.nand import SparseNAND, reconstruct_mibib, crc32_mibib, load_pdl_payloads
 
 
 class NANDTests(unittest.TestCase):
+    def test_backing_regions_program_and_erase_use_copy_on_write(self):
+        source = b'\xf0'*(128*1024)+b'\xaa'*2048
+        image = SparseNAND(regions=[(128*1024, source)])
+        self.assertEqual(image.read_sector(64, 0), b'\xf0'*512+b'\xff'*16)
+        image.program_sector(64, 0, b'\x0f'*512+b'\xff'*16)
+        self.assertEqual(image.read_sector(64, 0), b'\0'*512+b'\xff'*16)
+        self.assertEqual(source[:512], b'\xf0'*512)
+        image.erase_block(1)
+        self.assertEqual(image.read_page(64), image.erased_page)
+        self.assertEqual(image.read_page(127), image.erased_page)
+        self.assertEqual(image.read_page(128)[:2048], b'\xaa'*2048)
+        image.program_sector(64, 1, b'\x55'*512+b'\xff'*16)
+        self.assertEqual(image.read_sector(64, 0), b'\xff'*528)
+        self.assertEqual(image.read_sector(64, 1), b'\x55'*512+b'\xff'*16)
+        for regions in ([(1, b'\0'*2048)], [(0, b'\0'*2048), (0, b'\0'*2048)]):
+            with self.assertRaises(ValueError):
+                SparseNAND(regions=regions)
+
     def test_program_readback_and_erase_preserve_other_blocks(self):
         image = SparseNAND({0: b'\x11'*2112})
         controller = NANDController(NANDStatus(), image=image)
@@ -108,6 +126,24 @@ class FirmwareMIBIBTests(unittest.TestCase):
         if cls.firmware.sha256 != '9175746281764279dbcebf778cdc296c3b30716c0c4682eb0a579c6fe97107a2':
             raise unittest.SkipTest('Different firmware')
         cls.image = reconstruct_mibib(cls.firmware)
+
+    def test_pdl_resources_replace_erased_header_without_overwriting_mibib(self):
+        image = load_pdl_payloads(self.image, self.firmware)
+        self.assertEqual(len(image.regions), 8)
+        self.assertFalse(image.state()['absent_pages_assumed_erased'])
+        self.assertEqual(len(image.state()['backing_regions']), 8)
+        self.assertEqual(image.read_page(0), self.image.read_page(0))
+        header = image.read_page(0x9654)
+        self.assertEqual(image.read_page(0x9640)[:8], b'$$HASH$$')
+        self.assertEqual(image.read_page(0x9653)[:8], b'&&HASH&&')
+        self.assertEqual(struct.unpack_from('<I', header)[0], 0x092DC000)
+        table_page = 0x9654+(0x092DC000 >> 11)
+        resource_count = struct.unpack_from('<I', image.read_page(table_page), 12)[0]
+        self.assertEqual(resource_count, 2667)
+        self.assertEqual(resource_count*4, 10668)
+        self.assertEqual(self.image.read_page(table_page)[:16], b'\xff'*16)
+        self.assertEqual(image.read_page(0x8BD*64), image.erased_page)
+        self.assertNotIn('CONFIG', [x['name'] for x in image.metadata['pdl_payloads']])
 
     def machine(self):
         from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM

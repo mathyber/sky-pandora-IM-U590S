@@ -5,7 +5,7 @@ import struct
 class SparseNAND:
     BLOCKS, PAGES_PER_BLOCK, PAGE_SIZE, OOB_SIZE = 4096, 64, 2048, 64
 
-    def __init__(self, pages=None, metadata=None):
+    def __init__(self, pages=None, metadata=None, regions=()):
         self.pages = dict(pages or {})
         self.metadata = dict(metadata or {})
         for page, data in self.pages.items():
@@ -14,11 +14,27 @@ class SparseNAND:
             if len(data) != self.PAGE_SIZE + self.OOB_SIZE:
                 raise ValueError('NAND page must include 2048 data and 64 spare bytes')
         self.erased_page = b'\xff' * (self.PAGE_SIZE + self.OOB_SIZE)
+        self.regions = sorted(((start, memoryview(data)) for start, data in regions), key=lambda region: region[0])
+        previous_end = 0
+        for start, data in self.regions:
+            if (start % self.PAGE_SIZE or len(data) % self.PAGE_SIZE or not len(data)
+                    or start < previous_end or start+len(data) > self.BLOCKS*self.PAGES_PER_BLOCK*self.PAGE_SIZE):
+                raise ValueError('NAND backing regions must be page aligned, disjoint and inside device')
+            previous_end = start+len(data)
+        self.erased_blocks = set()
 
     def read_page(self, page):
         if not 0 <= page < self.BLOCKS * self.PAGES_PER_BLOCK:
             raise ValueError('NAND page outside device')
-        return self.pages.get(page, self.erased_page)
+        if page in self.pages:
+            return self.pages[page]
+        if page // self.PAGES_PER_BLOCK not in self.erased_blocks:
+            address = page*self.PAGE_SIZE
+            for start, data in self.regions:
+                if start <= address < start+len(data):
+                    offset = address-start
+                    return bytes(data[offset:offset+self.PAGE_SIZE])+b'\xff'*self.OOB_SIZE
+        return self.erased_page
 
     def read_sector(self, page, sector):
         if not 0 <= sector < 4:
@@ -37,6 +53,7 @@ class SparseNAND:
             raise ValueError('NAND block outside device')
         for page in range(block*self.PAGES_PER_BLOCK, (block+1)*self.PAGES_PER_BLOCK):
             self.pages.pop(page, None)
+        self.erased_blocks.add(block)
 
     def program_sector(self, page, sector, data):
         if not 0 <= sector < 4 or len(data) != 528:
@@ -50,7 +67,38 @@ class SparseNAND:
     def state(self):
         return dict(self.metadata, stored_pages=sorted(self.pages), blocks=self.BLOCKS,
                     pages_per_block=self.PAGES_PER_BLOCK, page_size=self.PAGE_SIZE,
-                    oob_size=self.OOB_SIZE, absent_pages_assumed_erased=True)
+                    oob_size=self.OOB_SIZE, absent_pages_assumed_erased=not bool(self.regions),
+                    unbacked_pages_assumed_erased=True, explicitly_erased_blocks=sorted(self.erased_blocks),
+                    backing_regions=[dict(start=start, size=len(data)) for start, data in self.regions])
+
+
+def load_pdl_payloads(image, firmware):
+    """Use page-aligned container sections at their declared NAND byte addresses.
+
+    CONFIG has address zero but is not a raw MIBIB block; it is deliberately excluded.
+    No fabricated EFS, factory settings or spare/ECC data are supplied.
+    """
+    from .bootstrap import section_directory
+    if firmware.sha256 != image.metadata.get('firmware_sha256'):
+        raise ValueError('PDL backing must match the reconstructed MIBIB firmware')
+    partitions = {p['name']: p for p in image.metadata['partitions']}
+    names = dict(INFO='INFO', AMSS='AMSS', RSC='RSC', DICTIONARY='DIC', SYMBOL='SYM',
+                 QCSBL='QCSBL', OEMSBL='OEMSBL1', OEMEXTBL='OEMEXT')
+    regions, sources = [], []
+    block_size = image.PAGES_PER_BLOCK*image.PAGE_SIZE
+    for name, section in section_directory(firmware.data).items():
+        if name not in names:
+            continue
+        partition = partitions['0:'+names[name]]
+        if (section['flash_address'] != partition['start_block']*block_size
+                or section['size'] > partition['length_blocks']*block_size):
+            raise ValueError(f'PDL section {name} disagrees with converted partition table')
+        start, size, offset = section['flash_address'], section['size'], section['offset']
+        regions.append((start, memoryview(firmware.data)[offset:offset+size]))
+        sources.append(dict(name=name, flash_address=start, size=size, file_offset=offset))
+    metadata = dict(image.metadata, pdl_payloads=sources, pdl_payloads_loaded=True,
+                    payload_oob_assumed_erased=True)
+    return SparseNAND(image.pages, metadata, regions)
 
 
 def crc32_mibib(data, seed=0):

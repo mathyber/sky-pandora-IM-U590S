@@ -1,5 +1,9 @@
 # Новые результаты исследования IM-U590S
 
+- [Ресурсы PDL в NAND и причина сбоя MDL_Init](PDL_PAYLOADS_AND_MDL_RU.md).
+
+- [Цветная область под экраном и захват её I²C](LOWER_COLOR_AREA_RU.md).
+
 - [Геометрия панели и продолжение загрузки](PANEL_GEOMETRY_AND_BOOT_RU.md).
 
 - [Первое изображение из пакетов MDDI](MDDI_VIDEO_CAPTURE_RU.md).
