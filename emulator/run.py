@@ -30,7 +30,9 @@ DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
                     0x02DE71BC: 'AMSS terminal routine (inferred)'}
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1):
+    if not isinstance(trace_every, int) or trace_every < 1:
+        raise ValueError('trace_every must be a positive integer')
     if mddi_registers is not None and not early_irq:
         raise ValueError('MDDI host hypotheses require --early-irq')
     if hw_revision_word is not None and not early_irq:
@@ -396,6 +398,9 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
 
         irq.mddi_host.memory = (mddi_dma_read,
                                 lambda address, data: uc.mem_write(address, data))
+    report['instruction_trace'] = dict(every=trace_every, all_instruction_attempts_counted=True,
+                                     self_branch_detection_sampled=trace_every != 1,
+                                     system_instruction_log_sampled=trace_every != 1)
     trace = deque(maxlen=64)
     memory_fill_tail = deque(maxlen=32)
     decoders = {False: Cs(CS_ARCH_ARM, CS_MODE_ARM), True: Cs(CS_ARCH_ARM, CS_MODE_THUMB)}
@@ -576,6 +581,13 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                                                    component=component_names.get(address)))
         if display_trace and address in display_trace.sites:
             display_trace.observe(engine, address, report['instructions'])
+        if diagnostics and address in DIAGNOSTIC_SITES and len(report['guest_diagnostics']) < 128:
+            diagnostic_snapshot(address)
+        if report['instructions'] % trace_every:
+            if time.monotonic() - started >= seconds:
+                report['stop'] = 'time_budget'
+                engine.emu_stop()
+            return
         thumb = bool(engine.reg_read(UC_ARM_REG_CPSR) & 32)
         try:
             physical = instruction_physical(address)
@@ -590,8 +602,6 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         item = dict(pc=address, physical=physical, bytes=raw.hex(), thumb=thumb,
                     instruction=(insn.mnemonic+' '+insn.op_str) if insn else 'unknown')
         trace.append(item)
-        if diagnostics and address in DIAGNOSTIC_SITES and len(report['guest_diagnostics']) < 128:
-            diagnostic_snapshot(address)
         if insn and insn.mnemonic in ('b', 'b.w') and insn.op_str == f'#{address:#x}':
             report['stop'] = 'self_branch'
             engine.emu_stop()
@@ -604,6 +614,12 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             engine.emu_stop()
 
     def unmapped(engine, access, address, size, value, _):
+        nonlocal last_instruction
+        if trace_every != 1:
+            try:
+                last_instruction = fault_instruction(engine.reg_read(UC_ARM_REG_PC))
+            except (UcError, ValueError):
+                last_instruction = None
         report['stop'] = 'unmapped_memory'
         report['unmapped'] = dict(access=access, address=address, size=size,
                                   value=value, pc=engine.reg_read(UC_ARM_REG_PC),
@@ -615,13 +631,28 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 pass
         return False
 
+    def fault_instruction(address):
+        thumb = bool(uc.reg_read(UC_ARM_REG_CPSR) & 32)
+        size = 2 if thumb else 4
+        physical = instruction_physical(address)
+        raw = bytes(uc.mem_read(physical, size))
+        return decode_instruction(raw, address, thumb)
+
     def interrupt(engine, number, _):
-        nonlocal resume_exception
+        nonlocal resume_exception, last_instruction
         report['stop'] = 'cpu_exception'
         report['exception'] = number
         report['fault_registers'] = dict(status=cp(5), address=cp(6))
         if exceptions:
             try:
+                if trace_every != 1:
+                    if number in (2, 4):
+                        site = engine.reg_read(UC_ARM_REG_PC)
+                        if number == 2:
+                            site -= 2 if engine.reg_read(UC_ARM_REG_CPSR) & 32 else 4
+                        last_instruction = fault_instruction(site)
+                    else:
+                        last_instruction = None
                 if number == 2:
                     call = dict(pc=engine.reg_read(UC_ARM_REG_PC),
                                 instruction_pc=last_instruction.address if last_instruction else None,
@@ -831,6 +862,7 @@ def main():
     parser.add_argument('--mddi-reg', action='append', default=None, metavar='OFFSET=VALUE', help='Unverified initial MDDI host word at 0x80000800+OFFSET; enables the MDDI host model (repeatable)')
     parser.add_argument('--mdp-reg', action='append', default=None, metavar='OFFSET=VALUE', help='Unverified initial MDP word at 0x80000E00+OFFSET; enables the MDP window (repeatable)')
     parser.add_argument('--nand-controller', action='store_true', help='Enable the partial NAND controller model (status starts idle)')
+    parser.add_argument('--trace-every', type=int, default=1, help='Decode one trace instruction in N; every guest instruction still executes and is counted; faults decoded on demand')
     parser.add_argument('--nand-pdl-payloads', action='store_true', help='Back NAND with PDL payload sections at their directory addresses; requires reconstructed MIBIB')
     parser.add_argument('--nand-mibib-from-pdl', action='store_true', help='Experimental synthetic MIBIB using the PDL table; unbacked NAND erased')
     parser.add_argument('--nand-erased', action='store_true', help='Unverified: the whole NAND array is erased')
@@ -860,7 +892,7 @@ def main():
     regions = [tuple(int(v, 0) for v in item.split(':')) for item in args.ram]
     if any(len(region) != 2 for region in regions):
         parser.error('--ram requires ADDRESS:SIZE')
-    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode, args.mclk_initial_word, args.mclk_divider_bits, args.aux_clock94_bits, args.aux_clock90_bits, args.clock_inversion_word, args.cgc_initial_word, args.aux_clock04_bits, args.clock_a00_bit0, args.pic_control_bits, args.pic_trigger_word, args.mao_irq_word, args.dmov_clock_bits, args.dmov_bus_bits, args.dmov_debug_bit0, args.dmov_start_status_bits, args.timer_write_status_bit0, args.hw_misc_word, args.ssbi_busy_bit0, None if args.pmic_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.pmic_reg)}, args.pmic_fill, args.adie_a04_bits, None if args.bbrx_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.bbrx_reg)}, args.clock_reset_word, None if args.i2c_control_word is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.i2c_control_word)}, args.probe_idle_irq, args.probe_idle_irq_source, args.probe_idle_irq_count, args.probe_idle_irq_spacing, None if args.co_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.co_reg)}, args.hw_revision_word, None if args.mddi_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mddi_reg)}, None if args.mddi_client_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mddi_client_reg)}, None if args.gpio_input_bits is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.gpio_input_bits)}, None if args.mdp_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mdp_reg)}, None if args.mdp_debug_bus is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mdp_debug_bus)}, args.flash_type_bit0, args.nand_controller, args.nand_select_word, None if args.nand_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.nand_reg)}, args.nand_erased, args.nand_mibib_from_pdl, args.nand_pdl_payloads)
+    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode, args.mclk_initial_word, args.mclk_divider_bits, args.aux_clock94_bits, args.aux_clock90_bits, args.clock_inversion_word, args.cgc_initial_word, args.aux_clock04_bits, args.clock_a00_bit0, args.pic_control_bits, args.pic_trigger_word, args.mao_irq_word, args.dmov_clock_bits, args.dmov_bus_bits, args.dmov_debug_bit0, args.dmov_start_status_bits, args.timer_write_status_bit0, args.hw_misc_word, args.ssbi_busy_bit0, None if args.pmic_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.pmic_reg)}, args.pmic_fill, args.adie_a04_bits, None if args.bbrx_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.bbrx_reg)}, args.clock_reset_word, None if args.i2c_control_word is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.i2c_control_word)}, args.probe_idle_irq, args.probe_idle_irq_source, args.probe_idle_irq_count, args.probe_idle_irq_spacing, None if args.co_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.co_reg)}, args.hw_revision_word, None if args.mddi_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mddi_reg)}, None if args.mddi_client_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mddi_client_reg)}, None if args.gpio_input_bits is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.gpio_input_bits)}, None if args.mdp_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mdp_reg)}, None if args.mdp_debug_bus is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mdp_debug_bus)}, args.flash_type_bit0, args.nand_controller, args.nand_select_word, None if args.nand_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.nand_reg)}, args.nand_erased, args.nand_mibib_from_pdl, args.nand_pdl_payloads, args.trace_every)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
     print(f"Stop: {result['stop']}; instructions: {result['instructions']}; PC: {result['registers']['pc']:#x}")

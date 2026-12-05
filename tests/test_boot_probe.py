@@ -45,6 +45,20 @@ class BootProbeTests(unittest.TestCase):
         self.assertTrue(result['idle_irq_probe']['enabled'])
         self.assertFalse(result['idle_irq_probe']['pic_pending_modeled'])
 
+    def test_sampled_trace_preserves_exception_execution_and_mmio(self):
+        options = dict(early_irq=True, timer_setup=True, exceptions=True, slow_counter=True)
+        full = probe(self.firmware, 200000, 30, [(0x100000, 0x100000)], **options)
+        sampled = probe(self.firmware, 200000, 30, [(0x100000, 0x100000)], trace_every=1024, **options)
+        for key in ('stop', 'instructions', 'registers', 'cp15', 'exceptions', 'exception_counts',
+                    'mmio', 'payload_verified'):
+            self.assertEqual(full[key], sampled[key], key)
+        self.assertEqual(sampled['instructions'], 111751)
+        self.assertEqual(sampled['unmapped']['address'], full['unmapped']['address'])
+        self.assertTrue({2, 3, 4} <= {x['number'] for x in sampled['exceptions']})
+        for value in (0, -1, 1.5):
+            with self.assertRaises(ValueError):
+                probe(self.firmware, 10, 5, trace_every=value)
+
     def test_external_co_profile_requires_mapping_and_records_initial_hypothesis(self):
         with self.assertRaises(ValueError):
             probe(self.firmware, 24, 5, co_registers={7: 0})

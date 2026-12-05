@@ -1,6 +1,8 @@
 param(
     [int]$Instructions = 5000000,
     [int]$Seconds = 150,
+    [ValidateRange(1, 2147483647)]
+    [int]$TraceEvery = 1,
     [string]$Out = "analysis/early-boot.json",
     [ValidateRange(0, 7)]
     [Nullable[int]]$GpioDriveReset = $null,
@@ -149,6 +151,7 @@ try {
     if ($ProbeIdleIrq) {
         $clockArgs += "--probe-idle-irq"
     }
+    $clockArgs += @("--trace-every", "$TraceEvery")
     if ($NandPdlPayloads) {
         $clockArgs += "--nand-pdl-payloads"
     }
