@@ -10,7 +10,7 @@ from emulator.run import probe
 from emulator.display import DisplayTrace, DISPLAY_SITES
 from emulator.bootinfo import BootInfo
 from emulator.devices import (EarlyInterruptRegisters, SecondaryGPIORegisters, SecondaryPICRegisters, AuxiliaryClockInit, SlowCounter,
-                              MemoryRefreshRegisters, ClockCGCRegisters, UnsupportedRegister)
+                              MemoryRefreshRegisters, ClockCGCRegisters, UnsupportedRegister, DMOVBusControl)
 from emulator.bootstrap import configuration_table, progressive_boot_table, reset_boot_table, section_directory
 import hashlib
 import struct
@@ -672,6 +672,81 @@ class BootProbeTests(unittest.TestCase):
                     self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
                     self.assertEqual(device.read(offset, 4), (old & mask) | (bit if enable else 0))
 
+    def test_original_dmov_channel_address_helpers_and_initialization_loop(self):
+        def image(address, size):
+            segment = next(s for s in self.firmware.segments if s.virtual <= address < s.virtual+s.file_size)
+            return self.firmware.data[segment.offset+address-segment.virtual:
+                                      segment.offset+address-segment.virtual+size]
+        uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+        for page in (0x1E41000, 0xED9000):
+            uc.mem_map(page, 0x1000)
+            uc.mem_write(page, image(page, 0x1000))
+        uc.mem_map(0x70000000, 0x3000)
+        context = 0x70000000
+        uc.mem_write(context+4, struct.pack('<I', 8))
+        for channel in range(8):
+            for entry, offset, expected in ((0xED9E80,0x18,0xFBC00240+4*channel),
+                                             (0xED9E90,0x1C,0xFBC00280+4*channel)):
+                uc.reg_write(UC_ARM_REG_R0, 0)
+                uc.reg_write(UC_ARM_REG_R0+1, channel)
+                uc.reg_write(UC_ARM_REG_LR, 0x70002001)
+                uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                uc.emu_start(entry | 1, 0x70002000, count=20)
+                address = uc.reg_read(UC_ARM_REG_R0)
+                self.assertEqual(address, expected)
+                uc.mem_write(context+0x78+channel*0x24+offset, struct.pack('<I', address))
+        device = DMOVBusControl()
+        writes = []
+        def read(engine, offset, size, user):
+            return device.read(offset, size)
+        def write(engine, offset, size, value, user):
+            writes.append((offset,value))
+            device.write(offset, size, value)
+        uc.mmio_map(0xFBC00000, 0x1000, read, None, write, None)
+        uc.reg_write(UC_ARM_REG_R0+4, context)
+        uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+        uc.emu_start(0x1E41753, 0x1E4177A, count=200)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x1E4177A)
+        expected = [(offset,value) for channel in range(8)
+                    for offset,value in ((0x280+4*channel,2),(0x240+4*channel,0x8F))]
+        self.assertEqual(writes, expected)
+        self.assertEqual(device.channel_initialization_writes, 16)
+        for channel in range(8):
+            fields = uc.mem_read(context+0x78+channel*0x24+8, 8)
+            self.assertEqual(struct.unpack('<2I', fields), (0,15))
+
+    def test_original_dmov_mdm_initialization_preserves_exact_fields(self):
+        page = 0xED9000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        for clock_old, bus_old in ((0,0), (0xFFFFFFFF,0xFFFFFFFF), (0x12345678,0x89ABCDEF)):
+            clock = AuxiliaryClockInit(dmov_clock_bits=clock_old & 0x3FC)
+            bus = DMOVBusControl(bus_old & 0xFFFFFC00)
+            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+            uc.mem_map(page, 0x1000)
+            uc.mem_write(page, code)
+            def read_clock(engine, offset, size, user):
+                clock.read(offset, size)
+                return clock_old
+            def write_clock(engine, offset, size, value, user):
+                clock.write(offset, size, value)
+            def read_bus(engine, offset, size, user):
+                bus.read(offset, size)
+                return bus_old
+            def write_bus(engine, offset, size, value, user):
+                bus.write(offset, size, value)
+            uc.mmio_map(0xFB805000, 0x1000, read_clock, None, write_clock, None)
+            uc.mmio_map(0xFBC00000, 0x1000, read_bus, None, write_bus, None)
+            for begin, end in ((0xED9D1E,0xED9D2C), (0xED9D38,0xED9D46)):
+                uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                uc.emu_start(begin | 1, end, count=10)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
+            self.assertEqual(clock.parameters[0x838], (clock_old & 0x3FC) + 3)
+            self.assertEqual(bus.value, (bus_old & 0xFFFFFC00) | 0xC0)
+
     def test_original_clock_pulse_stores_do_not_depend_on_loaded_values(self):
         page = 0x56D000
         segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
@@ -975,6 +1050,36 @@ class BootProbeTests(unittest.TestCase):
             first = (old & 6) + 1
             second = (first & 5) + 2
             self.assertEqual(device.pic_control.history, [first, second, 7])
+
+    @slow
+    def test_dmov_profiles_program_eight_channels_before_next_configuration_word(self):
+        result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0,
+                       clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0, mao_irq_word=0,
+                       dmov_clock_bits=0, dmov_bus_bits=0)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['unsupported_register']['operation'], 'write')
+        self.assertEqual(result['unsupported_register']['address'], 0x90400390)
+        self.assertEqual(result['unsupported_register']['value'], 0xCF000008)
+        self.assertEqual(result['registers']['pc'], 0x1E41B94)
+        self.assertEqual(result['instructions'], 3733416)
+        self.assertEqual(result['auxiliary_clock_init']['programmed_registers'][0x838], 3)
+        bus = result['dmov_bus_control']
+        self.assertEqual(bus['value'], 0xC0)
+        self.assertEqual((bus['reads'], bus['writes'], bus['channel_initialization_writes']), (1,17,16))
+        expected = {**{0x280+4*n:2 for n in range(8)}, **{0x240+4*n:0x8F for n in range(8)}}
+        self.assertEqual(bus['channel_initialization'], expected)
+        self.assertFalse(bus['transfers_modeled'])
+        self.assertTrue(any('Unverified initial DMOV bus bits' in a for a in result['assumptions']))
+        self.assertFalse(result['display_trace']['events'])
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
 
     @slow
     def test_clock_pulse_passes_and_reaches_dmov_initialization(self):

@@ -10,7 +10,7 @@ from emulator.armv5 import enter_exception, cp_read, cp_write, classify_fault, e
 from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedRegister, SecondaryPICRegisters,
                               GPIOConfigPort, SecondaryGPIORegisters, GPIODriveStrength, MiscClockControl,
                               ClockBootControl, AuxiliaryClockInit, PLLRegisters, MCLKRegisters,
-                              MemoryRefreshRegisters, ClockInversionRegisters, ClockGateInit, ClockCGCRegisters)
+                              MemoryRefreshRegisters, ClockInversionRegisters, ClockGateInit, ClockCGCRegisters, DMOVBusControl)
 
 
 class ExceptionTests(unittest.TestCase):
@@ -139,6 +139,39 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_dmov_initial_words_require_explicit_preserved_bits(self):
+        strict = AuxiliaryClockInit()
+        with self.assertRaises(UnsupportedRegister):
+            strict.read(0x838, 4)
+        for invalid in (-1, 1, 0x400):
+            with self.assertRaises(ValueError):
+                AuxiliaryClockInit(dmov_clock_bits=invalid)
+        clock = AuxiliaryClockInit(dmov_clock_bits=0x3FC)
+        self.assertEqual(clock.read(0x838, 4), 0x3FC)
+        clock.write(0x838, 4, 0x3FF)
+        with self.assertRaises(UnsupportedRegister):
+            clock.write(0x838, 4, 0x400)
+        bus = DMOVBusControl()
+        with self.assertRaises(UnsupportedRegister):
+            bus.read(0x3D8, 4)
+        with self.assertRaises(ValueError):
+            DMOVBusControl(1)
+        bus.write(0x3D8, 4, 0xC0)
+        self.assertEqual(bus.read(0x3D8, 4), 0xC0)
+        for offset, size, value in ((0x3DC,4,0xC0), (0x3D8,2,0xC0), (0x3D8,4,0xC1)):
+            with self.assertRaises(UnsupportedRegister):
+                bus.write(offset, size, value)
+        self.assertFalse(bus.state()['transfers_modeled'])
+        bus.write(0x280, 4, 2)
+        bus.write(0x240, 4, 0x8F)
+        for offset in (0x280, 0x240, 0x2C0):
+            with self.assertRaises(UnsupportedRegister):
+                bus.read(offset, 4)
+        with self.assertRaises(UnsupportedRegister):
+            bus.write(0x2A0, 4, 2)
+        with self.assertRaises(UnsupportedRegister):
+            bus.write(0x240, 4, 0)
+
     def test_clock_pulse_requires_paired_discarded_reads_and_exact_commands(self):
         device = AuxiliaryClockInit()
         with self.assertRaises(UnsupportedRegister):

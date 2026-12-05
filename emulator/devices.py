@@ -202,20 +202,23 @@ class AuxiliaryClockInit:
     parameter_offsets = (0x10, 0x14, 0x18, 0x1C, 0x20, 0x24,
                          0x28, 0x2C, 0x30, 0x34, 0x38, 0x3C, 0x40, 0x44,
                          0x48, 0x4C, 0x50, 0x54, 0x58, 0x5C, 0x60, 0x64, 0x68,
-                         0x8C, 0x90, 0x94, 0xAC, 0xB0, 0xBC)
+                         0x8C, 0x90, 0x94, 0xAC, 0xB0, 0xBC, 0x838)
     control94_mask = 0x3FF3FFFF
     control90_mask = 0x0018FFFF
     control04_mask = 0x3
     # Write-only constant stores in clk_regime_init; no guest read observed.
     constant_writes = {0x81C: (1,)}
 
-    def __init__(self, control94_bits=None, control90_bits=None, control04_bits=None):
+    def __init__(self, control94_bits=None, control90_bits=None, control04_bits=None, dmov_clock_bits=None):
         if control94_bits is not None and (control94_bits < 0 or control94_bits & ~self.control94_mask):
             raise ValueError('Auxiliary clock 0x94 bits must fit mask 0x3FF3FFFF')
         if control90_bits is not None and (control90_bits < 0 or control90_bits & ~self.control90_mask):
             raise ValueError('Auxiliary clock 0x90 bits must fit mask 0x0018FFFF')
         if control04_bits is not None and (control04_bits < 0 or control04_bits & ~self.control04_mask):
             raise ValueError('Auxiliary clock 0x04 bits must fit mask 0x3')
+        if dmov_clock_bits is not None and (dmov_clock_bits < 0 or dmov_clock_bits & ~0x3FC):
+            raise ValueError("DMOV clock bits must fit mask 0x3FC")
+        self.dmov_clock_bits = dmov_clock_bits
         self.reads = self.writes = 0
         self.value = None
         self.initial_read = self.initial_written = False
@@ -229,6 +232,8 @@ class AuxiliaryClockInit:
         self.parameters = {} if control94_bits is None else {0x94: control94_bits}
         if control90_bits is not None:
             self.parameters[0x90] = control90_bits
+        if dmov_clock_bits is not None:
+            self.parameters[0x838] = dmov_clock_bits
         self.switch_commands = []
         self.pulse_phase = 0
         self.pulse_read_pending = False
@@ -290,6 +295,8 @@ class AuxiliaryClockInit:
                 self.control04_writes.append(value)
             return
         if size == 4 and offset in self.parameter_offsets and 0 <= value <= 0xFFFFFFFF:
+            if offset == 0x838 and value & ~0x3FF:
+                raise UnsupportedRegister("Unsupported high DMOV clock bits")
             if offset == 0x94 and value & 0xC0000000:
                 raise UnsupportedRegister('Unsupported high auxiliary clock 0x94 bits')
             if offset == 0x90 and value & ~0x7FFFFF:
@@ -327,6 +334,7 @@ class AuxiliaryClockInit:
                     control94_bits_hypothesis=self.control94_bits,
                     control94_preserved_mask=self.control94_mask, switch_commands=self.switch_commands,
                     control90_bits_hypothesis=self.control90_bits, control90_preserved_mask=self.control90_mask,
+                    dmov_clock_bits_hypothesis=self.dmov_clock_bits, dmov_clock_preserved_mask=0x3FC,
                     control04_bits_hypothesis=self.control04_bits, control04_mask=self.control04_mask,
                     control04_value=self.control04, control04_writes=self.control04_writes,
                     reset_pulse=dict(reads=self.pulse_reads, writes=self.pulse_writes,
@@ -334,6 +342,48 @@ class AuxiliaryClockInit:
                                      discarded_read_representative=0, hardware_effects_modeled=False),
                     write_only_constants=self.constants,
                     hardware_effects_modeled=False)
+
+
+class DMOVBusControl:
+    """Observed DMOV initialization words; no transfer engine."""
+    base = 0x90400000
+    size = 0x1000
+    channel_constants = {**{offset: 2 for offset in range(0x280, 0x2A0, 4)},
+                         **{offset: 0x8F for offset in range(0x240, 0x260, 4)}}
+
+    def __init__(self, preserved_bits=None):
+        if preserved_bits is not None and (preserved_bits < 0 or preserved_bits & ~0xFFFFFC00):
+            raise ValueError('DMOV bus bits must fit mask 0xFFFFFC00')
+        self.preserved_bits = preserved_bits
+        self.value = preserved_bits
+        self.reads = self.writes = 0
+        self.channel_initialization = {}
+        self.channel_initialization_writes = 0
+
+    def read(self, offset, size):
+        if (offset, size) != (0x3D8, 4) or self.value is None:
+            raise UnsupportedRegister('Unknown DMOV bus control initial value')
+        self.reads += 1
+        return self.value
+
+    def write(self, offset, size, value):
+        expected = self.channel_constants.get(offset)
+        if size == 4 and expected is not None and value == expected:
+            self.channel_initialization[offset] = value
+            self.channel_initialization_writes += 1
+            self.writes += 1
+            return
+        if (offset, size) != (0x3D8, 4) or not 0 <= value <= 0xFFFFFFFF or (value & 0x3FF) != 0xC0:
+            raise UnsupportedRegister('Unknown DMOV bus control write')
+        self.value = value
+        self.writes += 1
+
+    def state(self):
+        return dict(preserved_bits_hypothesis=self.preserved_bits, preserved_mask=0xFFFFFC00,
+                    value=self.value, reads=self.reads, writes=self.writes,
+                    channel_initialization=self.channel_initialization,
+                    channel_initialization_writes=self.channel_initialization_writes,
+                    transfers_modeled=False, hardware_effects_modeled=False)
 
 
 class ClockGateInit:
