@@ -1224,6 +1224,28 @@ class RegisterTests(unittest.TestCase):
         self.assertIsNone(state['initial_word_hypothesis'])
         self.assertFalse(state['physical_reset_effects_modeled'])
 
+    def test_mddi_host_words_need_hypotheses_and_command_word_is_not_read_back(self):
+        with self.assertRaises(UnsupportedRegister):
+            EarlyInterruptRegisters().write(0x800, 4, 0x400)
+        for bad in ({0: 0}, {0x6A: 0}, {0x100: 0}, {0x68: 1 << 32}):
+            with self.assertRaises(ValueError):
+                EarlyInterruptRegisters(mddi_registers=bad)
+        device = EarlyInterruptRegisters(mddi_registers={0x68: 0})
+        self.assertEqual(device.read(0x868, 4), 0)
+        with self.assertRaisesRegex(UnsupportedRegister, r'\+0x8c'):
+            device.read(0x88C, 4)
+        device.write(0x800, 4, 0x400)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x800, 4)
+        device.write(0x81C, 4, 0x47EF4)
+        self.assertEqual(device.read(0x81C, 4), 0x47EF4)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0x81C, 2, 0)
+        state = device.state()['mddi_host']
+        self.assertEqual(state['commands'], [0x400])
+        self.assertEqual((state['reads'], state['writes']), (2, 2))
+        self.assertFalse(state['interrupts_modeled'])
+
     def test_hw_revision_word_is_explicit_and_read_only(self):
         with self.assertRaises(UnsupportedRegister):
             EarlyInterruptRegisters().read(0xA40, 4)

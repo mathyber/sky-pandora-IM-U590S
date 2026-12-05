@@ -997,6 +997,55 @@ class PICControlRegister:
                     write_history=self.history, irq_delivery_modeled=False)
 
 
+class MDDIHostRegisters:
+    """MDDI host words at physical 0x80000800..0x800008FF (guest virtual 0xFAF00800, aliased by the AMSS page table).
+
+    Initial values are explicit per-offset hypotheses. Guest writes read back, except +0x00, which receives
+    command-like sequences (0x400, 0xA00, 0x301/0x300, 0x501/0x500) and is never read back. Link,
+    status, interrupt and DMA effects are not modeled.
+    """
+    window = range(0x800, 0x900)
+
+    def __init__(self, initial=None):
+        initial = dict(initial or {})
+        for offset, value in initial.items():
+            if offset % 4 or not 0 <= offset < 0x100 or not 0 <= value <= 0xFFFFFFFF:
+                raise ValueError('MDDI host hypotheses must be word offset 0..0xFC = 32-bit value')
+        if 0 in initial:
+            raise ValueError('MDDI host +0x00 is command-like; no readable hypothesis is supported')
+        self.initial = initial
+        self.values = dict(initial)
+        self.commands = []
+        self.read_log = []
+        self.reads = self.writes = 0
+
+    def read(self, offset, size):
+        rel = offset - 0x800
+        if size != 4 or rel == 0 or rel not in self.values:
+            raise UnsupportedRegister(f'Unknown MDDI host read +{rel:#x}/{size}; use --mddi-reg')
+        self.reads += 1
+        if len(self.read_log) < 128:
+            self.read_log.append(dict(offset=rel, value=self.values[rel]))
+        return self.values[rel]
+
+    def write(self, offset, size, value):
+        rel = offset - 0x800
+        if size != 4 or rel % 4:
+            raise UnsupportedRegister(f'Unknown MDDI host write +{rel:#x}/{size}')
+        self.writes += 1
+        if rel == 0:
+            if len(self.commands) < 128:
+                self.commands.append(value)
+            return
+        self.values[rel] = value
+
+    def state(self):
+        return dict(initial_hypotheses=self.initial, registers=self.values, commands=self.commands,
+                    read_log=self.read_log, reads=self.reads, writes=self.writes,
+                    readback_after_write_modeled=True, link_status_modeled=False,
+                    interrupts_modeled=False, dma_modeled=False)
+
+
 class AdieControl:
     """adie_init words 0x80000A04 (masked RMW) and 0x80000A34 (discarded load, store 1)."""
     mask04 = 0x3EFBF  # bits kept by the first original update (0x0245F264)
@@ -1281,7 +1330,7 @@ class EarlyInterruptRegisters:
     # Write-only words stored from AMSS RAM shadows; no guest read observed.
     shadow_write_offsets = (0x260,)
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None, hw_revision_word=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None, hw_revision_word=None, mddi_registers=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -1306,6 +1355,7 @@ class EarlyInterruptRegisters:
             raise ValueError('Hardware revision word must be 32-bit')
         # 0x80000A40: read-only chip ID read by hw_msm_version/hw_partnum_version/hw_version_int.
         self.hw_revision_word = hw_revision_word
+        self.mddi_host = MDDIHostRegisters(mddi_registers) if mddi_registers is not None else None
         self.hw_revision_reads = 0
         self.shadow_writes = {}
         if clock_a00_bit0 not in (None, 0, 1):
@@ -1324,6 +1374,8 @@ class EarlyInterruptRegisters:
     def write(self, offset, size, value):
         if size != 4 or offset % 4:
             raise UnsupportedRegister(f'Unsupported interrupt write {offset:#x}/{size}')
+        if self.mddi_host and offset in MDDIHostRegisters.window:
+            return self.mddi_host.write(offset, size, value)
         if offset == 0xA48 and 0 <= value <= 0xFFFFFFFF:
             # i2c_setup_path 0x01830AB0: full clock-field write at 0x01830C52.
             # No readback, bus traffic, attached slaves or timing effects modeled.
@@ -1397,6 +1449,8 @@ class EarlyInterruptRegisters:
             return self.single_pending.read_next_pending(size)
         if offset == 8:
             return self.clock_reset.read(size)
+        if self.mddi_host and offset in MDDIHostRegisters.window:
+            return self.mddi_host.read(offset, size)
         if (offset, size) == (0xA40, 4) and self.hw_revision_word is not None:
             self.hw_revision_reads += 1
             return self.hw_revision_word
@@ -1458,6 +1512,7 @@ class EarlyInterruptRegisters:
             result['gpio_interrupt'] = self.gpio_interrupt.state()
         result['pic_control'] = self.pic_control.state()
         result['adie_control'] = self.adie.state()
+        result['mddi_host'] = self.mddi_host.state() if self.mddi_host else None
         result['hw_revision'] = dict(word_hypothesis=self.hw_revision_word, reads=self.hw_revision_reads,
                                      version=None if self.hw_revision_word is None else self.hw_revision_word >> 28,
                                      part_number=None if self.hw_revision_word is None else (self.hw_revision_word >> 12) & 0x1FFF,
