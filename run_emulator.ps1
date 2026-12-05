@@ -32,7 +32,8 @@ param(
     [string[]]$BbrxReg = @(),
     [Nullable[uint32]]$PmicFill = $null,
     [Nullable[uint32]]$AdieA04Bits = $null,
-    [Nullable[uint32]]$ClockResetWord = $null
+    [Nullable[uint32]]$ClockResetWord = $null,
+    [string[]]$I2cControlWord = @()
 )
 $ErrorActionPreference = "Stop"
 $probePython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -117,6 +118,9 @@ try {
     }
     if ($null -ne $PmicFill) {
         $clockArgs += @("--pmic-fill", "$PmicFill")
+    }
+    foreach ($reg in $I2cControlWord) {
+        $clockArgs += @("--i2c-control-word", "$reg")
     }
     foreach ($reg in $BbrxReg) {
         $clockArgs += @("--bbrx-reg", "$reg")

@@ -12,7 +12,7 @@ from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedR
                               ClockBootControl, AuxiliaryClockInit, PLLRegisters, MCLKRegisters,
                               MemoryRefreshRegisters, ClockInversionRegisters, ClockGateInit, ClockCGCRegisters, DMOVBusControl,
                               HwMiscControl, SSBIChannels, AuxSSBIChannels,
-                              PMICRegisters, AdieControl, AdieRegisters, BbrxRegisters)
+                              PMICRegisters, AdieControl, AdieRegisters, BbrxRegisters, I2CControllerRegisters)
 
 
 class ExceptionTests(unittest.TestCase):
@@ -974,6 +974,42 @@ class RegisterTests(unittest.TestCase):
         state = pmic.state()
         self.assertEqual(state['registers'][0x40], 0x5A)
         self.assertEqual([e['address'] for e in state['read_log']], [0x02, 0x40])
+
+    def test_i2c_control_halfwords_require_explicit_initial_values(self):
+        device = I2CControllerRegisters({0xA: 0x1234})
+        self.assertEqual(device.read(0xA, 2), 0x1234)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(8, 2)
+        device.write(8, 2, 0xFFFF)
+        self.assertEqual(device.read(8, 2), 0xFFFF)
+        self.assertEqual(device.read(0xA, 2), 0x1234)
+        for initial in ({0: 0}, {8: -1}, {0xA: 0x10000}):
+            with self.assertRaises(ValueError):
+                I2CControllerRegisters(initial)
+        for offset, size, value in ((8, 4, 0), (0xA, 1, 0), (9, 2, 0),
+                                    (8, 2, -1), (8, 2, 0x10000)):
+            with self.assertRaises(UnsupportedRegister):
+                device.write(offset, size, value)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0, 2)  # controller status remains unknown
+        self.assertFalse(device.state()['bus_transfers_modeled'])
+
+    def test_i2c_clock_word_accepts_full_writes_without_inventing_reads(self):
+        device = EarlyInterruptRegisters()
+        for value in (0x730, 0xFFFFFFFF, 0):
+            device.write(0xA48, 4, value)
+        state = device.state()['i2c_clock_control']
+        self.assertEqual(state['write_history'], [0x730, 0xFFFFFFFF, 0])
+        self.assertEqual(state['writes'], 3)
+        self.assertFalse(state['readback_modeled'])
+        self.assertFalse(state['hardware_effects_modeled'])
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0xA48, 4)
+        for offset, size, value in ((0xA48, 1, 0), (0xA48, 2, 0),
+                                    (0xA48, 4, -1), (0xA48, 4, 0x100000000),
+                                    (0xA4C, 4, 0)):
+            with self.assertRaises(UnsupportedRegister):
+                device.write(offset, size, value)
 
     def test_clock_reset_word_is_unknown_until_seeded_or_written(self):
         device = EarlyInterruptRegisters()

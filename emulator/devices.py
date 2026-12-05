@@ -1036,6 +1036,40 @@ class AdieControl:
                     analog_effects_modeled=False)
 
 
+class I2CControllerRegisters:
+    """Two halfword control latches observed in i2c_init; no bus traffic or status."""
+    base, size = 0x30030000, 0x1000
+    offsets = (8, 0xA)
+
+    def __init__(self, initial=None):
+        initial = {} if initial is None else dict(initial)
+        if any(a not in self.offsets or not 0 <= v <= 0xFFFF for a, v in initial.items()):
+            raise ValueError('I2C control words require offsets 8/0xA and 16-bit values')
+        self.initial = initial
+        self.values = dict(initial)
+        self.reads = self.writes = 0
+        self.history = []
+
+    def read(self, offset, size):
+        if size != 2 or offset not in self.values:
+            raise UnsupportedRegister(f'Unknown I2C control read {offset:#x}/{size}; use --i2c-control-word explicitly')
+        self.reads += 1
+        return self.values[offset]
+
+    def write(self, offset, size, value):
+        if size != 2 or offset not in self.offsets or not 0 <= value <= 0xFFFF:
+            raise UnsupportedRegister(f'Unknown I2C control write {offset:#x}/{size}')
+        self.values[offset] = value
+        self.writes += 1
+        if len(self.history) < 64:
+            self.history.append(dict(offset=offset, value=value))
+
+    def state(self):
+        return dict(initial_word_hypotheses=self.initial, registers=self.values,
+                    reads=self.reads, writes=self.writes, write_history=self.history,
+                    bus_transfers_modeled=False, hardware_effects_modeled=False)
+
+
 class ClockResetControl:
     """0x80000008 latch inferred from paired bit-set/clear operations; no reset effects."""
     def __init__(self, initial_word=None):
@@ -1109,6 +1143,8 @@ class EarlyInterruptRegisters:
         self.clock_a00_bit0 = clock_a00_bit0
         self.adie = AdieControl(adie_a04_bits)
         self.clock_reset = ClockResetControl(clock_reset_word)
+        self.i2c_clock_writes = 0
+        self.i2c_clock_history = []
         self.clock_a00_reads = 0
         self.pic_control = PICControlRegister(pic_control_bits)
         self.pic_trigger = PICTriggerRegisters(pic_trigger_word)
@@ -1118,6 +1154,13 @@ class EarlyInterruptRegisters:
     def write(self, offset, size, value):
         if size != 4 or offset % 4:
             raise UnsupportedRegister(f'Unsupported interrupt write {offset:#x}/{size}')
+        if offset == 0xA48 and 0 <= value <= 0xFFFFFFFF:
+            # i2c_setup_path 0x01830AB0: full clock-field write at 0x01830C52.
+            # No readback, bus traffic, attached slaves or timing effects modeled.
+            self.i2c_clock_writes += 1
+            if len(self.i2c_clock_history) < 64:
+                self.i2c_clock_history.append(value)
+            return
         if offset == 8:
             return self.clock_reset.write(size, value)
         if offset in (0xA04, 0xA34):
@@ -1220,6 +1263,9 @@ class EarlyInterruptRegisters:
         result['misc_clock'] = dict(**self.misc_clock.state(), register_latches=self.clock_latches)
         result['clock_boot'] = self.clock_boot.state()
         result['clock_reset_control'] = self.clock_reset.state()
+        result['i2c_clock_control'] = dict(writes=self.i2c_clock_writes,
+                                          write_history=self.i2c_clock_history,
+                                          readback_modeled=False, hardware_effects_modeled=False)
         result['pll'] = self.pll.state()
         result['mclk'] = self.mclk.state()
         result['clock_inversion'] = self.clock_inversion.state()
