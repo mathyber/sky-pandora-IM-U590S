@@ -7,7 +7,7 @@ from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_CPSR, UC_ARM_REG_PC,
                                UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_SPSR,
                                UC_ARM_REG_R0)
 from emulator.armv5 import enter_exception, cp_read, cp_write, classify_fault, effective_address
-from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedRegister,
+from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedRegister, SecondaryPICRegisters,
                               GPIOConfigPort, SecondaryGPIORegisters, GPIODriveStrength, MiscClockControl,
                               ClockBootControl, AuxiliaryClockInit, PLLRegisters, MCLKRegisters,
                               MemoryRefreshRegisters, ClockInversionRegisters, ClockGateInit, ClockCGCRegisters)
@@ -139,6 +139,31 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_pic_trigger_words_are_unknown_until_seeded_or_written(self):
+        strict = EarlyInterruptRegisters()
+        for offset in (0x460, 0x464, 0x468, 0x470):
+            with self.assertRaises(UnsupportedRegister):
+                strict.read(offset, 4)
+        strict.write(0x468, 4, 4)
+        self.assertEqual(strict.read(0x468, 4), 4)
+        seeded = EarlyInterruptRegisters(pic_trigger_word=0xFFFFFFFF)
+        self.assertEqual(seeded.read(0x470, 4), 0xFFFFFFFF)
+        with self.assertRaises(ValueError):
+            EarlyInterruptRegisters(pic_trigger_word=0x100000000)
+        with self.assertRaises(UnsupportedRegister):
+            seeded.read(0x468, 2)
+        with self.assertRaises(UnsupportedRegister):
+            seeded.write(0x468, 4, -1)
+        self.assertFalse(seeded.state()['pic_trigger']['irq_delivery_modeled'])
+        secondary = SecondaryPICRegisters(0)
+        secondary.write(0x5F4, 4, 1)
+        self.assertEqual(secondary.read(0x5F4, 4), 1)
+        for offset in (0x5EC, 0x5F0, 0x574, 0x578):
+            with self.assertRaises(UnsupportedRegister):
+                secondary.read(offset, 4)
+            with self.assertRaises(UnsupportedRegister):
+                secondary.write(offset, 4, 0)
+
     def test_pic_control_requires_explicit_bits_and_tracks_guest_writes(self):
         strict = EarlyInterruptRegisters()
         with self.assertRaises(UnsupportedRegister):

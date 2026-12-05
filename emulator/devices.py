@@ -460,6 +460,57 @@ class SecondaryGPIORegisters:
         return dict(**self.gpio.state(), register_latches=self.latches)
 
 
+class PICTriggerRegisters:
+    """Four primary-window trigger configuration words from the HAL descriptor table."""
+    offsets = (0x460, 0x464, 0x468, 0x470)
+
+    def __init__(self, initial_word=None, offsets=None):
+        if initial_word is not None and not 0 <= initial_word <= 0xFFFFFFFF:
+            raise ValueError('PIC trigger initial word must fit 32 bits')
+        self.offsets = self.offsets if offsets is None else tuple(offsets)
+        self.initial_word = initial_word
+        self.values = {} if initial_word is None else dict.fromkeys(self.offsets, initial_word)
+        self.reads = self.writes = 0
+        self.history = []
+
+    def read(self, offset, size):
+        if size != 4 or offset not in self.values:
+            raise UnsupportedRegister(f'Unknown PIC trigger initial word {offset:#x}/{size}')
+        self.reads += 1
+        return self.values[offset]
+
+    def write(self, offset, size, value):
+        if size != 4 or offset not in self.offsets or not 0 <= value <= 0xFFFFFFFF:
+            raise UnsupportedRegister('Unknown PIC trigger write')
+        self.values[offset] = value
+        self.writes += 1
+        if len(self.history) < 64:
+            self.history.append(dict(offset=offset, value=value))
+
+    def state(self):
+        return dict(initial_word_hypothesis=self.initial_word, registers=self.values,
+                    reads=self.reads, writes=self.writes, write_history=self.history,
+                    irq_delivery_modeled=False, input_signals_modeled=False)
+
+
+class SecondaryPICRegisters:
+    """Only three trigger words confirmed by the HAL group descriptors."""
+    base = 0x84000000
+    size = 0x1000
+
+    def __init__(self, initial_word=None):
+        self.trigger = PICTriggerRegisters(initial_word, (0x5F4, 0x580, 0x57C))
+
+    def read(self, offset, size):
+        return self.trigger.read(offset, size)
+
+    def write(self, offset, size, value):
+        self.trigger.write(offset, size, value)
+
+    def state(self):
+        return self.trigger.state()
+
+
 class PICControlRegister:
     """Observed HAL_pic control word; does not deliver interrupts."""
     def __init__(self, initial_bits=None):
@@ -508,7 +559,7 @@ class EarlyInterruptRegisters:
     # Write-only words stored from AMSS RAM shadows; no guest read observed.
     shadow_write_offsets = (0x260,)
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -533,10 +584,14 @@ class EarlyInterruptRegisters:
         self.clock_a00_bit0 = clock_a00_bit0
         self.clock_a00_reads = 0
         self.pic_control = PICControlRegister(pic_control_bits)
+        self.pic_trigger = PICTriggerRegisters(pic_trigger_word)
 
     def write(self, offset, size, value):
         if size != 4 or offset % 4:
             raise UnsupportedRegister(f'Unsupported interrupt write {offset:#x}/{size}')
+        if offset in self.pic_trigger.offsets:
+            self.pic_trigger.write(offset, size, value)
+            return
         if offset == 0x46C:
             self.pic_control.write(size, value)
             return
@@ -581,6 +636,8 @@ class EarlyInterruptRegisters:
             raise UnsupportedRegister(f'Unknown interrupt write {offset:#x}')
 
     def read(self, offset, size):
+        if offset in self.pic_trigger.offsets:
+            return self.pic_trigger.read(offset, size)
         if offset == 0x46C:
             return self.pic_control.read(size)
         if (offset, size) == (0xA00, 4) and self.clock_a00_bit0 is not None:
@@ -618,6 +675,7 @@ class EarlyInterruptRegisters:
         result['pll'] = self.pll.state()
         result['mclk'] = self.mclk.state()
         result['clock_inversion'] = self.clock_inversion.state()
+        result['pic_trigger'] = self.pic_trigger.state()
         result['pic_control'] = self.pic_control.state()
         result['clock_status_a00'] = dict(bit0_hypothesis=self.clock_a00_bit0, reads=self.clock_a00_reads,
                                           upper_bits_known=False, writes_supported=False)

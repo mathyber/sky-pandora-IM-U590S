@@ -9,7 +9,7 @@ from emulator.firmware import Firmware
 from emulator.run import probe
 from emulator.display import DisplayTrace, DISPLAY_SITES
 from emulator.bootinfo import BootInfo
-from emulator.devices import (EarlyInterruptRegisters, SecondaryGPIORegisters, AuxiliaryClockInit,
+from emulator.devices import (EarlyInterruptRegisters, SecondaryGPIORegisters, SecondaryPICRegisters, AuxiliaryClockInit,
                               MemoryRefreshRegisters, ClockCGCRegisters)
 from emulator.bootstrap import configuration_table, progressive_boot_table, reset_boot_table, section_directory
 import hashlib
@@ -672,6 +672,54 @@ class BootProbeTests(unittest.TestCase):
                     self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
                     self.assertEqual(device.read(offset, 4), (old & mask) | (bit if enable else 0))
 
+    def test_original_pic_level2_trigger_uses_firmware_tables_for_all_modes(self):
+        def image(address, size):
+            segment = next(s for s in self.firmware.segments if s.virtual <= address < s.virtual+s.file_size)
+            return self.firmware.data[segment.offset+address-segment.virtual:
+                                      segment.offset+address-segment.virtual+size]
+        for old in (0, 0xFFFFFFFF):
+            for mode, source in ((m, n) for m in range(4) for n in (0, 17, 27)):
+                device = EarlyInterruptRegisters(pic_trigger_word=old)
+                secondary = SecondaryPICRegisters(old)
+                uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+                uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+                for page in (0xE82000, 0x30CE000):
+                    uc.mem_map(page, 0x1000)
+                    uc.mem_write(page, image(page, 0x1000))
+                uc.mem_map(0x4633000, 0x1000)
+                # The two pointers installed by HAL_pic_PlatformInitEarly.
+                uc.mem_write(0x46331B0+0x28, struct.pack('<I', 0x30CE3E8))
+                uc.mem_write(0x46331B0+0x30, struct.pack('<I', 0x30CE268))
+                uc.mem_map(0x70000000, 0x2000)
+                uc.reg_write(UC_ARM_REG_SP, 0x70000FF0)
+                uc.reg_write(UC_ARM_REG_LR, 0x70001001)
+                uc.reg_write(UC_ARM_REG_R0, source)
+                uc.reg_write(UC_ARM_REG_R0+1, mode)
+                def read(engine, offset, size, user):
+                    return device.read(offset, size)
+                def write(engine, offset, size, value, user):
+                    device.write(offset, size, value)
+                uc.mmio_map(0xFAD00000, 0x1000, read, None, write, None)
+                def secondary_read(engine, offset, size, user):
+                    return secondary.read(offset, size)
+                def secondary_write(engine, offset, size, value, user):
+                    secondary.write(offset, size, value)
+                uc.mmio_map(0xFAC00000, 0x1000, secondary_read, None, secondary_write, None)
+                uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                uc.emu_start(0xE82AFD, 0x70001000, count=100)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x70001000)
+                target, first, second, mask = {
+                    0: (device.pic_trigger, 0x468, 0x470, 4),
+                    17: (secondary.trigger, 0x5F4, None, 1),
+                    27: (secondary.trigger, 0x580, 0x57C, 2),
+                }[source]
+                self.assertEqual(target.values[first], old | mask if mode in (2, 3) else old & ~mask)
+                if second is not None:
+                    self.assertEqual(target.values[second], old | mask if mode in (0, 2) else old & ~mask)
+                operations = 1 if second is None else 2
+                self.assertEqual((target.reads, target.writes), (operations, operations))
+                self.assertEqual(struct.unpack('<I', uc.mem_read(0x30CE3EC+source*16, 4))[0], mode)
+
     def test_original_pic_platform_init_sets_three_control_bits(self):
         page = 0x1B08000
         segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
@@ -700,6 +748,34 @@ class BootProbeTests(unittest.TestCase):
             first = (old & 6) + 1
             second = (first & 5) + 2
             self.assertEqual(device.pic_control.history, [first, second, 7])
+
+    @slow
+    def test_pic_trigger_profile_finishes_source_table_and_reaches_group_mask_clear(self):
+        result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0,
+                       clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['unsupported_register']['operation'], 'write')
+        self.assertEqual(result['unsupported_register']['address'], 0x80000454)
+        self.assertEqual(result['unsupported_register']['value'], 0)
+        self.assertEqual(result['registers']['pc'], 0xE82F08)
+        self.assertEqual(result['instructions'], 3546560)
+        first = result['interrupt_device']['pic_trigger']
+        second = result['secondary_pic']
+        self.assertEqual(first['registers'], {0x460: 0, 0x464: 15, 0x468: 7, 0x470: 7})
+        self.assertEqual(second['registers'], {0x5F4: 15, 0x580: 2, 0x57C: 2})
+        self.assertEqual((first['reads'], first['writes']), (16, 16))
+        self.assertEqual((second['reads'], second['writes']), (6, 6))
+        self.assertTrue(any('Unverified initial PIC trigger' in a for a in result['assumptions']))
+        self.assertFalse(result['display_trace']['events'])
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
 
     @slow
     def test_pic_control_profile_passes_platform_init_and_reaches_trigger_word(self):
