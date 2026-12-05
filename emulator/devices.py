@@ -998,6 +998,39 @@ class PICControlRegister:
                     write_history=self.history, irq_delivery_modeled=False)
 
 
+class NANDStatus:
+    """Group-3 second-level PIC status bits used by the NAND driver (0x80000488, clear via 0x80000414).
+
+    flash_nand_ctlr_a_clear_op_status_bit writes 2 to 0x414 and fails if bit 1 of 0x488 stays set;
+    the write/erase error bit 0 is handled the same way. Waits test bit 1 of (0x488 & 7).
+    With the model enabled no event is pending at start (explicit assumption); bits are cleared by
+    writing ones to 0x414. Nothing sets them yet.
+    """
+    STATUS, CLEAR = 0x488, 0x414
+    MASK = 0x7
+
+    def __init__(self):
+        self.pending = 0
+        self.reads = 0
+        self.clears = []
+
+    def read(self, size):
+        if size != 4:
+            raise UnsupportedRegister(f'Unsupported NAND status read size {size}')
+        self.reads += 1
+        return self.pending
+
+    def clear(self, value):
+        # HAL_pic init clears whole groups with 0xFFFFFFFF; only bits 0..2 are tracked.
+        self.pending &= ~value
+        if len(self.clears) < 64:
+            self.clears.append(value)
+
+    def state(self):
+        return dict(pending=self.pending, reads=self.reads, first_clears=self.clears,
+                    initially_idle_assumed=True, bits_known=self.MASK)
+
+
 class MDPRegisters:
     """MDP (display processor) words at physical 0x80000E00..0x80000EFF (guest virtual 0xFAD00E00).
 
@@ -1510,7 +1543,7 @@ class EarlyInterruptRegisters:
     # Bank IN words from the S0189128 GPIO bank table 0x02C9A5C4 ([OUT, IN, OE] per bank).
     gpio_in_banks = {0x934: 0, 0x938: 1, 0x93C: 4, 0x940: 5}
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -1536,6 +1569,7 @@ class EarlyInterruptRegisters:
         # 0x80000274 bit 0, read by flash_msm_get_device_type: 1 -> NAND probe, 0 -> no device.
         self.flash_type_bit0 = flash_type_bit0
         self.flash_type_reads = 0
+        self.nand_status = NANDStatus() if nand_controller else None
         self.gpio_in_reads = []
         self.gpio_in_read_count = 0
         self.gpio_drive = GPIODriveStrength(gpio_drive_reset) if gpio_setup else None
@@ -1591,6 +1625,8 @@ class EarlyInterruptRegisters:
         if self.gpio_interrupt and offset in self.gpio_interrupt.offsets:
             return self.gpio_interrupt.write(offset, size, value)
         if offset in self.pic_groups.offsets:
+            if self.nand_status and offset == NANDStatus.CLEAR:
+                self.nand_status.clear(value)
             return self.pic_groups.write(offset, size, value)
         if offset in self.pic_trigger.offsets:
             self.pic_trigger.write(offset, size, value)
@@ -1667,6 +1703,8 @@ class EarlyInterruptRegisters:
             return self.gpio_interrupt.read(offset, size)
         if offset in self.pic_groups.offsets:
             return self.pic_groups.read(offset, size)
+        if self.nand_status and offset == NANDStatus.STATUS:
+            return self.nand_status.read(size)
         if offset in self.pic_trigger.offsets:
             return self.pic_trigger.read(offset, size)
         if offset == 0x46C:
@@ -1742,6 +1780,7 @@ class EarlyInterruptRegisters:
         result['adie_control'] = self.adie.state()
         result['mddi_host'] = self.mddi_host.state() if self.mddi_host else None
         result['mdp'] = self.mdp.state() if self.mdp else None
+        result['nand_status'] = self.nand_status.state() if self.nand_status else None
         result['flash_type'] = dict(bit0_hypothesis=self.flash_type_bit0, reads=self.flash_type_reads,
                                     other_bits_known=False)
         result['hw_revision'] = dict(word_hypothesis=self.hw_revision_word, reads=self.hw_revision_reads,

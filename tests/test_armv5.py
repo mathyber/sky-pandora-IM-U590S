@@ -851,6 +851,19 @@ class RegisterTests(unittest.TestCase):
         with self.assertRaises(UnsupportedRegister):
             secondary.write(0x440, 4, 0)
 
+    def test_nand_status_starts_idle_and_clears_on_group3_write(self):
+        disabled = EarlyInterruptRegisters()
+        with self.assertRaises(UnsupportedRegister):
+            disabled.read(0x488, 4)
+        device = EarlyInterruptRegisters(nand_controller=True)
+        device.write(0x414, 4, 0xFFFFFFFF)  # HAL_pic group clear
+        self.assertEqual(device.read(0x488, 4), 0)
+        device.nand_status.pending = 0x3
+        device.write(0x414, 4, 2)  # flash_nand_ctlr_a_clear_op_status_bit
+        self.assertEqual(device.read(0x488, 4), 1)
+        self.assertEqual(device.state()['pic_groups']['ack_requests'][0x414]['writes'], 2)
+        self.assertEqual(device.state()['nand_status']['first_clears'], [0xFFFFFFFF, 2])
+
     def test_flash_type_bit_is_returned_only_for_guarded_read(self):
         with self.assertRaises(ValueError):
             EarlyInterruptRegisters(flash_type_bit0=2)

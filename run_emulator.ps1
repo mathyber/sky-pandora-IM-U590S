@@ -45,7 +45,8 @@ param(
     [string[]]$GpioInputBits = @(),
     [string[]]$MdpReg = @(),
     [string[]]$MdpDebugBus = @(),
-    [Nullable[int]]$FlashTypeBit0 = $null
+    [Nullable[int]]$FlashTypeBit0 = $null,
+    [switch]$NandController
 )
 $ErrorActionPreference = "Stop"
 $probePython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -142,6 +143,9 @@ try {
     }
     if ($ProbeIdleIrq) {
         $clockArgs += "--probe-idle-irq"
+    }
+    if ($NandController) {
+        $clockArgs += "--nand-controller"
     }
     if ($null -ne $FlashTypeBit0) {
         $clockArgs += @("--flash-type-bit0", "$FlashTypeBit0")
