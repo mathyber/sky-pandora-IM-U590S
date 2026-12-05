@@ -125,3 +125,25 @@ def enter_exception(uc, number, instruction=None):
     uc.reg_write(UC_ARM_REG_PC, vector)
     event.update(vector=vector, return_address=return_address & 0xFFFFFFFF)
     return event
+
+
+def enter_irq(uc):
+    """Take an external IRQ before PC, or return None if masked.
+
+    The caller retains pending requests; this adapter has no interrupt queue.
+
+    This is an instruction boundary, so LR_irq = next instruction address + 4,
+    including Thumb state. SUBS pc,lr,#4 restores the interrupted instruction.
+    No interrupt source, controller status or timer event is synthesized here.
+    """
+    old = uc.reg_read(UC_ARM_REG_CPSR)
+    if old & 0x80:
+        return None
+    pc = uc.reg_read(UC_ARM_REG_PC)
+    vector = (0xFFFF0000 if cp_read(uc, 1) & (1 << 13) else 0) + 0x18
+    uc.reg_write(UC_ARM_REG_CPSR, (old & ~0x3F) | 0x12 | 0x80)
+    uc.reg_write(UC_ARM_REG_SPSR, old)
+    uc.reg_write(UC_ARM_REG_LR, (pc + 4) & 0xFFFFFFFF)
+    uc.reg_write(UC_ARM_REG_PC, vector)
+    return dict(kind='irq', pc=pc, old_cpsr=old, vector=vector,
+                return_address=(pc + 4) & 0xFFFFFFFF)

@@ -6,7 +6,7 @@ from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_INTR
 from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_CPSR, UC_ARM_REG_PC,
                                UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_SPSR,
                                UC_ARM_REG_R0)
-from emulator.armv5 import enter_exception, cp_read, cp_write, classify_fault, effective_address
+from emulator.armv5 import enter_exception, enter_irq, cp_read, cp_write, classify_fault, effective_address
 from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedRegister, SecondaryPICRegisters,
                               GPIOConfigPort, SecondaryGPIORegisters, GPIODriveStrength, MiscClockControl,
                               ClockBootControl, AuxiliaryClockInit, PLLRegisters, MCLKRegisters,
@@ -21,6 +21,43 @@ class ExceptionTests(unittest.TestCase):
         self.uc.ctl_set_cpu_model(UC_CPU_ARM_926)
         self.uc.mem_map(0, 0x10000)
         cp_write(self.uc, 1, cp_read(self.uc, 1) & ~((1 << 13) | 1))
+
+    def test_external_irq_masks_banks_and_returns_to_arm_or_thumb_boundary(self):
+        for thumb in (False, True):
+            for high in (False, True):
+                uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+                uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+                uc.mem_map(0, 0x10000)
+                uc.mem_map(0xFFFF0000, 0x1000)
+                cp_write(uc, 1, (cp_read(uc, 1) & ~((1 << 13) | 1)) | (int(high) << 13))
+                uc.reg_write(UC_ARM_REG_CPSR, 0xD2)  # IRQ bank
+                uc.reg_write(UC_ARM_REG_SP, 0x3000)
+                uc.reg_write(UC_ARM_REG_CPSR, 0xD3)  # interrupted SVC bank
+                uc.reg_write(UC_ARM_REG_SP, 0x2000)
+                uc.reg_write(UC_ARM_REG_LR, 0x5678)
+                old = 0xA0000053 | (0x20 if thumb else 0)  # IRQ allowed, FIQ masked
+                uc.reg_write(UC_ARM_REG_CPSR, old)
+                uc.reg_write(UC_ARM_REG_PC, 0x1003 if thumb else 0x1004)
+                pc = uc.reg_read(UC_ARM_REG_PC)
+                uc.reg_write(UC_ARM_REG_R0, 0x12345678)
+                event = enter_irq(uc)
+                vector = 0xFFFF0018 if high else 0x18
+                self.assertEqual(event['vector'], vector)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_LR), pc + 4)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_SPSR), old)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_SP), 0x3000)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_CPSR), (old & ~0x3F) | 0x92)
+                # A nested masked IRQ must have no architectural side effects.
+                self.assertIsNone(enter_irq(uc))
+                self.assertEqual(uc.reg_read(UC_ARM_REG_PC), vector)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_SPSR), old)
+                uc.mem_write(vector, struct.pack('<I', 0xE25EF004))  # subs pc,lr,#4
+                uc.emu_start(vector, 0xFFFF, count=1)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_PC), pc)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_CPSR), old)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_SP), 0x2000)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_LR), 0x5678)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 0x12345678)
 
     def test_svc_banks_registers_and_guest_restores_user_state(self):
         uc = self.uc

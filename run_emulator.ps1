@@ -33,7 +33,8 @@ param(
     [Nullable[uint32]]$PmicFill = $null,
     [Nullable[uint32]]$AdieA04Bits = $null,
     [Nullable[uint32]]$ClockResetWord = $null,
-    [string[]]$I2cControlWord = @()
+    [string[]]$I2cControlWord = @(),
+    [switch]$ProbeIdleIrq
 )
 $ErrorActionPreference = "Stop"
 $probePython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -118,6 +119,9 @@ try {
     }
     if ($null -ne $PmicFill) {
         $clockArgs += @("--pmic-fill", "$PmicFill")
+    }
+    if ($ProbeIdleIrq) {
+        $clockArgs += "--probe-idle-irq"
     }
     foreach ($reg in $I2cControlWord) {
         $clockArgs += @("--i2c-control-word", "$reg")

@@ -49,3 +49,4 @@
 - [Слово 0x80000008 и парные записи бита 15](CLOCK_RESET_CONTROL_RU.md).
 - [Начальная настройка I²C: тактовое слово и два управляющих полуслова](I2C_INITIALIZATION_RU.md).
 - [Начальные записи SIM/UIM и следующая задержка ядра](UIM_INITIALIZATION_RU.md).
+- [Вход CPU в IRQ и экспериментальный запрос из idle](IRQ_ENTRY_PROBE_RU.md).

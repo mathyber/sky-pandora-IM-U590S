@@ -35,6 +35,16 @@ class BootProbeTests(unittest.TestCase):
         if cls.firmware.sha256 != '9175746281764279dbcebf778cdc296c3b30716c0c4682eb0a579c6fe97107a2':
             raise unittest.SkipTest('Different firmware revision')
 
+    def test_idle_irq_probe_requires_exception_adapter_and_stays_armed_before_idle(self):
+        for options in ({}, dict(early_irq=True), dict(exceptions=True)):
+            with self.assertRaises(ValueError):
+                probe(self.firmware, 24, 5, probe_idle_irq=True, **options)
+        result = probe(self.firmware, 24, 5, early_irq=True, exceptions=True, probe_idle_irq=True)
+        self.assertEqual(result['stop'], 'instruction_budget')
+        self.assertEqual(result['idle_irq_probe']['events'], [])
+        self.assertTrue(result['idle_irq_probe']['enabled'])
+        self.assertFalse(result['idle_irq_probe']['pic_pending_modeled'])
+
     def test_instruction_budget_reports_bounded_read_only_code_context(self):
         result = probe(self.firmware, 24, 5)
         self.assertEqual(result['stop'], 'instruction_budget')
@@ -1641,6 +1651,38 @@ class BootProbeTests(unittest.TestCase):
                 self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
             self.assertEqual(device.clock_reset.history, [(old & 0x1FFF7FFF) | 0x8000, old & 0x1FFF7FFF])
             self.assertEqual((device.clock_reset.reads, device.clock_reset.writes), (2, 2))
+
+    @slow
+    def test_idle_irq_probe_enters_guest_handler_and_stops_at_unknown_source(self):
+        result = probe(self.firmware, 5000000, 240, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0,
+                       clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0, mao_irq_word=0,
+                       dmov_clock_bits=0, dmov_bus_bits=0, dmov_debug_bit0=0,
+                       dmov_start_status_bits=0, timer_write_status_bit0=1, hw_misc_word=0,
+                       ssbi_busy_bit0=0, pmic_registers={0x02: 0xB0}, pmic_fill=0, adie_a04_bits=0,
+                       bbrx_registers={0x01: 0}, clock_reset_word=0, i2c_control_words={8: 0, 0xA: 0}, probe_idle_irq=True)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['unsupported_register']['address'], 0x8000049C)
+        self.assertEqual(result['unsupported_register']['operation'], 'read')
+        self.assertEqual(result['registers']['pc'], 0xF00130D4)
+        self.assertEqual(result['instructions'], 4192024)
+        events = result['idle_irq_probe']['events']
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['instruction_count'], 4191975)
+        self.assertEqual(events[0]['pc'], 0xF000816C)
+        self.assertEqual(events[0]['return_address'], 0xF0008170)
+        self.assertEqual(events[0]['vector'], 0xFFFF0018)
+        self.assertFalse(events[0]['controller_source_known'])
+        self.assertTrue(any(i['pc'] == 0xFFFF0018 for i in result['trace_tail']))
+        self.assertTrue(any('Experimental one-shot external IRQ request' in a for a in result['assumptions']))
+        self.assertTrue(result['payload_verified'])
+        self.assertEqual(result['display_trace']['events'], [])
 
     @slow
     def test_i2c_control_profile_records_uim_initialization_writes(self):
