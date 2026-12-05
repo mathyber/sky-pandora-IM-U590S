@@ -498,13 +498,14 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     idle_irq_events = []
     mddi_irq_events = []
     next_idle_irq_at = 0
+    probe_requests = 0  # experimental-probe requests only; device IRQs (MDDI) also use the PIC model
     if probe_idle_irq:
         report['assumptions'].append('Experimental one-shot external IRQ request at verified S0189128 idle PC 0xF000816C; no automatic timer modeled' if probe_idle_irq_count == 1 else f'Experimental bounded sequence of {probe_idle_irq_count} external IRQ requests at idle; spacing at least {probe_idle_irq_spacing} guest instructions, not calibrated hardware time; no automatic timer modeled')
     if probe_idle_irq_source is not None:
         report['assumptions'].append(f'Explicit experimental PIC source {probe_idle_irq_source}; enable masks respected using 25/26 bank split; low-six-bit source response and guest-recognized no-vector 0x3F after acknowledgement; physical source timing and multi-source arbitration unknown')
 
     def instruction(engine, address, size, _):
-        nonlocal last_instruction, resume_exception, next_idle_irq_at
+        nonlocal last_instruction, resume_exception, next_idle_irq_at, probe_requests
         mddi_host = irq.mddi_host if irq else None
         if (mddi_host and address == 0xF000816C and mddi_host.irq_pending()
                 and irq.single_pending.pending is None and irq.single_pending.active is None
@@ -522,9 +523,10 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 return
         if (probe_idle_irq and address == 0xF000816C and len(idle_irq_events) < probe_idle_irq_count
                 and report['instructions'] >= next_idle_irq_at):
-            if (probe_idle_irq_source is not None and irq.single_pending.requests == len(idle_irq_events)
+            if (probe_idle_irq_source is not None and probe_requests == len(idle_irq_events)
                     and irq.single_pending.pending is None and irq.single_pending.active is None):
                 irq.single_pending.request(probe_idle_irq_source)
+                probe_requests += 1
             deliver = probe_idle_irq_source is None or (irq.single_pending.active is None and irq.single_pending.asserted())
             if deliver and not engine.reg_read(UC_ARM_REG_CPSR) & 0x80:
                 kernel_snapshot('before_irq')
