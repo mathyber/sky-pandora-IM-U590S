@@ -139,6 +139,25 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_timer_compare_writes_do_not_create_implicit_status_or_interrupts(self):
+        strict = SlowCounter(lambda: 256)
+        strict.write(0x4C4, 4, 123)
+        with self.assertRaises(UnsupportedRegister):
+            strict.read(0x4C0, 4)
+        for bit in (0,1):
+            device = SlowCounter(lambda:256, timer_write_status_bit0=bit)
+            with self.assertRaises(UnsupportedRegister):
+                device.read(0x4C0, 4)
+            device.write(0x4C4, 4, 456)
+            self.assertEqual(device.read(0x4C0, 4), bit)
+            with self.assertRaises(UnsupportedRegister):
+                device.read(0x4C0, 4)
+            with self.assertRaises(UnsupportedRegister):
+                device.read(0x4C4, 4)
+            self.assertFalse(device.state()['timer_compare']['irq_delivery_modeled'])
+        with self.assertRaises(ValueError):
+            SlowCounter(lambda:0, timer_write_status_bit0=2)
+
     def test_dmov_start_status_profile_limits_fields_and_fifo_budget(self):
         strict = DMOVBusControl(debug_bit0=0)
         with self.assertRaises(UnsupportedRegister):

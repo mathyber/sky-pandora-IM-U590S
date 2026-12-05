@@ -1041,6 +1041,43 @@ class MAOInterruptRegisters:
                     pending_state_modeled=False, irq_delivery_modeled=False)
 
 
+class TimerCompareRegisters:
+    """Observed compare writes and an explicit, unverified post-write status bit."""
+    def __init__(self, counter_value, status_bit0=None):
+        if status_bit0 not in (None, 0, 1):
+            raise ValueError('Timer write status hypothesis must be 0 or 1')
+        self.counter_value = counter_value
+        self.status_bit0 = status_bit0
+        self.value = self.last_write_counter = None
+        self.writes = self.status_reads = 0
+        self.status_pending = False
+        self.history = []
+
+    def write(self, size, value):
+        if size != 4 or not 0 <= value <= 0xFFFFFFFF:
+            raise UnsupportedRegister('Unknown timer compare write')
+        self.value = value
+        self.last_write_counter = self.counter_value()
+        self.writes += 1
+        self.status_pending = True
+        if len(self.history) < 64:
+            self.history.append(value)
+
+    def read_status(self, size):
+        if size != 4 or self.status_bit0 is None or not self.status_pending:
+            raise UnsupportedRegister('Unknown timer post-write status')
+        self.status_pending = False
+        self.status_reads += 1
+        return self.status_bit0
+
+    def state(self):
+        return dict(compare_value=self.value, writes=self.writes, write_history=self.history,
+                    last_write_counter=self.last_write_counter, status_reads=self.status_reads,
+                    status_bit0_hypothesis=self.status_bit0, status_pending=self.status_pending,
+                    upper_status_bits_known=False, synchronization_modeled=False,
+                    expiration_modeled=False, irq_delivery_modeled=False)
+
+
 class SlowCounter:
     """Inferred free-running time source read twice by guest 0xF00108D0.
 
@@ -1050,7 +1087,7 @@ class SlowCounter:
     base = 0x80005000
     size = 0x1000
 
-    def __init__(self, instruction_count, instructions_per_tick=128, watchdog=False, mao_irq_word=None):
+    def __init__(self, instruction_count, instructions_per_tick=128, watchdog=False, mao_irq_word=None, timer_write_status_bit0=None):
         if instructions_per_tick <= 0:
             raise ValueError('Counter scale must be positive')
         self.instruction_count = instruction_count
@@ -1061,8 +1098,13 @@ class SlowCounter:
         self.mao_registers = {}
         self.mao_reads = self.mao_writes = 0
         self.mao_interrupt = MAOInterruptRegisters(mao_irq_word)
+        self.timer_compare = TimerCompareRegisters(
+            lambda: (self.instruction_count() // self.instructions_per_tick) & 0xFFFFFFFF,
+            timer_write_status_bit0)
 
     def read(self, offset, size):
+        if offset == 0x4C0:
+            return self.timer_compare.read_status(size)
         if offset in self.mao_interrupt.offsets:
             return self.mao_interrupt.read(offset, size)
         if offset == 0x338 and size == 4 and offset in self.mao_registers:
@@ -1073,6 +1115,8 @@ class SlowCounter:
         return (self.instruction_count() // self.instructions_per_tick) & 0xFFFFFFFF
 
     def write(self, offset, size, value):
+        if offset == 0x4C4:
+            return self.timer_compare.write(size, value)
         if offset in self.mao_interrupt.offsets:
             return self.mao_interrupt.write(offset, size, value)
         constants = {0x310: 0x80, 0x33C: 0, 0x36C: 0, 0x344: 1, 0x318: 0x630008}
@@ -1092,6 +1136,7 @@ class SlowCounter:
         return dict(value=self.read(0x408, 4), instructions_per_tick=self.instructions_per_tick,
                     calibrated=False, interrupts=False, watchdog_service=self.watchdog,
                     mao_interrupt=self.mao_interrupt.state(),
+                    timer_compare=self.timer_compare.state(),
                     watchdog_kicks=self.watchdog_kicks, last_watchdog_kick=self.last_watchdog_kick,
                     mao_initialization=dict(registers=self.mao_registers, reads=self.mao_reads,
                                             writes=self.mao_writes, control_readback_offsets=[0x338],

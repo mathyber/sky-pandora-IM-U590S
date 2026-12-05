@@ -672,6 +672,57 @@ class BootProbeTests(unittest.TestCase):
                     self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
                     self.assertEqual(device.read(offset, 4), (old & mask) | (bit if enable else 0))
 
+    def test_original_timer_compare_assembly_calculation_retry_and_return(self):
+        from unicorn import UC_HOOK_CODE
+        page = 0x2EE9000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        for desired, origin, minimum, initial in ((1000,0,6,0), (5,0,6,100),
+                                                  (0x20,0xFFFFFF00,6,0xFFFFFFFE)):
+            for bit in (0,1):
+                count, counter_reads = [0], []
+                device = SlowCounter(lambda: initial*16+count[0], instructions_per_tick=16,
+                                     timer_write_status_bit0=bit)
+                uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+                uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+                uc.mem_map(page, 0x1000)
+                uc.mem_write(page, code)
+                uc.mem_map(0x70000000, 0x2000)
+                uc.reg_write(UC_ARM_REG_SP, 0x70000FF0)
+                uc.reg_write(UC_ARM_REG_LR, 0x70001001)
+                uc.reg_write(UC_ARM_REG_R0, desired)
+                uc.reg_write(UC_ARM_REG_R0+1, origin)
+                uc.reg_write(UC_ARM_REG_R0+2, minimum)
+                def instruction(engine, address, size, user):
+                    count[0] += 1
+                def read(engine, offset, size, user):
+                    value = device.read(offset, size)
+                    if offset == 0x408:
+                        counter_reads.append(value)
+                    else:
+                        self.assertEqual((offset,engine.reg_read(UC_ARM_REG_PC)), (0x4C0,0x2EE94D8))
+                    return value
+                def write(engine, offset, size, value, user):
+                    self.assertEqual((offset,engine.reg_read(UC_ARM_REG_PC)), (0x4C4,0x2EE94D6))
+                    candidate = (counter_reads[-1] + minimum-origin) & 0xFFFFFFFF
+                    expected = (max(candidate,(desired-origin) & 0xFFFFFFFF)+origin) & 0xFFFFFFFF
+                    self.assertEqual(value, expected)
+                    device.write(offset, size, value)
+                uc.hook_add(UC_HOOK_CODE, instruction)
+                uc.mmio_map(0xFAD05000, 0x1000, read, None, write, None)
+                uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                uc.emu_start(0x2EE94C1, 0x70001000, count=200)
+                timer = device.timer_compare
+                if bit:
+                    self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x70001000)
+                    self.assertEqual(uc.reg_read(UC_ARM_REG_R0), timer.value)
+                    self.assertEqual((timer.writes,timer.status_reads), (1,1))
+                else:
+                    self.assertNotEqual(uc.reg_read(UC_ARM_REG_PC), 0x70001000)
+                    self.assertGreater(timer.writes, 1)
+                    self.assertGreater(timer.status_reads, 1)
+
     def test_original_dmov_channel_start_uses_only_top_five_status_bits(self):
         def image(address, size):
             segment = next(s for s in self.firmware.segments if s.virtual <= address < s.virtual+s.file_size)
@@ -1344,7 +1395,36 @@ class BootProbeTests(unittest.TestCase):
             self.assertEqual(device.pic_control.history, [first, second, 7])
 
     @slow
-    def test_dmov_start_status_profile_passes_all_channels_and_reaches_timer_write(self):
+    def test_timer_status_profile_returns_and_reaches_hw_misc_control(self):
+        result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0,
+                       clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0, mao_irq_word=0,
+                       dmov_clock_bits=0, dmov_bus_bits=0, dmov_debug_bit0=0,
+                       dmov_start_status_bits=0, timer_write_status_bit0=1)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['unsupported_register']['operation'], 'read')
+        self.assertEqual(result['unsupported_register']['address'], 0x90005808)
+        self.assertEqual(result['registers']['pc'], 0x2DE7544)
+        self.assertEqual(result['instructions'], 3767807)
+        timer = result['slow_counter']['timer_compare']
+        self.assertEqual((timer['writes'],timer['status_reads']), (1,1))
+        self.assertEqual(timer['compare_value'], 0xFFF0724D)
+        self.assertEqual(timer['status_bit0_hypothesis'], 1)
+        self.assertFalse(timer['irq_delivery_modeled'])
+        self.assertFalse(timer['synchronization_modeled'])
+        self.assertTrue(any('Unverified timer write status' in a for a in result['assumptions']))
+        self.assertFalse(result['display_trace']['events'])
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
+
+    @slow
+    def test_dmov_start_status_profile_reaches_unknown_timer_postwrite_status(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
                        slow_counter=True, bootinfo_ram=True, watchdog=True,
@@ -1357,10 +1437,10 @@ class BootProbeTests(unittest.TestCase):
                        dmov_clock_bits=0, dmov_bus_bits=0, dmov_debug_bit0=0,
                        dmov_start_status_bits=0)
         self.assertEqual(result['stop'], 'unsupported_register')
-        self.assertEqual(result['unsupported_register']['operation'], 'write')
-        self.assertEqual(result['unsupported_register']['address'], 0x800054C4)
-        self.assertEqual(result['registers']['pc'], 0x2EE94D6)
-        self.assertEqual(result['instructions'], 3745637)
+        self.assertEqual(result['unsupported_register']['operation'], 'read')
+        self.assertEqual(result['unsupported_register']['address'], 0x800054C0)
+        self.assertEqual(result['registers']['pc'], 0x2EE94D8)
+        self.assertEqual(result['instructions'], 3745638)
         bus = result['dmov_bus_control']
         self.assertEqual(bus['channel_start_status']['status_reads'], 8)
         self.assertEqual(bus['channel_start_status']['fifo_reads'], 0)
@@ -1370,6 +1450,8 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(bus['debug_bit0']['commands'], [dict(offset=0x280+4*n,value=0) for n in range(8)])
         self.assertEqual(bus['channel_configuration']['writes'], 8)
         self.assertFalse(bus['channel_start_status']['hardware_status_generated'])
+        self.assertEqual(result['slow_counter']['timer_compare']['writes'], 1)
+        self.assertIsNone(result['slow_counter']['timer_compare']['status_bit0_hypothesis'])
         self.assertTrue(any('Unverified DMOV channel-start STATUS bits' in a for a in result['assumptions']))
         self.assertFalse(result['display_trace']['events'])
         self.assertFalse(result['guest_diagnostics'])
