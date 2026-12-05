@@ -5,6 +5,9 @@ param(
     [int]$TraceEvery = 1,
     [Nullable[int]]$I2cStatusWord = $null,
     [switch]$QdspControl,
+    [ValidateRange(0, 1)]
+    [Nullable[int]]$MdspClocksOff = $null,
+    [Nullable[long]]$ClockResetCWord = $null,
     [string]$Out = "analysis/early-boot.json",
     [ValidateRange(0, 7)]
     [Nullable[int]]$GpioDriveReset = $null,
@@ -154,6 +157,12 @@ try {
         $clockArgs += "--probe-idle-irq"
     }
     $clockArgs += @("--trace-every", "$TraceEvery")
+    if ($null -ne $ClockResetCWord) {
+        $clockArgs += @("--clock-reset-c-word", "$ClockResetCWord")
+    }
+    if ($null -ne $MdspClocksOff) {
+        $clockArgs += @("--mdsp-clocks-off", "$MdspClocksOff")
+    }
     if ($QdspControl) {
         # Control-word log plus DSP memory 0x70000000..0x70BFFFFF as plain RAM (hypothesis).
         $clockArgs += @("--qdsp-control", "--ram", "0x70000000:0xC00000")

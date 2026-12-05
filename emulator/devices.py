@@ -353,7 +353,14 @@ class AuxiliaryClockInit:
     # Write-only constant stores in clk_regime_init; no guest read observed.
     constant_writes = {0x81C: (1,), 0x504: (1,)}
 
-    def __init__(self, control94_bits=None, control90_bits=None, control04_bits=None, dmov_clock_bits=None, hw_misc_word=None, ssbi_busy_bit0=None, bbrx=None):
+    # 0x9000509C bit 14: rflib_msm_mdsp_clocks_running (0x0220EA38) returns 1 when it is clear.
+    MDSP_CLOCK_STATUS, MDSP_CLOCK_OFF_BIT = 0x9C, 0x4000
+
+    def __init__(self, control94_bits=None, control90_bits=None, control04_bits=None, dmov_clock_bits=None, hw_misc_word=None, ssbi_busy_bit0=None, bbrx=None, mdsp_clocks_off=None):
+        if mdsp_clocks_off not in (None, 0, 1):
+            raise ValueError('MDSP clocks-off hypothesis must be 0 or 1')
+        self.mdsp_clocks_off = mdsp_clocks_off
+        self.mdsp_clock_status_reads = 0
         if control94_bits is not None and (control94_bits < 0 or control94_bits & ~self.control94_mask):
             raise ValueError('Auxiliary clock 0x94 bits must fit mask 0x3FF3FFFF')
         if control90_bits is not None and (control90_bits < 0 or control90_bits & ~self.control90_mask):
@@ -389,6 +396,9 @@ class AuxiliaryClockInit:
     def read(self, offset, size, discarded_clear=False, discarded_pulse=False, discarded_hw_misc=False, busy_poll=False):
         if busy_poll or self.ssbi_channels.owns(offset):
             return self.ssbi_channels.read(offset, size, busy_poll=busy_poll)
+        if (offset, size) == (self.MDSP_CLOCK_STATUS, 4) and self.mdsp_clocks_off is not None:
+            self.mdsp_clock_status_reads += 1
+            return self.MDSP_CLOCK_OFF_BIT if self.mdsp_clocks_off else 0  # other bits unknown
         if offset in self.hw_misc.offsets or discarded_hw_misc:
             return self.hw_misc.read(offset, size, discarded=discarded_hw_misc)
         if discarded_pulse:
@@ -496,6 +506,8 @@ class AuxiliaryClockInit:
                                      discarded_read_representative=0, hardware_effects_modeled=False),
                     write_only_constants=self.constants, hw_misc=self.hw_misc.state(),
                     ssbi_channels=self.ssbi_channels.state(),
+                    mdsp_clock_status=dict(clocks_off_hypothesis=self.mdsp_clocks_off,
+                                           reads=self.mdsp_clock_status_reads, other_bits_known=False),
                     hardware_effects_modeled=False)
 
 
@@ -1752,17 +1764,18 @@ class I2CControllerRegisters:
 
 
 class ClockResetControl:
-    """0x80000008 latch inferred from paired bit-set/clear operations; no reset effects."""
-    def __init__(self, initial_word=None):
+    """0x80000008/0x8000000C latch inferred from paired bit-set/clear operations; no reset effects."""
+    def __init__(self, initial_word=None, address=0x80000008, option='--clock-reset-word'):
         if initial_word is not None and not 0 <= initial_word <= 0xFFFFFFFF:
             raise ValueError('Clock reset initial word must fit 32 bits')
+        self.address, self.option = address, option
         self.initial_word = self.value = initial_word
         self.reads = self.writes = 0
         self.history = []
 
     def read(self, size):
         if size != 4 or self.value is None:
-            raise UnsupportedRegister('Unknown clock reset word 0x80000008; use --clock-reset-word explicitly')
+            raise UnsupportedRegister(f'Unknown clock reset word {self.address:#x}; use {self.option} explicitly')
         self.reads += 1
         return self.value
 
@@ -1881,7 +1894,7 @@ class EarlyInterruptRegisters:
     # Bank IN words from the S0189128 GPIO bank table 0x02C9A5C4 ([OUT, IN, OE] per bank).
     gpio_in_banks = {0x934: 0, 0x938: 1, 0x93C: 4, 0x940: 5}
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, i2c_status_word=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, i2c_status_word=None, clock_reset_c_word=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -1948,6 +1961,9 @@ class EarlyInterruptRegisters:
         self.clock_a00_bit0 = clock_a00_bit0
         self.adie = AdieControl(adie_a04_bits)
         self.clock_reset = ClockResetControl(clock_reset_word)
+        # 0x8000000C: second reset word, field read-modify-write in clk_regime_msm_reset_assert/deassert.
+        self.clock_reset_c = (ClockResetControl(clock_reset_c_word, 0x8000000C, '--clock-reset-c-word')
+                              if clock_reset_c_word is not None else None)
         self.i2c_clock_writes = 0
         self.i2c_clock_history = []
         self.clock_a00_reads = 0
@@ -1976,6 +1992,8 @@ class EarlyInterruptRegisters:
             return
         if offset == 8:
             return self.clock_reset.write(size, value)
+        if offset == 0xC and self.clock_reset_c:
+            return self.clock_reset_c.write(size, value)
         if offset in (0xA04, 0xA34):
             return self.adie.write(offset, size, value)
         if self.gpio_interrupt and offset in self.gpio_interrupt.offsets:
@@ -2054,6 +2072,8 @@ class EarlyInterruptRegisters:
             return self.single_pending.read_next_pending(size)
         if offset == 8:
             return self.clock_reset.read(size)
+        if offset == 0xC and self.clock_reset_c:
+            return self.clock_reset_c.read(size)
         if self.mddi_host and offset in MDDIHostRegisters.window:
             return self.mddi_host.read(offset, size)
         if (offset, size) == (0xA4C, 4) and self.i2c_status_word is not None:
@@ -2135,6 +2155,7 @@ class EarlyInterruptRegisters:
         result['single_pending_source'] = self.single_pending.state()
         result['clock_boot'] = self.clock_boot.state()
         result['clock_reset_control'] = self.clock_reset.state()
+        result['clock_reset_c'] = self.clock_reset_c.state() if self.clock_reset_c else None
         result['i2c_clock_control'] = dict(writes=self.i2c_clock_writes,
                                           write_history=self.i2c_clock_history,
                                           readback_modeled=False, hardware_effects_modeled=False)

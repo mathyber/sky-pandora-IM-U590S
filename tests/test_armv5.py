@@ -976,6 +976,23 @@ class RegisterTests(unittest.TestCase):
         with self.assertRaises(UnsupportedRegister):
             qdsp.read(0, 4)
 
+    def test_second_reset_word_and_mdsp_clock_status_are_explicit(self):
+        with self.assertRaises(UnsupportedRegister):
+            EarlyInterruptRegisters().read(0xC, 4)
+        device = EarlyInterruptRegisters(clock_reset_c_word=0)
+        self.assertEqual(device.read(0xC, 4), 0)
+        device.write(0xC, 4, 0x8000)
+        self.assertEqual(device.read(0xC, 4), 0x8000)
+        self.assertEqual(device.state()['clock_reset_c']['write_history'], [0x8000])
+        from emulator.devices import AuxiliaryClockInit
+        with self.assertRaises(ValueError):
+            AuxiliaryClockInit(mdsp_clocks_off=2)
+        aux = AuxiliaryClockInit(mdsp_clocks_off=1)
+        self.assertEqual(aux.read(0x9C, 4), 0x4000)
+        self.assertEqual(AuxiliaryClockInit(mdsp_clocks_off=0).read(0x9C, 4), 0)
+        with self.assertRaises(UnsupportedRegister):
+            AuxiliaryClockInit().read(0x9C, 4)
+
     def test_i2c_status_hypothesis_is_constant_and_counted(self):
         with self.assertRaises(ValueError):
             EarlyInterruptRegisters(i2c_status_word=0x10000)
