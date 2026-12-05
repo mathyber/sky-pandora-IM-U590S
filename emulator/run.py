@@ -615,15 +615,24 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
 
     def unmapped(engine, access, address, size, value, _):
         nonlocal last_instruction
+        item = trace[-1] if trace else None
         if trace_every != 1:
+            # The trace tail is sampled; describe the faulting instruction itself.
+            pc = engine.reg_read(UC_ARM_REG_PC)
+            thumb = bool(engine.reg_read(UC_ARM_REG_CPSR) & 32)
             try:
-                last_instruction = fault_instruction(engine.reg_read(UC_ARM_REG_PC))
+                physical = instruction_physical(pc)
+                raw = bytes(engine.mem_read(physical, 2 if thumb else 4))
+                last_instruction = decode_instruction(raw, pc, thumb)
+                item = dict(pc=pc, physical=physical, bytes=raw.hex(), thumb=thumb,
+                            instruction=(last_instruction.mnemonic+' '+last_instruction.op_str)
+                            if last_instruction else 'unknown')
             except (UcError, ValueError):
-                last_instruction = None
+                last_instruction = item = None
         report['stop'] = 'unmapped_memory'
         report['unmapped'] = dict(access=access, address=address, size=size,
                                   value=value, pc=engine.reg_read(UC_ARM_REG_PC),
-                                  instruction=trace[-1] if trace else None)
+                                  instruction=item)
         if last_instruction is not None and last_instruction.address == engine.reg_read(UC_ARM_REG_PC):
             try:
                 report['unmapped']['virtual_operand_address'] = effective_address(engine, last_instruction)

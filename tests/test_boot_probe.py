@@ -53,7 +53,7 @@ class BootProbeTests(unittest.TestCase):
                     'mmio', 'payload_verified'):
             self.assertEqual(full[key], sampled[key], key)
         self.assertEqual(sampled['instructions'], 111751)
-        self.assertEqual(sampled['unmapped']['address'], full['unmapped']['address'])
+        self.assertEqual(sampled['unmapped'], full['unmapped'])
         self.assertTrue({2, 3, 4} <= {x['number'] for x in sampled['exceptions']})
         for value in (0, -1, 1.5):
             with self.assertRaises(ValueError):
