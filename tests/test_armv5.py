@@ -1224,6 +1224,20 @@ class RegisterTests(unittest.TestCase):
         self.assertIsNone(state['initial_word_hypothesis'])
         self.assertFalse(state['physical_reset_effects_modeled'])
 
+    def test_hw_revision_word_is_explicit_and_read_only(self):
+        with self.assertRaises(UnsupportedRegister):
+            EarlyInterruptRegisters().read(0xA40, 4)
+        with self.assertRaises(ValueError):
+            EarlyInterruptRegisters(hw_revision_word=1 << 32)
+        device = EarlyInterruptRegisters(hw_revision_word=0x100C00E1)
+        self.assertEqual(device.read(0xA40, 4), 0x100C00E1)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0xA40, 2)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0xA40, 4, 0)
+        state = device.state()['hw_revision']
+        self.assertEqual((state['reads'], state['version'], state['part_number']), (1, 1, 0xC0))
+
     def test_adie_control_requires_hypothesis_and_reads_back_writes(self):
         strict = EarlyInterruptRegisters()
         with self.assertRaises(UnsupportedRegister):

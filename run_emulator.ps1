@@ -38,7 +38,8 @@ param(
     [Nullable[uint32]]$ProbeIdleIrqSource = $null,
     [int]$ProbeIdleIrqCount = 1,
     [Nullable[uint32]]$ProbeIdleIrqSpacing = $null,
-    [string[]]$CoReg = @()
+    [string[]]$CoReg = @(),
+    [Nullable[uint32]]$HwRevisionWord = $null
 )
 $ErrorActionPreference = "Stop"
 $probePython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -135,6 +136,9 @@ try {
     }
     if ($ProbeIdleIrq) {
         $clockArgs += "--probe-idle-irq"
+    }
+    if ($null -ne $HwRevisionWord) {
+        $clockArgs += @("--hw-revision-word", "$HwRevisionWord")
     }
     foreach ($reg in $CoReg) {
         $clockArgs += @("--co-reg", "$reg")

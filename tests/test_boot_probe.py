@@ -635,6 +635,38 @@ class BootProbeTests(unittest.TestCase):
                                       (0x80C, (old & 0x30000000) | 0x0448107F),
                                       (0x830, 0x1A0)])
 
+    def test_original_hw_version_int_maps_part_numbers_to_chip_codes(self):
+        page = 0x220F000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        # Part number (bits 24:12) -> code in [0x032A5E68]; the chip-name table at 0x030F2C4C
+        # gives MSM6290 code 5, MSM6280 4, QSC6270 3, MSM7200 6, MSM6245 1.
+        for part, expected in ((0xC0, 5), (0xD0, 4), (0xD2, 3), (0x68, 2), (0xD4, 0), (0x1C3, 6), (0x125, 1)):
+            word = 0x200000E1 | part << 12
+            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+            uc.mem_map(page, 0x1000)
+            uc.mem_write(page, code)
+            uc.mem_map(0x032A5000, 0x1000)
+            uc.mem_write(0x032A5E68, bytes([0xEE]))
+            uc.mem_map(0x06E4A000, 0x1000)
+            uc.mem_map(0x07000000, 0x1000)
+            uc.mem_write(0x7000F00, struct.pack('<I', 0xE12FFF1E))
+            reads = []
+            def read(engine, offset, size, user):
+                reads.append((offset, size))
+                return word
+            uc.mmio_map(0xFAD00000, 0x1000, read, None, None, None)
+            uc.reg_write(UC_ARM_REG_SP, 0x7000800)
+            uc.reg_write(UC_ARM_REG_LR, 0x7000F00)
+            uc.reg_write(UC_ARM_REG_R0, 0x7000400)
+            uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+            uc.emu_start(0x220F0F5, 0x7000F00, count=200)
+            self.assertEqual(uc.mem_read(0x032A5E68, 1)[0], expected)
+            self.assertEqual(bytes(uc.mem_read(0x7000400, 2)), bytes([expected, 2]))
+            self.assertEqual(reads, [(0xA40, 4)] * 2)
+
     def _ssbi_engine(self):
         page = 0xFC1000
         segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
@@ -1834,6 +1866,33 @@ class BootProbeTests(unittest.TestCase):
                 self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
             self.assertEqual(device.clock_reset.history, [(old & 0x1FFF7FFF) | 0x8000, old & 0x1FFF7FFF])
             self.assertEqual((device.clock_reset.reads, device.clock_reset.writes), (2, 2))
+
+    @slow
+    def test_hw_revision_profile_reaches_first_mddi_host_register_write(self):
+        result = probe(self.firmware, 6000000, 600, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0,
+                       clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0, mao_irq_word=0,
+                       dmov_clock_bits=0, dmov_bus_bits=0, dmov_debug_bit0=0,
+                       dmov_start_status_bits=0, timer_write_status_bit0=1, hw_misc_word=0,
+                       ssbi_busy_bit0=0, pmic_registers={0x02: 0xB0}, pmic_fill=0, adie_a04_bits=0,
+                       bbrx_registers={0x01: 0}, clock_reset_word=0, i2c_control_words={8: 0, 0xA: 0}, probe_idle_irq=True, probe_idle_irq_source=27, co_registers={7: 0},
+                       hw_revision_word=0x100C00E1)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['unsupported_register']['operation'], 'write')
+        self.assertEqual(result['unsupported_register']['address'], 0x80000800)
+        self.assertEqual(result['unsupported_register']['value'], 0x400)
+        self.assertEqual(result['registers']['pc'], 0xF3B602)
+        self.assertEqual(result['instructions'], 4314803)
+        revision = result['interrupt_device']['hw_revision']
+        self.assertEqual((revision['reads'], revision['version'], revision['part_number']), (1, 1, 0xC0))
+        self.assertTrue(any('chip revision word 0x80000A40=0x100c00e1' in a for a in result['assumptions']))
+        self.assertTrue(result['payload_verified'])
 
     @slow
     def test_external_co_reg7_profile_reaches_first_mddi_initialization(self):

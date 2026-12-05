@@ -1281,7 +1281,7 @@ class EarlyInterruptRegisters:
     # Write-only words stored from AMSS RAM shadows; no guest read observed.
     shadow_write_offsets = (0x260,)
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None, hw_revision_word=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -1302,6 +1302,11 @@ class EarlyInterruptRegisters:
         self.pause_writes = self.pause_units = 0
         self.pause_last = None
         self.sbi_completion = None  # wired by the probe to the SBI controller
+        if hw_revision_word is not None and not 0 <= hw_revision_word <= 0xFFFFFFFF:
+            raise ValueError('Hardware revision word must be 32-bit')
+        # 0x80000A40: read-only chip ID read by hw_msm_version/hw_partnum_version/hw_version_int.
+        self.hw_revision_word = hw_revision_word
+        self.hw_revision_reads = 0
         self.shadow_writes = {}
         if clock_a00_bit0 not in (None, 0, 1):
             raise ValueError('Clock status 0xA00 hypothesis is a single bit')
@@ -1392,6 +1397,9 @@ class EarlyInterruptRegisters:
             return self.single_pending.read_next_pending(size)
         if offset == 8:
             return self.clock_reset.read(size)
+        if (offset, size) == (0xA40, 4) and self.hw_revision_word is not None:
+            self.hw_revision_reads += 1
+            return self.hw_revision_word
         if (offset, size) == (0x494, 4) and self.sbi_completion is not None:
             return self.sbi_completion()
         if self.gpio_interrupt and offset in self.gpio_interrupt.offsets:
@@ -1450,6 +1458,10 @@ class EarlyInterruptRegisters:
             result['gpio_interrupt'] = self.gpio_interrupt.state()
         result['pic_control'] = self.pic_control.state()
         result['adie_control'] = self.adie.state()
+        result['hw_revision'] = dict(word_hypothesis=self.hw_revision_word, reads=self.hw_revision_reads,
+                                     version=None if self.hw_revision_word is None else self.hw_revision_word >> 28,
+                                     part_number=None if self.hw_revision_word is None else (self.hw_revision_word >> 12) & 0x1FFF,
+                                     read_only=True)
         result['clock_status_a00'] = dict(bit0_hypothesis=self.clock_a00_bit0, reads=self.clock_a00_reads,
                                           upper_bits_known=False, writes_supported=False)
         result['shadow_writes'] = dict(registers={k: v[0] for k, v in self.shadow_writes.items()},
