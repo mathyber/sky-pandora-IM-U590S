@@ -352,9 +352,18 @@ class DMOVBusControl:
                          **{offset: 0x8F for offset in range(0x240, 0x260, 4)}}
     ci_offsets = tuple(range(0x390, 0x3A4, 4))
 
-    def __init__(self, preserved_bits=None):
+    def __init__(self, preserved_bits=None, debug_bit0=None):
         if preserved_bits is not None and (preserved_bits < 0 or preserved_bits & ~0xFFFFFC00):
             raise ValueError('DMOV bus bits must fit mask 0xFFFFFC00')
+        if debug_bit0 not in (None, 0, 1):
+            raise ValueError("DMOV debug bit hypothesis must be 0 or 1")
+        self.debug_bit0 = debug_bit0
+        self.debug_bit0_reads = 0
+        self.debug_commands = []
+        self.debug_command_writes = 0
+        self.channel_configuration = {}
+        self.channel_configuration_reads = self.channel_configuration_writes = 0
+        self.channel_configuration_history = []
         self.preserved_bits = preserved_bits
         self.value = preserved_bits
         self.reads = self.writes = 0
@@ -370,7 +379,13 @@ class DMOVBusControl:
         self.channel_probe_remaining = 0
         self.channel_probe_status_reads = self.channel_probe_result_reads = 0
 
-    def read(self, offset, size, discarded_ci_read=False, discarded_channel_read=None):
+    def read(self, offset, size, discarded_ci_read=False, discarded_channel_read=None, debug_bit0_read=False):
+        if debug_bit0_read:
+            if size != 4 or offset not in range(0x280, 0x2A0, 4) or self.debug_bit0 is None:
+                raise UnsupportedRegister("Unknown DMOV debug bit zero")
+            self.debug_bit0_reads += 1
+            self.reads += 1
+            return self.debug_bit0
         if discarded_channel_read is not None:
             if size != 4:
                 raise UnsupportedRegister('Unknown discarded DMOV channel read width')
@@ -399,12 +414,33 @@ class DMOVBusControl:
             self.ci_reads += 1
             self.reads += 1
             return 0  # immediately overwritten by MOVS r0,#1 in original code
+        if size == 4 and offset in self.channel_configuration:
+            self.channel_configuration_reads += 1
+            self.reads += 1
+            return self.channel_configuration[offset]
         if (offset, size) != (0x3D8, 4) or self.value is None:
             raise UnsupportedRegister('Unknown DMOV bus control initial value')
         self.reads += 1
         return self.value
 
-    def write(self, offset, size, value):
+    def write(self, offset, size, value, debug_control=False, channel_control=False):
+        if channel_control:
+            if size != 4 or offset not in range(0x240, 0x260, 4) or not 0 <= value <= 0xFFFFFFFF or value & ~0xFFFF08FF:
+                raise UnsupportedRegister("Unknown DMOV channel configuration")
+            self.channel_configuration[offset] = value
+            self.channel_configuration_writes += 1
+            self.writes += 1
+            if len(self.channel_configuration_history) < 64:
+                self.channel_configuration_history.append(dict(offset=offset, value=value))
+            return
+        if debug_control:
+            if size != 4 or offset not in range(0x280, 0x2A0, 4) or value not in (0, 2):
+                raise UnsupportedRegister("Unknown DMOV debug control command")
+            self.debug_command_writes += 1
+            self.writes += 1
+            if len(self.debug_commands) < 64:
+                self.debug_commands.append(dict(offset=offset, value=value))
+            return
         if offset == 0x3D0:
             valid = value == 0xFFFFFFFF if self.device_init_phase == 0 else (value & 0x1FF) == 0
             if size != 4 or not 0 <= value <= 0xFFFFFFFF or not valid:
@@ -428,6 +464,8 @@ class DMOVBusControl:
         expected = self.channel_constants.get(offset)
         if size == 4 and expected is not None and value == expected:
             self.channel_initialization[offset] = value
+            if offset in range(0x240, 0x260, 4):
+                self.channel_configuration[offset] = value
             self.channel_initialization_writes += 1
             self.writes += 1
             return
@@ -452,6 +490,12 @@ class DMOVBusControl:
                                        discarded_read_representative=0, status_value_known=False,
                                        fifo_contents_known=False,
                                        read_side_effects_modeled=False),
+                    channel_configuration=dict(registers=self.channel_configuration,
+                                               reads=self.channel_configuration_reads, writes=self.channel_configuration_writes,
+                                               write_history=self.channel_configuration_history, readback_modeled=True),
+                    debug_bit0=dict(hypothesis=self.debug_bit0, reads=self.debug_bit0_reads,
+                                    upper_bits_known=False, commands=self.debug_commands,
+                                    command_writes=self.debug_command_writes, hardware_error_generation_modeled=False),
                     transfers_modeled=False, hardware_effects_modeled=False)
 
 

@@ -672,6 +672,88 @@ class BootProbeTests(unittest.TestCase):
                     self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
                     self.assertEqual(device.read(offset, 4), (old & mask) | (bit if enable else 0))
 
+    def test_original_dmov_channel_start_branch_checks_status_bits_27_and_28(self):
+        page = 0x14EA000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        for value in (0,0x08000000,0x10000000,0x18000000,0x07FFFFFF,0xE7FFFFFF):
+            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+            uc.mem_map(page, 0x1000)
+            uc.mem_write(page, code)
+            uc.mem_map(0x70000000, 0x1000)
+            def read(engine, offset, size, user):
+                self.assertEqual((offset,size),(0x200,4))
+                return value
+            def write(engine, offset, size, data, user):
+                self.fail('Status branch must not write MMIO')
+            uc.mmio_map(0xFBC00000, 0x1000, read, None, write, None)
+            uc.reg_write(UC_ARM_REG_R0, 0xFBC00200)
+            uc.reg_write(UC_ARM_REG_SP, 0x70000000)
+            uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+            uc.emu_start(0x14EAE33, 0, count=5)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x14EAE78 if value & 0x18000000 else 0x14EAE3C)
+            self.assertEqual(struct.unpack('<I', uc.mem_read(0x70000004, 4))[0], value)
+
+    def test_original_dmov_channel_config_priority_and_control_commands(self):
+        def image(address, size):
+            segment = next(s for s in self.firmware.segments if s.virtual <= address < s.virtual+s.file_size)
+            return self.firmware.data[segment.offset+address-segment.virtual:
+                                      segment.offset+address-segment.virtual+size]
+        context = struct.unpack('<I', image(0x1E41A28, 4))[0]
+        cases = ((0,7,0,0,0xC0), (1,0,0x1234,0,0xC0),
+                 (2,15,0xFFFF,1 << 23,0), (3,3,1,1 << 21,0x40),
+                 (0,4,2,1 << 22,0x80), (0,5,3,(1 << 21)|(1 << 22),0))
+        for channel in (0,7):
+            for mode, priority, count, flags, flag_bits in cases:
+                device = DMOVBusControl(debug_bit0=0)
+                uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+                uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+                uc.mem_map(0x1E41000, 0x1000)
+                uc.mem_write(0x1E41000, image(0x1E41000, 0x1000))
+                uc.mem_map(context & ~0xFFF, 0x2000)
+                uc.mem_write(context, bytes([3]))
+                uc.mem_write(context+4, struct.pack('<I', 8))
+                entry = context+0x78+channel*0x24
+                uc.mem_write(entry+0x18, struct.pack('<I', 0xFBC00240+4*channel))
+                uc.mem_write(entry+0x1C, struct.pack('<I', 0xFBC00280+4*channel))
+                uc.mem_map(0x70000000, 0x3000)
+                uc.mem_write(0x70000000, struct.pack('<4I', mode, priority, 1, count))
+                uc.mem_write(0x7000002C, struct.pack('<I', flags))
+                def read(engine, offset, size, user):
+                    bit_test = engine.reg_read(UC_ARM_REG_PC) in (0x1E4182A, 0x1E41950)
+                    return device.read(offset, size, debug_bit0_read=bit_test)
+                def write(engine, offset, size, value, user):
+                    pc = engine.reg_read(UC_ARM_REG_PC)
+                    if pc in (0x1E41922,0x1E4196C):
+                        device.write(offset, size, value, debug_control=True)
+                    else:
+                        self.assertIn(pc, (0x1E418BE,0x1E41906))
+                        device.write(offset, size, value, channel_control=True)
+                uc.mmio_map(0xFBC00000, 0x1000, read, None, write, None)
+                def call(address, argument):
+                    uc.reg_write(UC_ARM_REG_R0, 0)
+                    uc.reg_write(UC_ARM_REG_R0+1, channel)
+                    uc.reg_write(UC_ARM_REG_R0+2, argument)
+                    uc.reg_write(UC_ARM_REG_SP, 0x70001FF0)
+                    uc.reg_write(UC_ARM_REG_LR, 0x70002001)
+                    uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                    uc.emu_start(address | 1, 0x70002000, count=250)
+                    self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x70002000)
+                    self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 1)
+                call(0x1E417EC, 0x70000000)
+                expected = (count << 16) | 0x800 | (mode << 4) | priority | flag_bits
+                offset = 0x240+4*channel
+                self.assertEqual(device.channel_configuration[offset], expected)
+                new_priority = (priority+1) & 15
+                call(0x1E418C4, new_priority)
+                self.assertEqual(device.channel_configuration[offset], (expected & ~15) | new_priority)
+                call(0x1E4190C, 0)
+                call(0x1E41928, 0)
+                self.assertEqual(device.debug_commands, [dict(offset=0x280+4*channel,value=2),
+                                                        dict(offset=0x280+4*channel,value=0)])
+
     def test_original_dmov_debug_branch_uses_only_bit_zero(self):
         page = 0x1E41000
         segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
@@ -1203,6 +1285,35 @@ class BootProbeTests(unittest.TestCase):
             first = (old & 6) + 1
             second = (first & 5) + 2
             self.assertEqual(device.pic_control.history, [first, second, 7])
+
+    @slow
+    def test_dmov_debug_profile_programs_conf_and_reaches_used_status_read(self):
+        result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0,
+                       clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0, mao_irq_word=0,
+                       dmov_clock_bits=0, dmov_bus_bits=0, dmov_debug_bit0=0)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['unsupported_register']['operation'], 'read')
+        self.assertEqual(result['unsupported_register']['address'], 0x90400200)
+        self.assertEqual(result['registers']['pc'], 0x14EAE32)
+        self.assertEqual(result['instructions'], 3734492)
+        bus = result['dmov_bus_control']
+        self.assertEqual(bus['debug_bit0']['reads'], 1)
+        self.assertEqual(bus['debug_bit0']['hypothesis'], 0)
+        self.assertFalse(bus['debug_bit0']['upper_bits_known'])
+        self.assertEqual(bus['channel_configuration']['registers'][0x240], 0x8C7)
+        self.assertEqual(bus['channel_configuration']['writes'], 1)
+        self.assertEqual(bus['channel_probe']['result_reads'], 8)
+        self.assertTrue(any('Unverified DMOV DBG_0 bit 0=0' in a for a in result['assumptions']))
+        self.assertFalse(result['display_trace']['events'])
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
 
     @slow
     def test_dmov_fixed_reads_reach_actual_debug_bit_branch(self):

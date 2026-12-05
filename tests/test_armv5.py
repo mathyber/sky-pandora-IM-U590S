@@ -139,6 +139,28 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_dmov_debug_bit_profile_is_separate_from_control_commands(self):
+        strict = DMOVBusControl()
+        strict.write(0x280, 4, 2)
+        with self.assertRaises(UnsupportedRegister):
+            strict.read(0x280, 4, debug_bit0_read=True)
+        for bit in (0,1):
+            device = DMOVBusControl(debug_bit0=bit)
+            self.assertEqual(device.read(0x280, 4, debug_bit0_read=True), bit)
+            device.write(0x280, 4, 0, debug_control=True)
+            self.assertEqual(device.read(0x280, 4, debug_bit0_read=True), bit)
+            with self.assertRaises(UnsupportedRegister):
+                device.read(0x280, 4)
+            with self.assertRaises(UnsupportedRegister):
+                device.write(0x280, 4, 1, debug_control=True)
+        with self.assertRaises(ValueError):
+            DMOVBusControl(debug_bit0=2)
+        control = DMOVBusControl()
+        control.write(0x240, 4, 0x8C7, channel_control=True)
+        self.assertEqual(control.read(0x240, 4), 0x8C7)
+        with self.assertRaises(UnsupportedRegister):
+            control.write(0x240, 4, 0x1000, channel_control=True)
+
     def test_dmov_discarded_channel_reads_require_exact_fixed_sequence(self):
         device = DMOVBusControl()
         with self.assertRaises(UnsupportedRegister):
@@ -215,7 +237,8 @@ class RegisterTests(unittest.TestCase):
         self.assertFalse(bus.state()['transfers_modeled'])
         bus.write(0x280, 4, 2)
         bus.write(0x240, 4, 0x8F)
-        for offset in (0x280, 0x240, 0x2C0):
+        self.assertEqual(bus.read(0x240, 4), 0x8F)
+        for offset in (0x280, 0x2C0):
             with self.assertRaises(UnsupportedRegister):
                 bus.read(offset, 4)
         with self.assertRaises(UnsupportedRegister):
