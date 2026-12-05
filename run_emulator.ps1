@@ -37,7 +37,8 @@ param(
     [switch]$ProbeIdleIrq,
     [Nullable[uint32]]$ProbeIdleIrqSource = $null,
     [int]$ProbeIdleIrqCount = 1,
-    [Nullable[uint32]]$ProbeIdleIrqSpacing = $null
+    [Nullable[uint32]]$ProbeIdleIrqSpacing = $null,
+    [string[]]$CoReg = @()
 )
 $ErrorActionPreference = "Stop"
 $probePython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -134,6 +135,9 @@ try {
     }
     if ($ProbeIdleIrq) {
         $clockArgs += "--probe-idle-irq"
+    }
+    foreach ($reg in $CoReg) {
+        $clockArgs += @("--co-reg", "$reg")
     }
     foreach ($reg in $I2cControlWord) {
         $clockArgs += @("--i2c-control-word", "$reg")

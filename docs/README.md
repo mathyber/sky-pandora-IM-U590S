@@ -52,3 +52,4 @@
 - [Вход CPU в IRQ и экспериментальный запрос из idle](IRQ_ENTRY_PROBE_RU.md).
 - [PIC: граница банков 25/26 и один pending-источник](PIC_PENDING_SOURCE_RU.md).
 - [Время ядра, ожидания REX и отдельный таймер AMSS](KERNEL_TIME_AND_AMSS_TIMER_RU.md).
+- [Внешние Co-порты и первые отслеживаемые вызовы MDDI](EXTERNAL_CO_PORTS_RU.md).

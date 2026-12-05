@@ -1036,6 +1036,62 @@ class AdieControl:
                     analog_effects_modeled=False)
 
 
+class ExternalCoPorts:
+    """Byte control, stream and Co address/data writes from machdep helpers.
+
+    Register identity and read semantics are unverified. Default records writes only.
+    Explicit initial-byte hypotheses enable a byte map with write readback;
+    status flags, FIFO activity, IRQ and audio output remain unmodeled.
+    """
+    base, size = 0x38000000, 0x1000
+
+    def __init__(self, initial=None):
+        if initial is not None and any(not 0 <= a <= 0xFF or not 0 <= v <= 0xFF for a, v in initial.items()):
+            raise ValueError('External Co initial registers require byte address=byte value')
+        self.initial = None if initial is None else dict(initial)
+        self.registers = {} if initial is None else dict(initial)
+        self.reads = 0
+        self.read_log = []
+        self.selected = None
+        self.writes = 0
+        self.port_write_counts = {}
+        self.history = []
+        self.register_writes = {}
+
+    def read(self, offset, size):
+        if offset != 6 or size != 1 or self.initial is None or self.selected not in self.registers:
+            raise UnsupportedRegister(f'Unknown external Co port read {offset:#x}/{size}; selected={self.selected!r}, use --co-reg explicitly')
+        value = self.registers[self.selected]
+        self.reads += 1
+        if len(self.read_log) < 128:
+            self.read_log.append(dict(address=self.selected, value=value))
+        return value
+
+    def write(self, offset, size, value):
+        if size != 1 or offset not in (0, 2, 4, 6) or not 0 <= value <= 0xFF:
+            raise UnsupportedRegister(f'Unknown external Co port write {offset:#x}/{size}')
+        if offset == 6 and self.selected is None:
+            raise UnsupportedRegister('External Co data written without selected address')
+        if offset == 4:
+            self.selected = value
+        elif offset == 6:
+            self.register_writes[self.selected] = value
+            if self.initial is not None:
+                self.registers[self.selected] = value
+        self.writes += 1
+        self.port_write_counts[offset] = self.port_write_counts.get(offset, 0) + 1
+        if len(self.history) < 128:
+            self.history.append(dict(offset=offset, value=value, selected_address=self.selected))
+
+    def state(self):
+        return dict(initial_register_hypotheses=self.initial, known_registers=self.registers,
+                    selected_address=self.selected, writes=self.writes, reads=self.reads, read_log=self.read_log,
+                    write_history=self.history, last_register_writes=self.register_writes,
+                    port_write_counts=self.port_write_counts, command_effects_modeled=False,
+                    readback_modeled=self.initial is not None, status_modeled=False, fifo_modeled=False,
+                    audio_output_modeled=False, irq_delivery_modeled=False)
+
+
 class UIMInitializationRegisters:
     """Finite full writes from uim_dev_init/helpers; no card, status or command effects."""
     base, size = 0x80004000, 0x1000

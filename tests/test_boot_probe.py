@@ -11,7 +11,7 @@ from emulator.display import DisplayTrace, DISPLAY_SITES
 from emulator.bootinfo import BootInfo
 from emulator.devices import (EarlyInterruptRegisters, SecondaryGPIORegisters, SecondaryPICRegisters, AuxiliaryClockInit, SlowCounter,
                               MemoryRefreshRegisters, ClockCGCRegisters, UnsupportedRegister, DMOVBusControl,
-                              SSBIChannels, I2CControllerRegisters, UIMInitializationRegisters, pic_source_location)
+                              SSBIChannels, I2CControllerRegisters, UIMInitializationRegisters, pic_source_location, ExternalCoPorts)
 from emulator.bootstrap import configuration_table, progressive_boot_table, reset_boot_table, section_directory
 import hashlib
 import struct
@@ -44,6 +44,14 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(result['idle_irq_probe']['events'], [])
         self.assertTrue(result['idle_irq_probe']['enabled'])
         self.assertFalse(result['idle_irq_probe']['pic_pending_modeled'])
+
+    def test_external_co_profile_requires_mapping_and_records_initial_hypothesis(self):
+        with self.assertRaises(ValueError):
+            probe(self.firmware, 24, 5, co_registers={7: 0})
+        result = probe(self.firmware, 24, 5, early_irq=True, co_registers={7: 0})
+        self.assertEqual(result['external_co_ports']['initial_register_hypotheses'], {7: 0})
+        self.assertEqual(result['external_co_ports']['writes'], 0)
+        self.assertTrue(any('Unverified initial external Co bytes 0x7=0x0' in a for a in result['assumptions']))
 
     def test_explicit_and_repeated_idle_irq_probe_validates_hypotheses(self):
         for options in (dict(probe_idle_irq_source=-1), dict(probe_idle_irq_source=51),
@@ -1551,6 +1559,53 @@ class BootProbeTests(unittest.TestCase):
             second = (first & 5) + 2
             self.assertEqual(device.pic_control.history, [first, second, 7])
 
+    def test_original_external_co_data_read_uses_selected_byte_hypothesis(self):
+        page = 0x27E0000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        device = ExternalCoPorts({7: 0xA5})
+        device.write(4, 1, 7)
+        uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+        uc.mem_map(page, 0x1000)
+        uc.mem_write(page, code)
+        def read(engine, offset, size, user):
+            return device.read(offset, size)
+        def write(engine, offset, size, value, user):
+            device.write(offset, size, value)
+        uc.mmio_map(0xF9600000, 0x1000, read, None, write, None)
+        uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+        uc.emu_start(0x27E05E1, 0x27E05E4, count=3)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x27E05E4)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 0xA5)
+        self.assertEqual(device.state()['read_log'], [dict(address=7, value=0xA5)])
+
+    def test_original_external_co_writes_use_byte_address_and_data_ports(self):
+        page = 0x27E1000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        device = ExternalCoPorts()
+        uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+        uc.mem_map(page, 0x1000)
+        uc.mem_write(page, code)
+        uc.mem_map(0x70000000, 0x1000)
+        uc.reg_write(UC_ARM_REG_R0+4, 0x70000000)
+        def read(engine, offset, size, user):
+            return device.read(offset, size)
+        def write(engine, offset, size, value, user):
+            device.write(offset, size, value)
+        uc.mmio_map(0xF9600000, 0x1000, read, None, write, None)
+        for begin, end, value in ((0x27E16C4, 0x27E16CC, 7), (0x27E16E0, 0x27E16E8, 0x1A5)):
+            uc.reg_write(UC_ARM_REG_R0+5, value)
+            uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+            uc.emu_start(begin | 1, end, count=6)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
+        self.assertEqual(device.state()['last_register_writes'], {7: 0xA5})
+        self.assertEqual(device.writes, 2)
+
     def test_original_hal_vector_conversion_recognizes_empty_and_timer_vectors(self):
         def image(address, size):
             segment = next(s for s in self.firmware.segments if s.virtual <= address < s.virtual+s.file_size)
@@ -1781,6 +1836,39 @@ class BootProbeTests(unittest.TestCase):
             self.assertEqual((device.clock_reset.reads, device.clock_reset.writes), (2, 2))
 
     @slow
+    def test_external_co_reg7_profile_reaches_first_mddi_initialization(self):
+        result = probe(self.firmware, 6000000, 600, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0,
+                       clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0, mao_irq_word=0,
+                       dmov_clock_bits=0, dmov_bus_bits=0, dmov_debug_bit0=0,
+                       dmov_start_status_bits=0, timer_write_status_bit0=1, hw_misc_word=0,
+                       ssbi_busy_bit0=0, pmic_registers={0x02: 0xB0}, pmic_fill=0, adie_a04_bits=0,
+                       bbrx_registers={0x01: 0}, clock_reset_word=0, i2c_control_words={8: 0, 0xA: 0}, probe_idle_irq=True, probe_idle_irq_source=27, co_registers={7: 0})
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['unsupported_register']['address'], 0x80000A40)
+        self.assertEqual(result['registers']['pc'], 0xF3B5F6)
+        self.assertEqual(result['instructions'], 4314772)
+        ports = result['external_co_ports']
+        self.assertEqual(ports['initial_register_hypotheses'], {7: 0})
+        self.assertEqual(ports['read_log'], [dict(address=7, value=0)])
+        self.assertEqual(ports['writes'], 3)
+        self.assertEqual(ports['port_write_counts'], {4: 1, 0: 2})
+        self.assertFalse(ports['status_modeled'])
+        self.assertFalse(ports['command_effects_modeled'])
+        events = result['display_trace']['events']
+        self.assertEqual([e['pc'] for e in events], [0xF3B6E0, 0xF3B5F2])
+        self.assertTrue(all(e['name'] == 'mddi_host_init' for e in events))
+        self.assertFalse(result['display_trace']['frame_captured'])
+        self.assertTrue(any('Unverified initial external Co bytes 0x7=0x0' in a for a in result['assumptions']))
+        self.assertTrue(result['payload_verified'])
+
+    @slow
     def test_source27_reaches_amss_and_drains_single_timer_irq(self):
         result = probe(self.firmware, 6000000, 600, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -1795,10 +1883,13 @@ class BootProbeTests(unittest.TestCase):
                        dmov_start_status_bits=0, timer_write_status_bit0=1, hw_misc_word=0,
                        ssbi_busy_bit0=0, pmic_registers={0x02: 0xB0}, pmic_fill=0, adie_a04_bits=0,
                        bbrx_registers={0x01: 0}, clock_reset_word=0, i2c_control_words={8: 0, 0xA: 0}, probe_idle_irq=True, probe_idle_irq_source=27)
-        self.assertEqual(result['stop'], 'unmapped_memory')
-        self.assertEqual(result['unmapped']['address'], 0x38000004)
-        self.assertEqual(result['registers']['pc'], 0x27E16CA)
-        self.assertEqual(result['instructions'], 4286940)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['unsupported_register']['address'], 0x38000006)
+        self.assertEqual(result['registers']['pc'], 0x27E05E2)
+        self.assertEqual(result['instructions'], 4287081)
+        self.assertEqual(result['external_co_ports']['selected_address'], 7)
+        self.assertIsNone(result['external_co_ports']['initial_register_hypotheses'])
+        self.assertEqual(result['external_co_ports']['reads'], 0)
         events = result['idle_irq_probe']['events']
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]['pic_source_hypothesis'], 27)

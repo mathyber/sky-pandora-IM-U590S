@@ -12,7 +12,7 @@ from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedR
                               ClockBootControl, AuxiliaryClockInit, PLLRegisters, MCLKRegisters,
                               MemoryRefreshRegisters, ClockInversionRegisters, ClockGateInit, ClockCGCRegisters, DMOVBusControl,
                               HwMiscControl, SSBIChannels, AuxSSBIChannels,
-                              PMICRegisters, AdieControl, AdieRegisters, BbrxRegisters, I2CControllerRegisters, UIMInitializationRegisters, pic_source_location)
+                              PMICRegisters, AdieControl, AdieRegisters, BbrxRegisters, I2CControllerRegisters, UIMInitializationRegisters, pic_source_location, ExternalCoPorts)
 
 
 class ExceptionTests(unittest.TestCase):
@@ -1011,6 +1011,65 @@ class RegisterTests(unittest.TestCase):
         state = pmic.state()
         self.assertEqual(state['registers'][0x40], 0x5A)
         self.assertEqual([e['address'] for e in state['read_log']], [0x02, 0x40])
+
+    def test_external_raw_port_writes_do_not_create_status_or_change_selected_register(self):
+        device = ExternalCoPorts({7: 0xA5})
+        device.write(4, 1, 7)
+        device.write(0, 1, 0x80)
+        device.write(2, 1, 0x12)
+        device.write(2, 1, 0x34)
+        self.assertEqual(device.read(6, 1), 0xA5)
+        self.assertEqual(device.state()['port_write_counts'], {4: 1, 0: 1, 2: 2})
+        self.assertFalse(device.state()['command_effects_modeled'])
+        for offset in (0, 2):
+            with self.assertRaises(UnsupportedRegister):
+                device.read(offset, 1)
+
+    def test_external_co_register_hypotheses_are_sparse_and_opt_in(self):
+        initial = {7: 0}
+        device = ExternalCoPorts(initial)
+        initial[7] = 0xFF
+        with self.assertRaises(UnsupportedRegister):
+            device.read(6, 1)
+        device.write(4, 1, 7)
+        self.assertEqual(device.read(6, 1), 0)
+        device.write(6, 1, 0xA5)
+        self.assertEqual(device.read(6, 1), 0xA5)
+        device.write(4, 1, 8)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(6, 1)
+        device.write(6, 1, 0x12)
+        self.assertEqual(device.read(6, 1), 0x12)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0, 1)  # port status is separate from the byte register map
+        self.assertEqual(device.state()['initial_register_hypotheses'], {7: 0})
+        self.assertTrue(device.state()['readback_modeled'])
+        self.assertFalse(device.state()['status_modeled'])
+        for bad in ({256: 0}, {-1: 0}, {7: 256}, {7: -1}):
+            with self.assertRaises(ValueError):
+                ExternalCoPorts(bad)
+
+    def test_external_co_byte_ports_record_pairs_and_reject_unknown_state(self):
+        device = ExternalCoPorts()
+        with self.assertRaises(UnsupportedRegister):
+            device.write(6, 1, 0xA5)
+        device.write(4, 1, 7)
+        device.write(6, 1, 0xA5)
+        device.write(4, 1, 8)
+        device.write(6, 1, 0x5A)
+        self.assertEqual(device.state()['last_register_writes'], {7: 0xA5, 8: 0x5A})
+        self.assertEqual(device.state()['write_history'], [
+            dict(offset=4, value=7, selected_address=7), dict(offset=6, value=0xA5, selected_address=7),
+            dict(offset=4, value=8, selected_address=8), dict(offset=6, value=0x5A, selected_address=8)])
+        for offset in (0, 2, 4, 6):
+            with self.assertRaises(UnsupportedRegister):
+                device.read(offset, 1)
+        for offset, size, value in ((4, 2, 0), (6, 4, 0), (8, 1, 0), (4, 1, -1), (6, 1, 256)):
+            with self.assertRaises(UnsupportedRegister):
+                device.write(offset, size, value)
+        self.assertEqual(device.writes, 4)
+        self.assertFalse(device.state()['readback_modeled'])
+        self.assertFalse(device.state()['audio_output_modeled'])
 
     def test_pic_empty_stack_requires_completed_single_request(self):
         device = EarlyInterruptRegisters()
