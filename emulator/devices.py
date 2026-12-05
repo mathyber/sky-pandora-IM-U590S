@@ -1706,20 +1706,47 @@ class QDSPControl:
 
     qdsp_fw_ctrl_func (0x0023EF7C) writes 1/0 to +0 around qdspdown_download_image;
     qdsp_post_download_actions writes 0x3FB to +0x10. Meaning not established;
-    no DSP execution, reads or interrupts are modeled.
+    optional image-0 startup acknowledgement is an abstract shared-memory service;
+    DSP instructions, module commands, MMIO reads and interrupts are not modeled.
     """
     base = 0x70C00000
     size = 0x1000
     offsets = (0x00, 0x10)
 
-    def __init__(self):
+    BOOT_READY_ADDRESS = 0x7020402C
+
+    def __init__(self, boot_handshake=False):
         self.words = {}
         self.writes = []
         self.write_count = 0
+        self.boot_handshake = boot_handshake
+        self.boot_pending = False
+        self.reset_seen = False
+        self.boot_configured = False
+        self.boot_memory = None
+        self.boot_profile = None
+        self.boot_events = []
 
     def write(self, offset, size, value):
         if size != 4 or offset not in self.offsets:
             raise UnsupportedRegister(f'Unknown QDSP control write {offset:#x}/{size}')
+        if self.boot_handshake:
+            if offset == 0:
+                if value == 1:
+                    self.reset_seen = True
+                    self.boot_configured = False
+                    self.boot_pending = False
+                elif value == 0:
+                    if not self.reset_seen or not self.boot_configured:
+                        raise UnsupportedRegister('QDSP boot release without captured reset/config sequence')
+                    self.boot_pending = True
+                    self.reset_seen = False
+                else:
+                    raise UnsupportedRegister(f'Unsupported QDSP boot control {value:#x}')
+            else:
+                if value != 0x3FB or not self.reset_seen:
+                    raise UnsupportedRegister(f'Unsupported QDSP boot configuration {value:#x} or sequence')
+                self.boot_configured = True
         self.words[offset] = value
         self.write_count += 1
         if len(self.writes) < 256:
@@ -1728,9 +1755,33 @@ class QDSPControl:
     def read(self, offset, size):
         raise UnsupportedRegister(f'Unknown QDSP control read {offset:#x}/{size}')
 
+    def service_boot(self):
+        if not self.boot_pending:
+            return
+        if self.boot_memory is None or self.boot_profile is None:
+            raise UnsupportedRegister('QDSP boot model requires explicit guest memory/profile bindings')
+        profile = self.boot_profile()
+        if profile['image'] != 0 or profile['physical'] != self.BOOT_READY_ADDRESS:
+            raise UnsupportedRegister(f'Unsupported QDSP boot profile {profile}')
+        read, write = self.boot_memory
+        raw = read(self.BOOT_READY_ADDRESS, 2)
+        if len(raw) != 2:
+            raise UnsupportedRegister('Incomplete QDSP boot-ready word')
+        before = int.from_bytes(raw, 'little')
+        if before not in (0xFFFF, 0):
+            raise UnsupportedRegister(f'Unknown QDSP boot-ready request {before:#x}')
+        if before == 0xFFFF:
+            write(self.BOOT_READY_ADDRESS, b'\0\0')
+        self.boot_pending = False
+        if len(self.boot_events) < 64:
+            self.boot_events.append(dict(profile, before=before, after=0,
+                                         already_ready=before == 0))
+
     def state(self):
         return dict(words=self.words, writes=self.writes, write_count=self.write_count,
-                    dsp_execution_modeled=False)
+                    dsp_execution_modeled=False, boot_handshake_modeled=self.boot_handshake,
+                    boot_pending=self.boot_pending, boot_events=self.boot_events,
+                    module_commands_modeled=False, boot_completion_immediate_assumed=self.boot_handshake)
 
 
 class I2CMasterWrites:

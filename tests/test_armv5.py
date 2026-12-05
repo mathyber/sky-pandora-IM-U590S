@@ -1019,7 +1019,10 @@ class RegisterTests(unittest.TestCase):
         for offset, value in ((0, 1), (0x10, 0x3FB), (0, 0)):
             qdsp.write(offset, 4, value)
         self.assertEqual(qdsp.state(), dict(words={0: 0, 0x10: 0x3FB}, writes=[(0, 1), (0x10, 0x3FB), (0, 0)],
-                                            write_count=3, dsp_execution_modeled=False))
+                                            write_count=3, dsp_execution_modeled=False,
+                                            boot_handshake_modeled=False, boot_pending=False,
+                                            boot_events=[], module_commands_modeled=False,
+                                            boot_completion_immediate_assumed=False))
         for args in ((4, 4, 0), (0, 2, 0)):
             with self.assertRaises(UnsupportedRegister):
                 qdsp.write(*args)

@@ -8,6 +8,7 @@ param(
     [ValidateRange(0, 1)]
     [Nullable[int]]$MdspClocksOff = $null,
     [Nullable[long]]$ClockResetCWord = $null,
+    [switch]$QdspBootHandshake,
     [switch]$SdccController,
     [switch]$TimerIrq,
     [string]$Out = "analysis/early-boot.json",
@@ -159,6 +160,9 @@ try {
         $clockArgs += "--probe-idle-irq"
     }
     $clockArgs += @("--trace-every", "$TraceEvery")
+    if ($QdspBootHandshake) {
+        $clockArgs += "--qdsp-boot-handshake"
+    }
     if ($SdccController) {
         $clockArgs += "--sdcc-controller"
     }
