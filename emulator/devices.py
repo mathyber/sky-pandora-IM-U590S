@@ -230,8 +230,19 @@ class AuxiliaryClockInit:
         if control90_bits is not None:
             self.parameters[0x90] = control90_bits
         self.switch_commands = []
+        self.pulse_phase = 0
+        self.pulse_read_pending = False
+        self.pulse_reads = self.pulse_writes = 0
+        self.pulse_commands = []
 
-    def read(self, offset, size, discarded_clear=False):
+    def read(self, offset, size, discarded_clear=False, discarded_pulse=False):
+        if discarded_pulse:
+            if offset != 0xC or size != 4 or self.pulse_read_pending:
+                raise UnsupportedRegister('Unknown discarded clock pulse read')
+            self.pulse_read_pending = True
+            self.pulse_reads += 1
+            self.reads += 1
+            return 0  # representative; original STR uses r7 or r5, not loaded r1
         if discarded_clear:
             if offset != 0 or size != 4 or not self.initial_written or self.clear_read:
                 raise UnsupportedRegister('Unsupported discarded auxiliary clock clear read')
@@ -254,6 +265,17 @@ class AuxiliaryClockInit:
         return 0  # immediately discarded by original ASR, not hardware status
 
     def write(self, offset, size, value):
+        if offset == 0xC:
+            expected = 1 if self.pulse_phase == 0 else 0
+            if size != 4 or not self.pulse_read_pending or value != expected:
+                raise UnsupportedRegister('Unknown clock pulse command')
+            self.pulse_read_pending = False
+            self.pulse_phase ^= 1
+            self.pulse_writes += 1
+            self.writes += 1
+            if len(self.pulse_commands) < 64:
+                self.pulse_commands.append(value)
+            return
         if size == 4 and value in self.constant_writes.get(offset, ()):
             self.constants[offset] = value
             self.writes += 1
@@ -307,6 +329,9 @@ class AuxiliaryClockInit:
                     control90_bits_hypothesis=self.control90_bits, control90_preserved_mask=self.control90_mask,
                     control04_bits_hypothesis=self.control04_bits, control04_mask=self.control04_mask,
                     control04_value=self.control04, control04_writes=self.control04_writes,
+                    reset_pulse=dict(reads=self.pulse_reads, writes=self.pulse_writes,
+                                     commands=self.pulse_commands, phase=self.pulse_phase,
+                                     discarded_read_representative=0, hardware_effects_modeled=False),
                     write_only_constants=self.constants,
                     hardware_effects_modeled=False)
 

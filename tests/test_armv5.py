@@ -139,6 +139,25 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_clock_pulse_requires_paired_discarded_reads_and_exact_commands(self):
+        device = AuxiliaryClockInit()
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0xC, 4)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0xC, 4, 1)
+        for _ in range(2):
+            self.assertEqual(device.read(0xC, 4, discarded_pulse=True), 0)
+            with self.assertRaises(UnsupportedRegister):
+                device.read(0xC, 4, discarded_pulse=True)
+            with self.assertRaises(UnsupportedRegister):
+                device.write(0xC, 4, 0)
+            device.write(0xC, 4, 1)
+            device.read(0xC, 4, discarded_pulse=True)
+            device.write(0xC, 4, 0)
+        self.assertEqual(device.state()['reset_pulse']['commands'], [1,0,1,0])
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0xC, 4)
+
     def test_mao_irq_profile_does_not_seed_enable_or_pending_status(self):
         strict = SlowCounter(lambda: 0)
         for offset in (0x328, 0x32C, 0x324, 0x31C):

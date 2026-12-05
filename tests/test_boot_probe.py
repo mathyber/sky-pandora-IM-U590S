@@ -672,6 +672,33 @@ class BootProbeTests(unittest.TestCase):
                     self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
                     self.assertEqual(device.read(offset, 4), (old & mask) | (bit if enable else 0))
 
+    def test_original_clock_pulse_stores_do_not_depend_on_loaded_values(self):
+        page = 0x56D000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        for old in (0, 0xFFFFFFFF):
+            device = AuxiliaryClockInit()
+            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+            uc.mem_map(page, 0x1000)
+            uc.mem_write(page, code)
+            self.assertEqual(bytes(uc.mem_read(0x56D536, 2)), bytes.fromhex('0127'))
+            def read(engine, offset, size, user):
+                device.read(offset, size, discarded_pulse=True)
+                return old
+            def write(engine, offset, size, value, user):
+                device.write(offset, size, value)
+            uc.mmio_map(0xFB805000, 0x1000, read, None, write, None)
+            uc.reg_write(UC_ARM_REG_R0+4, 0xFB805000)
+            uc.reg_write(UC_ARM_REG_R0+7, 1)
+            for begin, end in ((0x56DD56,0x56DD5C), (0x56DD68,0x56DD6C)):
+                uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                uc.emu_start(begin | 1, end, count=4)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
+            self.assertEqual(device.pulse_commands, [1,0])
+            self.assertEqual((device.pulse_reads, device.pulse_writes, device.pulse_phase), (2,2,0))
+
     def test_original_pic_clear_selects_alternate_ack_for_priority_eight(self):
         def image(address, size):
             segment = next(s for s in self.firmware.segments if s.virtual <= address < s.virtual+s.file_size)
@@ -950,7 +977,7 @@ class BootProbeTests(unittest.TestCase):
             self.assertEqual(device.pic_control.history, [first, second, 7])
 
     @slow
-    def test_mao_irq_profile_passes_reinitialization_and_reaches_clock_command(self):
+    def test_clock_pulse_passes_and_reaches_dmov_initialization(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
                        slow_counter=True, bootinfo_ram=True, watchdog=True,
@@ -962,15 +989,20 @@ class BootProbeTests(unittest.TestCase):
                        clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0, mao_irq_word=0)
         self.assertEqual(result['stop'], 'unsupported_register')
         self.assertEqual(result['unsupported_register']['operation'], 'read')
-        self.assertEqual(result['unsupported_register']['address'], 0x9000500C)
-        self.assertEqual(result['registers']['pc'], 0x56DD56)
-        self.assertEqual(result['instructions'], 3732602)
+        self.assertEqual(result['unsupported_register']['address'], 0x90005838)
+        self.assertEqual(result['registers']['pc'], 0xED9D20)
+        self.assertEqual(result['instructions'], 3733177)
         mao = result['slow_counter']['mao_interrupt']
         self.assertEqual(mao['registers'], {0x328:0xFFFFFE07, 0x32C:0xFFDFF6FF, 0x324:0})
         self.assertEqual((mao['reads'], mao['writes'], mao['clear_requests']), (128, 132, 2))
         self.assertEqual(result['interrupt_device']['pic_groups']['ack_requests'][0x40C],
                          dict(last_value=0x80000, writes=1))
         self.assertTrue(any('Unverified initial MAO interrupt' in a for a in result['assumptions']))
+        pulse = result['auxiliary_clock_init']['reset_pulse']
+        self.assertEqual(pulse['commands'], [1,0])
+        self.assertEqual((pulse['reads'], pulse['writes'], pulse['phase']), (2,2,0))
+        self.assertFalse(pulse['hardware_effects_modeled'])
+        self.assertTrue(any('discarded clock pulse reads' in a for a in result['assumptions']))
         self.assertFalse(result['display_trace']['events'])
         self.assertFalse(result['guest_diagnostics'])
         self.assertTrue(result['payload_verified'])

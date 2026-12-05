@@ -181,7 +181,10 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                     raise UnsupportedRegister('Clock-gate read outside verified discarded-load site')
                 if device is irq and offset == 0xA00 and (event['pc'] != 0x18105CC or firmware.sha256 != S0189128_SHA):
                     raise UnsupportedRegister('Clock status 0x80000A00 read outside verified bit-0 test site')
-                if (device is auxiliary_clock and event['pc'] == 0x56C72A
+                if (device is auxiliary_clock and event['pc'] in (0x56DD56, 0x56DD68)
+                        and firmware.sha256 == S0189128_SHA):
+                    value = device.read(offset, size, discarded_pulse=True)
+                elif (device is auxiliary_clock and event['pc'] == 0x56C72A
                         and firmware.sha256 == S0189128_SHA):
                     value = device.read(offset, size, discarded_clear=True)
                 else:
@@ -203,6 +206,9 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             try:
                 if device is clock_gate and event['pc'] != (0x180F3F0 if offset == 0x970 else 0x180F2A0):
                     raise UnsupportedRegister('Clock-gate write outside verified full-store site')
+                if device is auxiliary_clock and offset == 0xC and (
+                        event['pc'] not in (0x56DD5A, 0x56DD6A) or firmware.sha256 != S0189128_SHA):
+                    raise UnsupportedRegister('Clock pulse write outside verified sites')
                 device.write(offset, size, value)
             except UnsupportedRegister as error:
                 event['error'] = str(error)
@@ -397,6 +403,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             report['assumptions'].append('Zero representative for auxiliary clock read at verified S0189128 PC 0x56C72A; following clear store and branch do not depend on the loaded word; hardware read value remains unknown')
         if auxiliary_clock.clear_written:
             report['assumptions'].append('Auxiliary clock control word 0x90005000 retains guest writes after the verified clear; hardware side effects and independent status bits not modeled')
+        if auxiliary_clock.pulse_reads:
+            report['assumptions'].append('Zero representatives for discarded clock pulse reads at verified S0189128 PCs 0x56DD56/0x56DD68; records command pair 1,0 at 0x9000500C; physical reset effects not modeled')
     if cgc_banks:
         report['cgc_banks'] = {hex(d.base): d.state() for d in cgc_banks}
         report['assumptions'].append(f'Unverified initial CGC words {cgc_initial_word:#x} shared by eight observed registers; gate effects not modeled')
