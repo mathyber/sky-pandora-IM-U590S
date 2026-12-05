@@ -56,3 +56,4 @@
 - [Слово ревизии чипа 0x80000A40, MDDI host и выход в простой](HW_REVISION_MDDI_RU.md).
 - [Прерывание MDDI host и завершение списка пакетов](MDDI_IRQ_RU.md).
 - [Чтение регистра панели по обратному каналу MDDI](MDDI_REVERSE_RU.md).
+- [Входы GPIO и программный I²C матрицы светодиодов](GPIO_I2C_LED_MATRIX_RU.md).

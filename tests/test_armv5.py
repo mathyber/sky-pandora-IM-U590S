@@ -851,6 +851,29 @@ class RegisterTests(unittest.TestCase):
         with self.assertRaises(UnsupportedRegister):
             secondary.write(0x440, 4, 0)
 
+    def test_gpio_input_combines_output_latch_with_input_hypothesis(self):
+        with self.assertRaises(ValueError):
+            EarlyInterruptRegisters(gpio_input_bits={5: 0})  # requires GPIO setup
+        with self.assertRaises(ValueError):
+            EarlyInterruptRegisters(gpio_setup=True, gpio_input_bits={2: 0})  # banks 2/3 live elsewhere
+        device = EarlyInterruptRegisters(gpio_setup=True, gpio_input_bits={5: 0x100})
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x940, 4)  # OUT/OE not written yet
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x934, 4)  # bank 0 has no hypothesis
+        device.write(0x90C, 4, 0x1A0)
+        device.write(0x91C, 4, 0x1A7)
+        self.assertEqual(device.read(0x940, 4), 0x1A0)  # SDA driven: latch read back
+        device.write(0x91C, 4, 0xA7)
+        self.assertEqual(device.read(0x940, 4), 0x1A0)  # SDA released: external level 1
+        device = EarlyInterruptRegisters(gpio_setup=True, gpio_input_bits={5: 0})
+        device.write(0x90C, 4, 0x1A0)
+        device.write(0x91C, 4, 0xA7)
+        self.assertEqual(device.read(0x940, 4), 0xA0)  # external low: ACK
+        state = device.state()['gpio_input']
+        self.assertEqual(state['reads'], 1)
+        self.assertEqual(state['first_reads'], [dict(bank=5, output_enable=0xA7, value=0xA0)])
+
     def test_watchdog_service_tracks_kicks_without_resetting_clock(self):
         instructions = [256]
         device = SlowCounter(lambda: instructions[0], watchdog=True)

@@ -1432,7 +1432,10 @@ class EarlyInterruptRegisters:
     # Write-only words stored from AMSS RAM shadows; no guest read observed.
     shadow_write_offsets = (0x260,)
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None):
+    # Bank IN words from the S0189128 GPIO bank table 0x02C9A5C4 ([OUT, IN, OE] per bank).
+    gpio_in_banks = {0x934: 0, 0x938: 1, 0x93C: 4, 0x940: 5}
+
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -1443,6 +1446,15 @@ class EarlyInterruptRegisters:
         self.timer_control = None
         self.gpio = GPIOConfigPort() if gpio_setup else None
         self.gpio_latches = {}
+        if gpio_input_bits is not None and not gpio_setup:
+            raise ValueError('GPIO input hypothesis requires GPIO setup')
+        for bank, bits in (gpio_input_bits or {}).items():
+            if bank not in self.gpio_in_banks.values() or not 0 <= bits <= 0xFFFFFFFF:
+                raise ValueError(f'Unsupported GPIO input hypothesis {bank}={bits:#x}')
+        # External pin levels for bits configured as inputs (OE bit clear); explicit hypothesis.
+        self.gpio_input_bits = dict(gpio_input_bits or {})
+        self.gpio_in_reads = []
+        self.gpio_in_read_count = 0
         self.gpio_drive = GPIODriveStrength(gpio_drive_reset) if gpio_setup else None
         self.misc_clock = MiscClockControl(clock_misc_reset)
         self.clock_latches = {}
@@ -1590,15 +1602,36 @@ class EarlyInterruptRegisters:
             return self.gpio_drive.read(offset, size)
         if self.gpio and size == 4 and offset in self.gpio_latches:
             return self.gpio_latches[offset]
+        if self.gpio and size == 4 and offset in self.gpio_in_banks:
+            return self.read_gpio_in(offset)
         if size == 4 and offset in (0x430, 0x434):
             return self.enable[(offset-0x430)//4]
         raise UnsupportedRegister(f'Unknown interrupt read {offset:#x}/{size}')
+
+    def read_gpio_in(self, offset):
+        bank = self.gpio_in_banks[offset]
+        index = (offset - 0x934) // 4
+        out, oe = 0x900 + 4*index, 0x910 + 4*index
+        if bank not in self.gpio_input_bits:
+            raise UnsupportedRegister(f'Unknown GPIO bank {bank} input {offset:#x}; use --gpio-input-bits')
+        if out not in self.gpio_latches or oe not in self.gpio_latches:
+            raise UnsupportedRegister(f'GPIO bank {bank} input read before OUT/OE were written')
+        enable = self.gpio_latches[oe]
+        value = (self.gpio_latches[out] & enable) | (self.gpio_input_bits[bank] & ~enable & 0xFFFFFFFF)
+        if len(self.gpio_in_reads) < 256:
+            self.gpio_in_reads.append(dict(bank=bank, output_enable=enable, value=value))
+        self.gpio_in_read_count += 1
+        return value
 
     def state(self):
         result = dict(config=self.config, enable=self.enable, acknowledged=self.acknowledged,
                       irq_delivery=False, timer_control=self.timer_control)
         if self.gpio:
             result['gpio_config'] = dict(**self.gpio.state(), register_latches=self.gpio_latches)
+            result['gpio_input'] = dict(input_bits_hypothesis=self.gpio_input_bits,
+                                        reads=self.gpio_in_read_count,
+                                        first_reads=self.gpio_in_reads,
+                                        output_bits_read_back_from_latch=True)
             result['gpio_drive'] = self.gpio_drive.state()
         result['misc_clock'] = dict(**self.misc_clock.state(), register_latches=self.clock_latches)
         result['single_pending_source'] = self.single_pending.state()
