@@ -1036,6 +1036,35 @@ class AdieControl:
                     analog_effects_modeled=False)
 
 
+class ClockResetControl:
+    """0x80000008 latch inferred from paired bit-set/clear operations; no reset effects."""
+    def __init__(self, initial_word=None):
+        if initial_word is not None and not 0 <= initial_word <= 0xFFFFFFFF:
+            raise ValueError('Clock reset initial word must fit 32 bits')
+        self.initial_word = self.value = initial_word
+        self.reads = self.writes = 0
+        self.history = []
+
+    def read(self, size):
+        if size != 4 or self.value is None:
+            raise UnsupportedRegister('Unknown clock reset word 0x80000008; use --clock-reset-word explicitly')
+        self.reads += 1
+        return self.value
+
+    def write(self, size, value):
+        if size != 4 or not 0 <= value <= 0xFFFFFFFF:
+            raise UnsupportedRegister('Unsupported clock reset write')
+        self.value = value
+        self.writes += 1
+        if len(self.history) < 64:
+            self.history.append(value)
+
+    def state(self):
+        return dict(initial_word_hypothesis=self.initial_word, value=self.value,
+                    reads=self.reads, writes=self.writes, write_history=self.history,
+                    physical_reset_effects_modeled=False)
+
+
 class EarlyInterruptRegisters:
     """SURF interrupt setup window; no IRQ delivery and no invented read status.
 
@@ -1054,7 +1083,7 @@ class EarlyInterruptRegisters:
     # Write-only words stored from AMSS RAM shadows; no guest read observed.
     shadow_write_offsets = (0x260,)
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -1079,6 +1108,7 @@ class EarlyInterruptRegisters:
             raise ValueError('Clock status 0xA00 hypothesis is a single bit')
         self.clock_a00_bit0 = clock_a00_bit0
         self.adie = AdieControl(adie_a04_bits)
+        self.clock_reset = ClockResetControl(clock_reset_word)
         self.clock_a00_reads = 0
         self.pic_control = PICControlRegister(pic_control_bits)
         self.pic_trigger = PICTriggerRegisters(pic_trigger_word)
@@ -1088,6 +1118,8 @@ class EarlyInterruptRegisters:
     def write(self, offset, size, value):
         if size != 4 or offset % 4:
             raise UnsupportedRegister(f'Unsupported interrupt write {offset:#x}/{size}')
+        if offset == 8:
+            return self.clock_reset.write(size, value)
         if offset in (0xA04, 0xA34):
             return self.adie.write(offset, size, value)
         if self.gpio_interrupt and offset in self.gpio_interrupt.offsets:
@@ -1141,6 +1173,8 @@ class EarlyInterruptRegisters:
             raise UnsupportedRegister(f'Unknown interrupt write {offset:#x}')
 
     def read(self, offset, size, discarded_adie=False):
+        if offset == 8:
+            return self.clock_reset.read(size)
         if (offset, size) == (0x494, 4) and self.sbi_completion is not None:
             return self.sbi_completion()
         if self.gpio_interrupt and offset in self.gpio_interrupt.offsets:
@@ -1185,6 +1219,7 @@ class EarlyInterruptRegisters:
             result['gpio_drive'] = self.gpio_drive.state()
         result['misc_clock'] = dict(**self.misc_clock.state(), register_latches=self.clock_latches)
         result['clock_boot'] = self.clock_boot.state()
+        result['clock_reset_control'] = self.clock_reset.state()
         result['pll'] = self.pll.state()
         result['mclk'] = self.mclk.state()
         result['clock_inversion'] = self.clock_inversion.state()
@@ -1346,7 +1381,8 @@ class SSBIChannels:
     Layout inferred from use (CTL +0, RESET +4, CMD +8, RD +0x10, STATUS +0x14).
     +0 starts with a discarded load overwritten by a full store of 0x18001; later
     masked updates read back the last guest write. +4 receives constant 1.
-    Serial transfers, PMIC responses and interrupts are not modeled.
+    Explicitly attached slaves support immediate byte-register transfers.
+    Physical serial timing, analog behavior and interrupts are not modeled.
     """
     channels = range(3)  # n=3 +0x10 would collide with MAO word 0x80005310
     control_mask = 0x1FFFF

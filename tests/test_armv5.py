@@ -975,6 +975,24 @@ class RegisterTests(unittest.TestCase):
         self.assertEqual(state['registers'][0x40], 0x5A)
         self.assertEqual([e['address'] for e in state['read_log']], [0x02, 0x40])
 
+    def test_clock_reset_word_is_unknown_until_seeded_or_written(self):
+        device = EarlyInterruptRegisters()
+        with self.assertRaises(UnsupportedRegister):
+            device.read(8, 4)
+        for bad in (-1, 0x100000000):
+            with self.assertRaises(ValueError):
+                EarlyInterruptRegisters(clock_reset_word=bad)
+        for size in (1, 2, 8):
+            with self.assertRaises(UnsupportedRegister):
+                device.write(8, size, 0)
+            with self.assertRaises(UnsupportedRegister):
+                device.read(8, size)
+        device.write(8, 4, 0xFFFFFFFF)
+        self.assertEqual(device.read(8, 4), 0xFFFFFFFF)
+        state = device.state()['clock_reset_control']
+        self.assertIsNone(state['initial_word_hypothesis'])
+        self.assertFalse(state['physical_reset_effects_modeled'])
+
     def test_adie_control_requires_hypothesis_and_reads_back_writes(self):
         strict = EarlyInterruptRegisters()
         with self.assertRaises(UnsupportedRegister):

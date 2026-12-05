@@ -31,7 +31,8 @@ param(
     [string[]]$PmicReg = @(),
     [string[]]$BbrxReg = @(),
     [Nullable[uint32]]$PmicFill = $null,
-    [Nullable[uint32]]$AdieA04Bits = $null
+    [Nullable[uint32]]$AdieA04Bits = $null,
+    [Nullable[uint32]]$ClockResetWord = $null
 )
 $ErrorActionPreference = "Stop"
 $probePython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -107,6 +108,9 @@ try {
     }
     if ($null -ne $SsbiBusyBit0) {
         $clockArgs += @("--ssbi-busy-bit0", "$SsbiBusyBit0")
+    }
+    if ($null -ne $ClockResetWord) {
+        $clockArgs += @("--clock-reset-word", "$ClockResetWord")
     }
     if ($null -ne $AdieA04Bits) {
         $clockArgs += @("--adie-a04-bits", "$AdieA04Bits")
