@@ -1701,6 +1701,31 @@ class UIMInitializationRegisters:
                     card_presence_known=False, card_responses_modeled=False, irq_delivery_modeled=False)
 
 
+class USBStartupControl:
+    """Only the captured first hsu_api_init_phy word write; no USB/PHY execution."""
+    base = 0x80002000
+    size = 0x1000
+
+    def __init__(self):
+        self.write_count = 0
+        self.writes = []
+
+    def write(self, offset, size, value):
+        if (offset, size, value) != (0x184, 4, 0x80000000):
+            raise UnsupportedRegister(f'Unknown USB startup write {offset:#x}/{size}={value:#x}')
+        self.write_count += 1
+        if len(self.writes) < 64:
+            self.writes.append(dict(offset=offset, value=value))
+
+    def read(self, offset, size):
+        raise UnsupportedRegister(f'Unknown USB startup read {offset:#x}/{size}')
+
+    def state(self):
+        return dict(write_count=self.write_count, writes=self.writes,
+                    usb_execution_modeled=False, phy_effects_modeled=False,
+                    readback_modeled=False)
+
+
 class QDSPControl:
     """Write-only QDSP control words at 0x70C00000 (virtual 0xFAA00000).
 

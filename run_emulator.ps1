@@ -9,6 +9,7 @@ param(
     [Nullable[int]]$MdspClocksOff = $null,
     [Nullable[long]]$ClockResetCWord = $null,
     [switch]$QdspBootHandshake,
+    [switch]$UsbController,
     [switch]$SdccController,
     [switch]$TimerIrq,
     [string]$Out = "analysis/early-boot.json",
@@ -162,6 +163,9 @@ try {
     $clockArgs += @("--trace-every", "$TraceEvery")
     if ($QdspBootHandshake) {
         $clockArgs += "--qdsp-boot-handshake"
+    }
+    if ($UsbController) {
+        $clockArgs += "--usb-controller"
     }
     if ($SdccController) {
         $clockArgs += "--sdcc-controller"
