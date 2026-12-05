@@ -352,11 +352,18 @@ class DMOVBusControl:
                          **{offset: 0x8F for offset in range(0x240, 0x260, 4)}}
     ci_offsets = tuple(range(0x390, 0x3A4, 4))
 
-    def __init__(self, preserved_bits=None, debug_bit0=None):
+    def __init__(self, preserved_bits=None, debug_bit0=None, start_status_bits=None):
         if preserved_bits is not None and (preserved_bits < 0 or preserved_bits & ~0xFFFFFC00):
             raise ValueError('DMOV bus bits must fit mask 0xFFFFFC00')
         if debug_bit0 not in (None, 0, 1):
             raise ValueError("DMOV debug bit hypothesis must be 0 or 1")
+        if start_status_bits is not None and (start_status_bits < 0 or start_status_bits & ~0xF8000000):
+            raise ValueError("DMOV start status bits must fit mask 0xF8000000")
+        self.start_status_bits = start_status_bits
+        self.start_status_reads = self.start_fifo_reads = 0
+        self.start_drain_channel = None
+        self.start_drain_domain = None
+        self.start_drain_remaining = 0
         self.debug_bit0 = debug_bit0
         self.debug_bit0_reads = 0
         self.debug_commands = []
@@ -376,10 +383,33 @@ class DMOVBusControl:
         self.device_init_writes = 0
         self.device_init_phase = 0
         self.channel_probe_channel = None
+        self.channel_probe_domain = None
         self.channel_probe_remaining = 0
         self.channel_probe_status_reads = self.channel_probe_result_reads = 0
 
-    def read(self, offset, size, discarded_ci_read=False, discarded_channel_read=None, debug_bit0_read=False):
+    def read(self, offset, size, discarded_ci_read=False, discarded_channel_read=None, debug_bit0_read=False, start_status_read=False, discarded_start_fifo=False):
+        if start_status_read:
+            domain, word = divmod(offset, 0x400)
+            if size != 4 or domain not in range(4) or word not in range(0x200, 0x220, 4) or self.start_status_bits is None:
+                raise UnsupportedRegister('Unknown DMOV channel start status')
+            count = (self.start_status_bits >> 29) if not self.start_status_bits & 0x18000000 else 0
+            self.start_drain_remaining = count
+            self.start_drain_channel = (word-0x200)//4 if count else None
+            self.start_drain_domain = domain if count else None
+            self.start_status_reads += 1
+            self.reads += 1
+            return self.start_status_bits
+        if discarded_start_fifo:
+            if (size != 4 or self.start_drain_channel is None or self.start_drain_remaining <= 0
+                    or offset != 0x40+4*self.start_drain_channel+0x400*self.start_drain_domain):
+                raise UnsupportedRegister('Unknown DMOV channel start FIFO read')
+            self.start_drain_remaining -= 1
+            self.start_fifo_reads += 1
+            self.reads += 1
+            if self.start_drain_remaining == 0:
+                self.start_drain_channel = None
+                self.start_drain_domain = None
+            return 0
         if debug_bit0_read:
             if size != 4 or offset not in range(0x280, 0x2A0, 4) or self.debug_bit0 is None:
                 raise UnsupportedRegister("Unknown DMOV debug bit zero")
@@ -390,19 +420,22 @@ class DMOVBusControl:
             if size != 4:
                 raise UnsupportedRegister('Unknown discarded DMOV channel read width')
             if discarded_channel_read == 'status':
-                if offset not in range(0x200, 0x220, 4) or self.channel_probe_channel is not None:
+                domain, word = divmod(offset, 0x400)
+                if domain not in range(4) or word not in range(0x200, 0x220, 4) or self.channel_probe_channel is not None:
                     raise UnsupportedRegister('Unknown discarded DMOV channel status read')
-                self.channel_probe_channel = (offset-0x200)//4
+                self.channel_probe_channel = (word-0x200)//4
+                self.channel_probe_domain = domain
                 self.channel_probe_remaining = 8
                 self.channel_probe_status_reads += 1
             elif discarded_channel_read == 'result':
                 if (self.channel_probe_channel is None or self.channel_probe_remaining <= 0
-                        or offset != 0x40+4*self.channel_probe_channel):
+                        or offset != 0x40+4*self.channel_probe_channel+0x400*self.channel_probe_domain):
                     raise UnsupportedRegister('Unknown discarded DMOV result FIFO read')
                 self.channel_probe_remaining -= 1
                 self.channel_probe_result_reads += 1
                 if self.channel_probe_remaining == 0:
                     self.channel_probe_channel = None
+                    self.channel_probe_domain = None
             else:
                 raise UnsupportedRegister('Unknown discarded DMOV channel read kind')
             self.reads += 1
@@ -486,13 +519,18 @@ class DMOVBusControl:
                                                phase=self.device_init_phase, hardware_effects_modeled=False),
                     channel_probe=dict(status_reads=self.channel_probe_status_reads,
                                        result_reads=self.channel_probe_result_reads,
-                                       active_channel=self.channel_probe_channel, remaining=self.channel_probe_remaining,
+                                       active_channel=self.channel_probe_channel, active_domain=self.channel_probe_domain, remaining=self.channel_probe_remaining,
                                        discarded_read_representative=0, status_value_known=False,
                                        fifo_contents_known=False,
                                        read_side_effects_modeled=False),
                     channel_configuration=dict(registers=self.channel_configuration,
                                                reads=self.channel_configuration_reads, writes=self.channel_configuration_writes,
                                                write_history=self.channel_configuration_history, readback_modeled=True),
+                    channel_start_status=dict(hypothesis=self.start_status_bits, used_mask=0xF8000000,
+                                              status_reads=self.start_status_reads, fifo_reads=self.start_fifo_reads,
+                                              active_channel=self.start_drain_channel, active_domain=self.start_drain_domain, remaining=self.start_drain_remaining,
+                                              lower_bits_known=False, hardware_status_generated=False,
+                                              read_side_effects_modeled=False),
                     debug_bit0=dict(hypothesis=self.debug_bit0, reads=self.debug_bit0_reads,
                                     upper_bits_known=False, commands=self.debug_commands,
                                     command_writes=self.debug_command_writes, hardware_error_generation_modeled=False),

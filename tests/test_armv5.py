@@ -139,6 +139,35 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_dmov_start_status_profile_limits_fields_and_fifo_budget(self):
+        strict = DMOVBusControl(debug_bit0=0)
+        with self.assertRaises(UnsupportedRegister):
+            strict.read(0x200, 4, start_status_read=True)
+        with self.assertRaises(ValueError):
+            DMOVBusControl(start_status_bits=1)
+        device = DMOVBusControl(start_status_bits=0x40000000)
+        self.assertEqual(device.read(0x200, 4, start_status_read=True), 0x40000000)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x44, 4, discarded_start_fifo=True)
+        for _ in range(2):
+            device.read(0x40, 4, discarded_start_fifo=True)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x40, 4, discarded_start_fifo=True)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x200, 4)
+        blocked = DMOVBusControl(start_status_bits=0xE8000000)
+        blocked.read(0x200, 4, start_status_read=True)
+        self.assertEqual(blocked.start_drain_remaining, 0)
+        self.assertFalse(device.state()['channel_start_status']['hardware_status_generated'])
+        indexed = DMOVBusControl(start_status_bits=0x20000000)
+        indexed.read(0xE1C, 4, start_status_read=True)
+        with self.assertRaises(UnsupportedRegister):
+            indexed.read(0x5C, 4, discarded_start_fifo=True)
+        indexed.read(0xC5C, 4, discarded_start_fifo=True)
+        self.assertIsNone(indexed.start_drain_domain)
+        with self.assertRaises(UnsupportedRegister):
+            indexed.read(0x1200, 4, start_status_read=True)
+
     def test_dmov_debug_bit_profile_is_separate_from_control_commands(self):
         strict = DMOVBusControl()
         strict.write(0x280, 4, 2)

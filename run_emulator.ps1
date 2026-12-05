@@ -23,7 +23,8 @@ param(
     [Nullable[uint32]]$MaoIrqWord = $null,
     [Nullable[uint32]]$DmovClockBits = $null,
     [Nullable[uint32]]$DmovBusBits = $null,
-    [Nullable[uint32]]$DmovDebugBit0 = $null
+    [Nullable[uint32]]$DmovDebugBit0 = $null,
+    [Nullable[uint32]]$DmovStartStatusBits = $null
 )
 $ErrorActionPreference = "Stop"
 $probePython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -87,6 +88,9 @@ try {
     }
     if ($null -ne $DmovDebugBit0) {
         $clockArgs += @("--dmov-debug-bit0", "$DmovDebugBit0")
+    }
+    if ($null -ne $DmovStartStatusBits) {
+        $clockArgs += @("--dmov-start-status-bits", "$DmovStartStatusBits")
     }
     & $probePython -m emulator.run --instructions $Instructions --seconds $Seconds --ram 0x100000:0x100000 --bootinfo-ram --early-irq --timer-setup --exceptions --slow-counter --watchdog --diagnostics --boot-config --boot-pboot --boot-reset --gpio-setup @driveArgs @clockArgs --out $Out
     $probeExitCode = $LASTEXITCODE
