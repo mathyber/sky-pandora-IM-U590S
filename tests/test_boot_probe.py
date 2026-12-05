@@ -9,7 +9,7 @@ from emulator.firmware import Firmware
 from emulator.run import probe
 from emulator.display import DisplayTrace, DISPLAY_SITES
 from emulator.bootinfo import BootInfo
-from emulator.devices import (EarlyInterruptRegisters, SecondaryGPIORegisters, SecondaryPICRegisters, AuxiliaryClockInit,
+from emulator.devices import (EarlyInterruptRegisters, SecondaryGPIORegisters, SecondaryPICRegisters, AuxiliaryClockInit, SlowCounter,
                               MemoryRefreshRegisters, ClockCGCRegisters)
 from emulator.bootstrap import configuration_table, progressive_boot_table, reset_boot_table, section_directory
 import hashlib
@@ -672,6 +672,83 @@ class BootProbeTests(unittest.TestCase):
                     self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
                     self.assertEqual(device.read(offset, 4), (old & mask) | (bit if enable else 0))
 
+    def test_original_mao_init_writes_six_constants_before_external_helper(self):
+        page = 0xF3A000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        device = SlowCounter(lambda: 0)
+        uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+        uc.mem_map(page, 0x1000)
+        uc.mem_write(page, code)
+        uc.mem_map(0x70000000, 0x1000)
+        uc.reg_write(UC_ARM_REG_SP, 0x70000FF0)
+        def read(engine, offset, size, user):
+            return device.read(offset, size)
+        def write(engine, offset, size, value, user):
+            device.write(offset, size, value)
+        uc.mmio_map(0xFAD05000, 0x1000, read, None, write, None)
+        uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+        uc.emu_start(0xF3AA15, 0xF3AA32, count=30)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0xF3AA32)
+        self.assertEqual(device.mao_registers, {0x310:0x80, 0x338:0x38185F7F, 0x33C:0,
+                                               0x36C:0, 0x344:1, 0x318:0x630008})
+        self.assertEqual(device.mao_writes, 6)
+
+    def test_original_gpio_interrupt_init_maps_all_pins_and_preserves_trigger_bits(self):
+        def image(address, size):
+            segment = next(s for s in self.firmware.segments if s.virtual <= address < s.virtual+s.file_size)
+            return self.firmware.data[segment.offset+address-segment.virtual:
+                                      segment.offset+address-segment.virtual+size]
+        primary = EarlyInterruptRegisters(gpio_setup=True)
+        secondary = SecondaryPICRegisters()
+        uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+        for page in (0x14C2000, 0x1608000, 0x1E08000, 0x30CD000):
+            uc.mem_map(page, 0x1000)
+            uc.mem_write(page, image(page, 0x1000))
+        uc.mem_map(0x4632000, 0x1000)
+        uc.mem_map(0x70000000, 0x2000)
+        uc.reg_write(UC_ARM_REG_SP, 0x70000FF0)
+        uc.reg_write(UC_ARM_REG_LR, 0x70001001)
+        uc.reg_write(UC_ARM_REG_R0, 0)
+        def read(engine, offset, size, device):
+            return device.read(offset, size)
+        def write(engine, offset, size, value, device):
+            device.write(offset, size, value)
+        for device, virtual in ((primary, 0xFAD00000), (secondary, 0xFAC00000)):
+            uc.mmio_map(virtual, 0x1000, read, device, write, device)
+        uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+        uc.emu_start(0x14C27FB, 0x70001000, count=10000)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x70001000)
+        groups = ((0,31,0), (32,38,0), (39,54,0), (55,66,0), (67,81,7), (82,107,0))
+        for group, (first, last, shift) in enumerate(groups):
+            for pin in range(first, last+1):
+                entry = uc.mem_read(0x4632998+0x14+pin*12, 12)
+                self.assertEqual(struct.unpack_from('<I', entry, 4)[0], group)
+                self.assertEqual(struct.unpack_from('<I', entry, 8)[0], 1 << (pin-first+shift))
+                self.assertEqual(entry[0], 0)
+        self.assertEqual((primary.gpio_interrupt.writes, secondary.gpio_interrupt.writes), (16, 8))
+        self.assertEqual(primary.gpio_interrupt.commands[0x590], (0xFFFFFFFF, 2))
+        cases = ((0, primary, 0x5C8,0x5B4,1), (32,primary,0x5CC,0x5B8,1),
+                 (39,secondary,0x5D0,0x5BC,1), (55,secondary,0x5D4,0x5C0,1),
+                 (67,primary,0x5CC,0x5B8,128), (82,primary,0x5D8,0x5C4,1),
+                 (107,primary,0x5D8,0x5C4,1 << 25))
+        for pin, device, first, second, mask in cases:
+            for mode in range(4):
+                before = dict(device.gpio_interrupt.values)
+                uc.reg_write(UC_ARM_REG_R0, pin)
+                uc.reg_write(UC_ARM_REG_R0+1, mode)
+                uc.reg_write(UC_ARM_REG_LR, 0x70001001)
+                uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                uc.emu_start(0x14C2745, 0x70001000, count=100)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x70001000)
+                self.assertEqual(device.gpio_interrupt.values[first],
+                                 before[first] | mask if mode in (2,3) else before[first] & ~mask)
+                self.assertEqual(device.gpio_interrupt.values[second],
+                                 before[second] | mask if mode in (0,2) else before[second] & ~mask)
+
     def test_original_pic_init_tail_programs_all_group_tables_and_priorities(self):
         def image(address, size):
             segment = next(s for s in self.firmware.segments if s.virtual <= address < s.virtual+s.file_size)
@@ -797,7 +874,7 @@ class BootProbeTests(unittest.TestCase):
             self.assertEqual(device.pic_control.history, [first, second, 7])
 
     @slow
-    def test_pic_group_init_finishes_and_reaches_gpio_interrupt_init(self):
+    def test_gpio_interrupt_init_and_mao_constants_reach_unknown_mao_irq_mask(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
                        slow_counter=True, bootinfo_ram=True, watchdog=True,
@@ -808,11 +885,10 @@ class BootProbeTests(unittest.TestCase):
                        clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0,
                        clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0)
         self.assertEqual(result['stop'], 'unsupported_register')
-        self.assertEqual(result['unsupported_register']['operation'], 'write')
-        self.assertEqual(result['unsupported_register']['address'], 0x800005B4)
-        self.assertEqual(result['unsupported_register']['value'], 0xFFFFFFFF)
-        self.assertEqual(result['registers']['pc'], 0x14C284C)
-        self.assertEqual(result['instructions'], 3718614)
+        self.assertEqual(result['unsupported_register']['operation'], 'read')
+        self.assertEqual(result['unsupported_register']['address'], 0x8000532C)
+        self.assertEqual(result['registers']['pc'], 0xBE4D74)
+        self.assertEqual(result['instructions'], 3720612)
         primary = result['interrupt_device']
         secondary = result['secondary_pic']['groups']
         self.assertEqual(len(primary['config']), 51)
@@ -820,6 +896,16 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(len(secondary['ack_requests']), 2)
         self.assertTrue(all(v['last_value'] == 0xFFFFFFFF for v in secondary['ack_requests'].values()))
         self.assertFalse(primary['pic_groups']['pending_state_modeled'])
+        gpio = primary['gpio_interrupt']
+        other_gpio = result['secondary_pic']['gpio_interrupt']
+        self.assertEqual((gpio['writes'], other_gpio['writes']), (16, 8))
+        self.assertEqual(gpio['commands'][0x590]['writes'], 2)
+        self.assertEqual(gpio['configuration'][0x5B8], 0xFFFFFFFF)
+        mao = result['slow_counter']['mao_initialization']
+        self.assertEqual(mao['writes'], 6)
+        self.assertEqual(mao['registers'], {0x310:0x80, 0x338:0x38185F7F, 0x33C:0,
+                                          0x36C:0, 0x344:1, 0x318:0x630008})
+        self.assertFalse(mao['hardware_effects_modeled'])
         self.assertFalse(result['display_trace']['events'])
         self.assertFalse(result['guest_diagnostics'])
         self.assertTrue(result['payload_verified'])

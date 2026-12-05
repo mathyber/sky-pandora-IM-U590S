@@ -526,6 +526,40 @@ class PICGroupRegisters:
                     pending_state_modeled=False, irq_delivery_modeled=False)
 
 
+class GPIOInterruptRegisters:
+    """Finite GPIO interrupt configuration words; no input or pending-state model."""
+    def __init__(self, secondary=False):
+        self.configuration_offsets = ((0x5D0, 0x5D4, 0x5A8, 0x5AC, 0x5BC, 0x5C0) if secondary else
+            (0x5C8, 0x5CC, 0x5D8, 0x5A0, 0x5A4, 0x5B0, 0x5B4, 0x5B8, 0x5C4))
+        self.command_offsets = (0x594, 0x598) if secondary else (0x58C, 0x590, 0x59C)
+        self.offsets = self.configuration_offsets + self.command_offsets
+        self.values = {}
+        self.commands = {}
+        self.reads = self.writes = 0
+
+    def read(self, offset, size):
+        if size != 4 or offset not in self.values:
+            raise UnsupportedRegister(f'Unknown GPIO interrupt read {offset:#x}/{size}')
+        self.reads += 1
+        return self.values[offset]
+
+    def write(self, offset, size, value):
+        if size != 4 or offset not in self.offsets or not 0 <= value <= 0xFFFFFFFF:
+            raise UnsupportedRegister('Unknown GPIO interrupt write')
+        if offset in self.command_offsets:
+            previous, count = self.commands.get(offset, (None, 0))
+            self.commands[offset] = (value, count+1)
+        else:
+            self.values[offset] = value
+        self.writes += 1
+
+    def state(self):
+        return dict(configuration=self.values, reads=self.reads, writes=self.writes,
+                    commands={k: dict(last_value=v[0], writes=v[1]) for k, v in self.commands.items()},
+                    configuration_readback_modeled=True,
+                    input_signals_modeled=False, pending_state_modeled=False, irq_delivery_modeled=False)
+
+
 class SecondaryPICRegisters:
     """Trigger words, configuration latches and requests from HAL group descriptors."""
     base = 0x84000000
@@ -534,19 +568,24 @@ class SecondaryPICRegisters:
     def __init__(self, initial_word=None):
         self.trigger = PICTriggerRegisters(initial_word, (0x5F4, 0x580, 0x57C))
         self.groups = PICGroupRegisters(secondary=True)
+        self.gpio_interrupt = GPIOInterruptRegisters(secondary=True)
 
     def read(self, offset, size):
+        if offset in self.gpio_interrupt.offsets:
+            return self.gpio_interrupt.read(offset, size)
         if offset in self.groups.offsets:
             return self.groups.read(offset, size)
         return self.trigger.read(offset, size)
 
     def write(self, offset, size, value):
+        if offset in self.gpio_interrupt.offsets:
+            return self.gpio_interrupt.write(offset, size, value)
         if offset in self.groups.offsets:
             return self.groups.write(offset, size, value)
         self.trigger.write(offset, size, value)
 
     def state(self):
-        return dict(**self.trigger.state(), groups=self.groups.state())
+        return dict(**self.trigger.state(), groups=self.groups.state(), gpio_interrupt=self.gpio_interrupt.state())
 
 
 class PICControlRegister:
@@ -624,10 +663,13 @@ class EarlyInterruptRegisters:
         self.pic_control = PICControlRegister(pic_control_bits)
         self.pic_trigger = PICTriggerRegisters(pic_trigger_word)
         self.pic_groups = PICGroupRegisters()
+        self.gpio_interrupt = GPIOInterruptRegisters() if gpio_setup else None
 
     def write(self, offset, size, value):
         if size != 4 or offset % 4:
             raise UnsupportedRegister(f'Unsupported interrupt write {offset:#x}/{size}')
+        if self.gpio_interrupt and offset in self.gpio_interrupt.offsets:
+            return self.gpio_interrupt.write(offset, size, value)
         if offset in self.pic_groups.offsets:
             return self.pic_groups.write(offset, size, value)
         if offset in self.pic_trigger.offsets:
@@ -677,6 +719,8 @@ class EarlyInterruptRegisters:
             raise UnsupportedRegister(f'Unknown interrupt write {offset:#x}')
 
     def read(self, offset, size):
+        if self.gpio_interrupt and offset in self.gpio_interrupt.offsets:
+            return self.gpio_interrupt.read(offset, size)
         if offset in self.pic_groups.offsets:
             return self.pic_groups.read(offset, size)
         if offset in self.pic_trigger.offsets:
@@ -720,6 +764,8 @@ class EarlyInterruptRegisters:
         result['clock_inversion'] = self.clock_inversion.state()
         result['pic_trigger'] = self.pic_trigger.state()
         result['pic_groups'] = self.pic_groups.state()
+        if self.gpio_interrupt:
+            result['gpio_interrupt'] = self.gpio_interrupt.state()
         result['pic_control'] = self.pic_control.state()
         result['clock_status_a00'] = dict(bit0_hypothesis=self.clock_a00_bit0, reads=self.clock_a00_reads,
                                           upper_bits_known=False, writes_supported=False)
@@ -748,13 +794,24 @@ class SlowCounter:
         self.watchdog = watchdog
         self.watchdog_kicks = 0
         self.last_watchdog_kick = None
+        self.mao_registers = {}
+        self.mao_reads = self.mao_writes = 0
 
     def read(self, offset, size):
+        if offset == 0x338 and size == 4 and offset in self.mao_registers:
+            self.mao_reads += 1
+            return self.mao_registers[offset]
         if offset != 0x408 or size != 4:
             raise UnsupportedRegister(f'Unknown slow-counter read {offset:#x}/{size}')
         return (self.instruction_count() // self.instructions_per_tick) & 0xFFFFFFFF
 
     def write(self, offset, size, value):
+        constants = {0x310: 0x80, 0x33C: 0, 0x36C: 0, 0x344: 1, 0x318: 0x630008}
+        if size == 4 and ((offset in constants and value == constants[offset])
+                          or (offset == 0x338 and 0 <= value <= 0xFFFFFFFF)):
+            self.mao_registers[offset] = value
+            self.mao_writes += 1
+            return
         if self.watchdog and offset == 0x40C and size == 4 and value == 1:
             # Guest dog.c service routine 0x01B4DFDE. Watchdog expiry is not modeled.
             self.watchdog_kicks += 1
@@ -766,4 +823,7 @@ class SlowCounter:
         return dict(value=self.read(0x408, 4), instructions_per_tick=self.instructions_per_tick,
                     calibrated=False, interrupts=False, watchdog_service=self.watchdog,
                     watchdog_kicks=self.watchdog_kicks, last_watchdog_kick=self.last_watchdog_kick,
+                    mao_initialization=dict(registers=self.mao_registers, reads=self.mao_reads,
+                                            writes=self.mao_writes, control_readback_offsets=[0x338],
+                                            hardware_effects_modeled=False),
                     watchdog_expiry_modeled=False)

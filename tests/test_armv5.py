@@ -139,6 +139,37 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_mao_initialization_retains_control_without_fabricating_status(self):
+        device = SlowCounter(lambda: 0)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x338, 4)
+        device.write(0x338, 4, 0x38185F7F)
+        self.assertEqual(device.read(0x338, 4), 0x38185F7F)
+        device.write(0x310, 4, 0x80)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x310, 4)
+        for offset, size, value in ((0x318,4,0), (0x310,2,0x80), (0x350,4,0)):
+            with self.assertRaises(UnsupportedRegister):
+                device.write(offset, size, value)
+        self.assertFalse(device.state()['mao_initialization']['hardware_effects_modeled'])
+
+    def test_gpio_interrupt_configuration_requires_writes_and_never_invents_status(self):
+        device = EarlyInterruptRegisters(gpio_setup=True)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x5B4, 4)
+        device.write(0x5B4, 4, 0xFFFFFFFF)
+        self.assertEqual(device.read(0x5B4, 4), 0xFFFFFFFF)
+        device.write(0x58C, 4, 0xFFFFFFFF)
+        for offset in (0x58C, 0x5DC):
+            with self.assertRaises(UnsupportedRegister):
+                device.read(offset, 4)
+        secondary = SecondaryPICRegisters()
+        secondary.write(0x5BC, 4, 0xFFFFFFFF)
+        self.assertEqual(secondary.read(0x5BC, 4), 0xFFFFFFFF)
+        with self.assertRaises(UnsupportedRegister):
+            secondary.read(0x5E4, 4)
+        self.assertFalse(secondary.gpio_interrupt.state()['pending_state_modeled'])
+
     def test_pic_trigger_words_are_unknown_until_seeded_or_written(self):
         strict = EarlyInterruptRegisters()
         for offset in (0x460, 0x464, 0x468, 0x470):
