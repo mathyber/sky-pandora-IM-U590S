@@ -366,8 +366,32 @@ class DMOVBusControl:
         self.device_init_commands = []
         self.device_init_writes = 0
         self.device_init_phase = 0
+        self.channel_probe_channel = None
+        self.channel_probe_remaining = 0
+        self.channel_probe_status_reads = self.channel_probe_result_reads = 0
 
-    def read(self, offset, size, discarded_ci_read=False):
+    def read(self, offset, size, discarded_ci_read=False, discarded_channel_read=None):
+        if discarded_channel_read is not None:
+            if size != 4:
+                raise UnsupportedRegister('Unknown discarded DMOV channel read width')
+            if discarded_channel_read == 'status':
+                if offset not in range(0x200, 0x220, 4) or self.channel_probe_channel is not None:
+                    raise UnsupportedRegister('Unknown discarded DMOV channel status read')
+                self.channel_probe_channel = (offset-0x200)//4
+                self.channel_probe_remaining = 8
+                self.channel_probe_status_reads += 1
+            elif discarded_channel_read == 'result':
+                if (self.channel_probe_channel is None or self.channel_probe_remaining <= 0
+                        or offset != 0x40+4*self.channel_probe_channel):
+                    raise UnsupportedRegister('Unknown discarded DMOV result FIFO read')
+                self.channel_probe_remaining -= 1
+                self.channel_probe_result_reads += 1
+                if self.channel_probe_remaining == 0:
+                    self.channel_probe_channel = None
+            else:
+                raise UnsupportedRegister('Unknown discarded DMOV channel read kind')
+            self.reads += 1
+            return 0  # values are overwritten before the next external call
         if discarded_ci_read:
             if size != 4 or offset not in self.ci_offsets or self.ci_read_pending != offset:
                 raise UnsupportedRegister('Unknown discarded DMOV CI read')
@@ -422,6 +446,12 @@ class DMOVBusControl:
                                         access_control_effects_modeled=False),
                     device_initialization=dict(commands=self.device_init_commands, writes=self.device_init_writes,
                                                phase=self.device_init_phase, hardware_effects_modeled=False),
+                    channel_probe=dict(status_reads=self.channel_probe_status_reads,
+                                       result_reads=self.channel_probe_result_reads,
+                                       active_channel=self.channel_probe_channel, remaining=self.channel_probe_remaining,
+                                       discarded_read_representative=0, status_value_known=False,
+                                       fifo_contents_known=False,
+                                       read_side_effects_modeled=False),
                     transfers_modeled=False, hardware_effects_modeled=False)
 
 

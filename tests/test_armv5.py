@@ -139,6 +139,28 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_dmov_discarded_channel_reads_require_exact_fixed_sequence(self):
+        device = DMOVBusControl()
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x200, 4)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x40, 4, discarded_channel_read='result')
+        device.read(0x200, 4, discarded_channel_read='status')
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x204, 4, discarded_channel_read='status')
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x44, 4, discarded_channel_read='result')
+        for _ in range(8):
+            device.read(0x40, 4, discarded_channel_read='result')
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x40, 4, discarded_channel_read='result')
+        for offset in (0x200, 0x40, 0x300):
+            with self.assertRaises(UnsupportedRegister):
+                device.read(offset, 4)
+        state = device.state()['channel_probe']
+        self.assertEqual((state['status_reads'],state['result_reads'],state['remaining']), (1,8,0))
+        self.assertFalse(state['status_value_known'])
+
     def test_dmov_device_initialization_is_write_only_and_ordered(self):
         device = DMOVBusControl()
         with self.assertRaises(UnsupportedRegister):
