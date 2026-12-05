@@ -493,22 +493,60 @@ class PICTriggerRegisters:
                     irq_delivery_modeled=False, input_signals_modeled=False)
 
 
+class PICGroupRegisters:
+    """Written configuration latches and acknowledgement requests; no pending state."""
+    def __init__(self, secondary=False):
+        self.configuration_offsets = ((0x5F0, 0x578) if secondary else
+            (0x454, 0x440, 0x450, 0x444, 0x44C, 0x448, 0x438, 0x43C, 0x458, 0x45C))
+        self.ack_offsets = (0x5EC, 0x574) if secondary else (0x424, 0x410, 0x420, 0x414, 0x41C, 0x418)
+        self.offsets = self.configuration_offsets + self.ack_offsets
+        self.values = {}
+        self.acknowledgements = {}
+        self.reads = self.writes = 0
+
+    def read(self, offset, size):
+        if size != 4 or offset not in self.values:
+            raise UnsupportedRegister(f'Unknown PIC group read {offset:#x}/{size}')
+        self.reads += 1
+        return self.values[offset]
+
+    def write(self, offset, size, value):
+        if size != 4 or offset not in self.offsets or not 0 <= value <= 0xFFFFFFFF:
+            raise UnsupportedRegister('Unknown PIC group write')
+        if offset in self.ack_offsets:
+            last, count = self.acknowledgements.get(offset, (None, 0))
+            self.acknowledgements[offset] = (value, count+1)
+        else:
+            self.values[offset] = value
+        self.writes += 1
+
+    def state(self):
+        return dict(configuration=self.values, reads=self.reads, writes=self.writes,
+                    ack_requests={k: dict(last_value=v[0], writes=v[1]) for k, v in self.acknowledgements.items()},
+                    pending_state_modeled=False, irq_delivery_modeled=False)
+
+
 class SecondaryPICRegisters:
-    """Only three trigger words confirmed by the HAL group descriptors."""
+    """Trigger words, configuration latches and requests from HAL group descriptors."""
     base = 0x84000000
     size = 0x1000
 
     def __init__(self, initial_word=None):
         self.trigger = PICTriggerRegisters(initial_word, (0x5F4, 0x580, 0x57C))
+        self.groups = PICGroupRegisters(secondary=True)
 
     def read(self, offset, size):
+        if offset in self.groups.offsets:
+            return self.groups.read(offset, size)
         return self.trigger.read(offset, size)
 
     def write(self, offset, size, value):
+        if offset in self.groups.offsets:
+            return self.groups.write(offset, size, value)
         self.trigger.write(offset, size, value)
 
     def state(self):
-        return self.trigger.state()
+        return dict(**self.trigger.state(), groups=self.groups.state())
 
 
 class PICControlRegister:
@@ -585,10 +623,13 @@ class EarlyInterruptRegisters:
         self.clock_a00_reads = 0
         self.pic_control = PICControlRegister(pic_control_bits)
         self.pic_trigger = PICTriggerRegisters(pic_trigger_word)
+        self.pic_groups = PICGroupRegisters()
 
     def write(self, offset, size, value):
         if size != 4 or offset % 4:
             raise UnsupportedRegister(f'Unsupported interrupt write {offset:#x}/{size}')
+        if offset in self.pic_groups.offsets:
+            return self.pic_groups.write(offset, size, value)
         if offset in self.pic_trigger.offsets:
             self.pic_trigger.write(offset, size, value)
             return
@@ -626,7 +667,7 @@ class EarlyInterruptRegisters:
             # Guest 0xF0012ECC: disable/setup of probable kernel tick source.
             # No running counter, completion flags or IRQ are synthesized.
             self.timer_control = value
-        elif offset == 0x520:
+        elif 0x4B0 <= offset <= 0x578 and 0 <= value <= 7:
             self.config[offset] = value
         elif offset in (0x430, 0x434):
             self.enable[(offset-0x430)//4] = value
@@ -636,6 +677,8 @@ class EarlyInterruptRegisters:
             raise UnsupportedRegister(f'Unknown interrupt write {offset:#x}')
 
     def read(self, offset, size):
+        if offset in self.pic_groups.offsets:
+            return self.pic_groups.read(offset, size)
         if offset in self.pic_trigger.offsets:
             return self.pic_trigger.read(offset, size)
         if offset == 0x46C:
@@ -676,6 +719,7 @@ class EarlyInterruptRegisters:
         result['mclk'] = self.mclk.state()
         result['clock_inversion'] = self.clock_inversion.state()
         result['pic_trigger'] = self.pic_trigger.state()
+        result['pic_groups'] = self.pic_groups.state()
         result['pic_control'] = self.pic_control.state()
         result['clock_status_a00'] = dict(bit0_hypothesis=self.clock_a00_bit0, reads=self.clock_a00_reads,
                                           upper_bits_known=False, writes_supported=False)

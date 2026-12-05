@@ -161,8 +161,32 @@ class RegisterTests(unittest.TestCase):
         for offset in (0x5EC, 0x5F0, 0x574, 0x578):
             with self.assertRaises(UnsupportedRegister):
                 secondary.read(offset, 4)
+        for offset in (0x5F0, 0x578):
+            secondary.write(offset, 4, 0)
+            self.assertEqual(secondary.read(offset, 4), 0)
+        for offset in (0x5EC, 0x574):
+            secondary.write(offset, 4, 0xFFFFFFFF)
             with self.assertRaises(UnsupportedRegister):
-                secondary.write(offset, 4, 0)
+                secondary.read(offset, 4)
+
+    def test_pic_group_latches_and_priorities_reject_unknown_state(self):
+        device = EarlyInterruptRegisters()
+        for offset in (0x454, 0x438, 0x458):
+            with self.assertRaises(UnsupportedRegister):
+                device.read(offset, 4)
+            device.write(offset, 4, 0)
+            self.assertEqual(device.read(offset, 4), 0)
+        device.write(0x424, 4, 0xFFFFFFFF)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x424, 4)
+        for offset in (0x4B0, 0x520, 0x578):
+            device.write(offset, 4, 7)
+            self.assertEqual(device.config[offset], 7)
+            with self.assertRaises(UnsupportedRegister):
+                device.write(offset, 4, 8)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0x57C, 4, 0)
+        self.assertFalse(device.state()['pic_groups']['pending_state_modeled'])
 
     def test_pic_control_requires_explicit_bits_and_tracks_guest_writes(self):
         strict = EarlyInterruptRegisters()
