@@ -1,4 +1,5 @@
 """Narrow early-boot register models inferred from the guest's own code."""
+import struct
 
 
 class UnsupportedRegister(ValueError):
@@ -1007,14 +1008,24 @@ class MDDIHostRegisters:
     window = range(0x800, 0x900)
     # Register names and bits follow the Qualcomm MDDI host layout in Linux drivers/video/msm/mddi_hw.h
     # (PAD_CTL 0x68, CORE_VER 0x8C and command 0x0900 match the firmware's own use).
-    PRI_PTR, INT, INTEN, STAT = 0x08, 0x18, 0x1C, 0x28
-    CMD_LINK_ACTIVE = 0x0900
-    INT_PRI_LINK_LIST_DONE = 0x8000
+    PRI_PTR, INT, INTEN, REV_PTR, REV_SIZE, STAT, REV_PKT_CNT = 0x08, 0x18, 0x1C, 0x20, 0x24, 0x28, 0x44
+    CMD_LINK_ACTIVE, CMD_SEND_REV_ENCAP = 0x0900, 0x0600
+    INT_REV_DATA_AVAIL, INT_PRI_LINK_LIST_DONE = 0x0004, 0x8000
+    REGISTER_ACCESS = 0x92
     STAT_LINK_ACTIVE = 0x0001
     PIC_VECTOR = 40  # tramp 0x37 -> HAL 0x34 -> PIC vector 40 (bank 1, bit 15) in the AMSS tables
 
-    def __init__(self, initial=None):
+    def __init__(self, initial=None, client_registers=None):
         initial = dict(initial or {})
+        client_registers = dict(client_registers or {})
+        for address, value in client_registers.items():
+            if not 0 <= address <= 0xFFFFFFFF or not 0 <= value <= 0xFFFFFFFF:
+                raise ValueError('MDDI client register hypotheses must be 32-bit address=value')
+        self.client_registers = client_registers
+        self.memory = None  # (read(addr, n) -> bytes, write(addr, data)) wired by the probe for list/buffer DMA
+        self.pending_reads = []
+        self.rev_write = None
+        self.client_reads = []
         for offset, value in initial.items():
             if offset % 4 or not 0 <= offset < 0x100 or not 0 <= value <= 0xFFFFFFFF:
                 raise ValueError('MDDI host hypotheses must be word offset 0..0xFC = 32-bit value')
@@ -1058,6 +1069,8 @@ class MDDIHostRegisters:
                 self.commands.append(value)
             if value == self.CMD_LINK_ACTIVE:
                 self.link_active = True
+            elif value == self.CMD_SEND_REV_ENCAP and self.pending_reads:
+                self.deliver_reverse_packets()
             return
         if rel == self.INT:
             self.int_status &= ~value  # write-one-to-clear
@@ -1069,15 +1082,69 @@ class MDDIHostRegisters:
             # Assumption: the forward link list is consumed immediately; packet contents not executed.
             if len(self.lists) < 128:
                 self.lists.append(value)
+            self.scan_forward_list(value)
             self.int_status |= self.INT_PRI_LINK_LIST_DONE
+        if rel == self.REV_PTR:
+            self.rev_write = value
+
+    def scan_forward_list(self, address):
+        """Record register read requests (packet type 0x92, read flag 0x8000) in a forward link list.
+
+        Item layout as used by the firmware (Linux mddi_linked_list_type): flags, header count, data count,
+        reserved (16-bit each), data pointer, next pointer, then the packet header.
+        """
+        if self.memory is None:
+            raise UnsupportedRegister('MDDI forward list without guest memory access')
+        read, _ = self.memory
+        for _ in range(64):
+            if not address:
+                return
+            item = read(address, 0x10 + 0x0E)
+            header_count, next_ptr = struct.unpack_from('<H', item, 2)[0], struct.unpack_from('<I', item, 0x0C)[0]
+            if header_count >= 0x0E:
+                length, ptype, client, rw, reg = struct.unpack_from('<HHHHI', item, 0x10)
+                if ptype == self.REGISTER_ACCESS and rw & 0x8000:
+                    if rw & 0x3FFF != 1:
+                        raise UnsupportedRegister(f'MDDI register read of {rw & 0x3FFF} words not modeled')
+                    self.pending_reads.append((client, reg))
+            address = next_ptr
+        raise UnsupportedRegister('MDDI forward list longer than 64 items')
+
+    def deliver_reverse_packets(self):
+        """Write one register-access response per pending read into the REV_PTR ring and raise REV_DATA_AVAIL."""
+        _, write = self.memory
+        base, size = self.values.get(self.REV_PTR), self.values.get(self.REV_SIZE)
+        if base is None or not size or self.rev_write is None:
+            raise UnsupportedRegister('MDDI reverse encapsulation without REV_PTR/REV_SIZE')
+        count = 0
+        for client, reg in self.pending_reads:
+            if reg not in self.client_registers:
+                raise UnsupportedRegister(f'Unknown MDDI client register {reg:#x}; use --mddi-client-reg')
+            value = self.client_registers[reg]
+            # length excludes itself: type, client, rw, address, parameter CRC, data word, data CRC.
+            packet = struct.pack('<HHHHIHIH', 0x12, self.REGISTER_ACCESS, client, 0xC001, reg, 0, value, 0)
+            for byte in packet:
+                write(self.rev_write, bytes([byte]))
+                self.rev_write += 1
+                if self.rev_write >= base + size:
+                    self.rev_write = base
+            if len(self.client_reads) < 128:
+                self.client_reads.append(dict(client=client, register=reg, value=value))
+            count += 1
+        self.pending_reads = []
+        self.values[self.REV_PKT_CNT] = count
+        self.int_status |= self.INT_REV_DATA_AVAIL
 
     def state(self):
         return dict(initial_hypotheses=self.initial, registers=self.values, commands=self.commands,
                     read_log=self.read_log, reads=self.reads, writes=self.writes,
                     int_status=self.int_status, link_active=self.link_active, forward_lists=self.lists,
                     irqs_delivered=self.irqs, pic_vector=self.PIC_VECTOR,
+                    client_register_hypotheses=self.client_registers, client_reads=self.client_reads,
+                    pending_client_reads=self.pending_reads,
                     readback_after_write_modeled=True, link_list_completes_immediately=True,
-                    forward_packets_executed=False, reverse_packets_modeled=False,
+                    forward_packets_executed=False, reverse_packets_modeled=True,
+                    reverse_packet_crc_modeled=False,
                     other_status_bits_known=False, dma_modeled=False)
 
 
@@ -1365,7 +1432,7 @@ class EarlyInterruptRegisters:
     # Write-only words stored from AMSS RAM shadows; no guest read observed.
     shadow_write_offsets = (0x260,)
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None, hw_revision_word=None, mddi_registers=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -1390,7 +1457,9 @@ class EarlyInterruptRegisters:
             raise ValueError('Hardware revision word must be 32-bit')
         # 0x80000A40: read-only chip ID read by hw_msm_version/hw_partnum_version/hw_version_int.
         self.hw_revision_word = hw_revision_word
-        self.mddi_host = MDDIHostRegisters(mddi_registers) if mddi_registers is not None else None
+        if mddi_client_registers is not None and mddi_registers is None:
+            raise ValueError('MDDI client register hypotheses require the MDDI host model')
+        self.mddi_host = MDDIHostRegisters(mddi_registers, mddi_client_registers) if mddi_registers is not None else None
         self.hw_revision_reads = 0
         self.shadow_writes = {}
         if clock_a00_bit0 not in (None, 0, 1):

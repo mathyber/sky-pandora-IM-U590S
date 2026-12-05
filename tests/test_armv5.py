@@ -1244,11 +1244,13 @@ class RegisterTests(unittest.TestCase):
         state = device.state()['mddi_host']
         self.assertEqual(state['commands'], [0x400])
         self.assertEqual((state['reads'], state['writes']), (2, 2))
-        self.assertFalse(state['reverse_packets_modeled'])
+        self.assertFalse(state['reverse_packet_crc_modeled'])
 
     def test_mddi_host_int_stat_and_forward_list_completion(self):
         device = EarlyInterruptRegisters(mddi_registers={})
         host = device.mddi_host
+        ram = bytearray(0x100)
+        host.memory = (lambda a, n: bytes(ram[a - 0x058DD200:a - 0x058DD200 + n]), None)
         self.assertEqual(device.read(0x828, 4), 0)
         device.write(0x800, 4, 0x900)  # LINK_ACTIVE
         self.assertEqual(device.read(0x828, 4), 1)
@@ -1264,6 +1266,36 @@ class RegisterTests(unittest.TestCase):
         with self.assertRaises(UnsupportedRegister):
             device.write(0x828, 4, 0)
         self.assertEqual(host.state()['forward_lists'], [0x058DD280])
+
+    def test_mddi_register_read_request_gets_reverse_response_in_ring(self):
+        import struct
+        ram = bytearray(0x1000)  # guest RAM window 0x058DD000..
+        def read(a, n): return bytes(ram[a - 0x058DD000:a - 0x058DD000 + n])
+        def write(a, data): ram[a - 0x058DD000:a - 0x058DD000 + len(data)] = data
+        # Forward item observed at 0x058DD280: flags 0x11, header 14 bytes, next 0; read of register 0xBB.
+        item = bytes.fromhex('11000e00000000000000000000000000' '0e00920000000180bb000000')
+        write(0x058DD280, item)
+        device = EarlyInterruptRegisters(mddi_registers={}, mddi_client_registers={0xBB: 0x6464})
+        host = device.mddi_host
+        host.memory = (read, write)
+        device.write(0x820, 4, 0x058DDA00)  # REV_PTR
+        device.write(0x824, 4, 0x60)  # REV_SIZE
+        device.write(0x808, 4, 0x058DD280)
+        self.assertEqual(host.pending_reads, [(0, 0xBB)])
+        device.write(0x800, 4, 0x600)  # SEND_REV_ENCAP
+        packet = read(0x058DDA00, 20)
+        self.assertEqual(struct.unpack('<HHHHI', packet[:12]), (0x12, 0x92, 0, 0xC001, 0xBB))
+        self.assertEqual(struct.unpack_from('<I', packet, 0xE)[0], 0x6464)  # data word read by the driver at +0xE
+        self.assertEqual(device.read(0x844, 4), 1)
+        self.assertEqual(device.read(0x818, 4) & 4, 4)
+        self.assertEqual(host.client_reads, [dict(client=0, register=0xBB, value=0x6464)])
+        strict = EarlyInterruptRegisters(mddi_registers={}, mddi_client_registers={})
+        strict.mddi_host.memory = (read, write)
+        strict.write(0x820, 4, 0x058DDA00)
+        strict.write(0x824, 4, 0x60)
+        strict.write(0x808, 4, 0x058DD280)
+        with self.assertRaisesRegex(UnsupportedRegister, 'Unknown MDDI client register 0xbb'):
+            strict.write(0x800, 4, 0x600)
 
     def test_hw_revision_word_is_explicit_and_read_only(self):
         with self.assertRaises(UnsupportedRegister):

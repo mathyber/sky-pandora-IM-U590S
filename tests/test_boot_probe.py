@@ -1868,6 +1868,36 @@ class BootProbeTests(unittest.TestCase):
             self.assertEqual((device.clock_reset.reads, device.clock_reset.writes), (2, 2))
 
     @slow
+    def test_mddi_client_register_response_wakes_hs_task(self):
+        result = probe(self.firmware, 4400000, 600, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0,
+                       clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0, mao_irq_word=0,
+                       dmov_clock_bits=0, dmov_bus_bits=0, dmov_debug_bit0=0,
+                       dmov_start_status_bits=0, timer_write_status_bit0=1, hw_misc_word=0,
+                       ssbi_busy_bit0=0, pmic_registers={0x02: 0xB0}, pmic_fill=0, adie_a04_bits=0,
+                       bbrx_registers={0x01: 0}, clock_reset_word=0, i2c_control_words={8: 0, 0xA: 0}, probe_idle_irq=True, probe_idle_irq_source=27, co_registers={7: 0},
+                       hw_revision_word=0x100C00E1, mddi_registers={0x68: 0, 0x8C: 0x10, 0x30: 0, 0x58: 0},
+                       mddi_client_registers={0xBB: 0})
+        self.assertEqual(result['stop'], 'instruction_budget')
+        host = result['interrupt_device']['mddi_host']
+        self.assertEqual(host['client_reads'], [dict(client=0, register=0xBB, value=0)])
+        self.assertEqual(host['pending_client_reads'], [])
+        self.assertEqual(host['irqs_delivered'], 2)
+        self.assertEqual([e['instruction_count'] for e in result['mddi_irq_events']], [4318330, 4320417])
+        waits = [e['rex_wait'] for e in result['svc_tail'] if e.get('rex_wait')]
+        hs = [w for w in waits if w['name'] == 'HS']
+        self.assertEqual((hs[0]['wait_mask'], hs[0]['caller_return']), (0x1000000, 0x1B7FDFB))
+        self.assertEqual((hs[-1]['wait_mask'], hs[-1]['caller_return']), (0x80000000, 0x8BE49D))  # rex_timed_wait
+        self.assertTrue(any('Unverified MDDI client register values 0xbb=0x0' in a for a in result['assumptions']))
+        self.assertTrue(result['payload_verified'])
+
+    @slow
     def test_mddi_host_profile_takes_link_list_irq_and_requests_reverse_data(self):
         result = probe(self.firmware, 4400000, 600, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -1883,8 +1913,11 @@ class BootProbeTests(unittest.TestCase):
                        ssbi_busy_bit0=0, pmic_registers={0x02: 0xB0}, pmic_fill=0, adie_a04_bits=0,
                        bbrx_registers={0x01: 0}, clock_reset_word=0, i2c_control_words={8: 0, 0xA: 0}, probe_idle_irq=True, probe_idle_irq_source=27, co_registers={7: 0},
                        hw_revision_word=0x100C00E1, mddi_registers={0x68: 0, 0x8C: 0x10})
-        self.assertEqual(result['stop'], 'instruction_budget')
-        self.assertIn(result['registers']['pc'], (0xF000816C, 0xF0008170, 0xF0008174))
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['unsupported_register']['address'], 0x80000800)
+        self.assertEqual(result['unsupported_register']['value'], 0x600)  # SEND_REV_ENCAP with no client value
+        self.assertIn('Unknown MDDI client register 0xbb', result['unsupported_register']['error'])
+        self.assertEqual(result['instructions'], 4319587)
         host = result['interrupt_device']['mddi_host']
         self.assertEqual(host['commands'], [0x400, 0xA00, 0x301, 0x501, 0x900, 0x700, 0x600])
         self.assertEqual([e['offset'] for e in host['read_log']], [0x68, 0x8C, 0x1C, 0x1C, 0x1C])
@@ -1894,8 +1927,9 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(host['registers'][0x1C], 0x47EF4)
         self.assertEqual(host['irqs_delivered'], 1)
         self.assertEqual([e['instruction_count'] for e in result['mddi_irq_events']], [4318330])
-        acks = result['interrupt_device']['single_pending_source']['acknowledgements']
-        self.assertEqual(acks, [dict(source=27, bank=1, mask=4), dict(source=40, bank=1, mask=0x8000)])
+        pic = result['interrupt_device']['single_pending_source']
+        self.assertEqual(pic['acknowledgements'], [dict(source=27, bank=1, mask=4)])
+        self.assertEqual(pic['active_source'], 40)  # stop is inside mddi_host_isr, which issues SEND_REV_ENCAP
         self.assertEqual(len(result['idle_irq_probe']['events']), 1)
         self.assertFalse(result['display_trace']['frame_captured'])
         self.assertTrue(any('MDDI host at physical 0x80000800' in a for a in result['assumptions']))
