@@ -1928,6 +1928,8 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(updates[0]['instruction_count'], 10065510)
         host = result['interrupt_device']['mddi_host']
         self.assertEqual(host['irqs_delivered'], 574)
+        self.assertTrue(host['video_packets'])
+        self.assertGreaterEqual(host['video_packet_count'], len(host['video_packets']))
         self.assertTrue(any(bytes.fromhex(x['raw'])[18:20] == b'\x10\x00'
                             for x in host['forward_items']))
         self.assertFalse(result['display_trace']['frame_captured'])

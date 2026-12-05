@@ -1,5 +1,7 @@
 # Новые результаты исследования IM-U590S
 
+- [Первое изображение из пакетов MDDI](MDDI_VIDEO_CAPTURE_RU.md).
+
 - [Запись и стирание NAND](NAND_PROGRAM_ERASE_RU.md).
 
 - [Восстановление MIBIB из PDL и адресуемая NAND](MIBIB_RECONSTRUCTION_RU.md).
