@@ -8,6 +8,7 @@ param(
     [ValidateRange(0, 1)]
     [Nullable[int]]$MdspClocksOff = $null,
     [Nullable[long]]$ClockResetCWord = $null,
+    [switch]$SdccController,
     [switch]$TimerIrq,
     [string]$Out = "analysis/early-boot.json",
     [ValidateRange(0, 7)]
@@ -158,6 +159,9 @@ try {
         $clockArgs += "--probe-idle-irq"
     }
     $clockArgs += @("--trace-every", "$TraceEvery")
+    if ($SdccController) {
+        $clockArgs += "--sdcc-controller"
+    }
     if ($TimerIrq) {
         $clockArgs += "--timer-irq"
     }

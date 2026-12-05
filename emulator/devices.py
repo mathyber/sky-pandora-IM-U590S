@@ -7,6 +7,52 @@ class UnsupportedRegister(ValueError):
     pass
 
 
+class SDCCController:
+    """SDCC register subset used by S0189128 HAL initialization.
+
+    Reset control words are explicit zero hypotheses when this model is enabled.
+    Unknown words, active commands and data transfers stop rather than succeed silently.
+    """
+    base, size = 0x50000000, 0x1000
+    POWER, CLOCK, ARGUMENT, COMMAND = 0x00, 0x04, 0x08, 0x0C
+    DATA_TIMER, DATA_LENGTH, DATA_CONTROL = 0x24, 0x28, 0x2C
+    STATUS, CLEAR, MASK0, MASK1 = 0x34, 0x38, 0x3C, 0x40
+
+    def __init__(self):
+        self.values = {offset: 0 for offset in (self.POWER, self.CLOCK, self.ARGUMENT,
+            self.COMMAND, self.DATA_TIMER, self.DATA_LENGTH, self.DATA_CONTROL, self.MASK0, self.MASK1)}
+        self.status = 0
+        self.writes = []
+
+    def read(self, offset, size):
+        if size != 4:
+            raise UnsupportedRegister(f'Unsupported SDCC read {offset:#x}/{size}')
+        if offset == self.STATUS:
+            return self.status
+        if offset not in self.values:
+            raise UnsupportedRegister(f'Unknown SDCC read {offset:#x}/{size}')
+        return self.values[offset]
+
+    def write(self, offset, size, value):
+        if size != 4 or offset not in (*self.values, self.CLEAR):
+            raise UnsupportedRegister(f'Unknown SDCC write {offset:#x}/{size}')
+        if len(self.writes) < 128:
+            self.writes.append(dict(offset=offset, value=value))
+        if offset == self.CLEAR:
+            self.status &= ~value
+            return
+        if offset == self.COMMAND and value & 0x400:
+            raise UnsupportedRegister(f'SDCC active command {value:#x}, argument {self.values[self.ARGUMENT]:#x}')
+        if offset == self.DATA_CONTROL and value & 1:
+            raise UnsupportedRegister('SDCC data transfer is not modeled')
+        self.values[offset] = value
+
+    def state(self):
+        return dict(registers=self.values, status=self.status, first_writes=self.writes,
+                    reset_control_words_assumed_zero=True, idle_status_assumed_zero=True,
+                    card_modeled=False, commands_modeled=False, data_transfers_modeled=False)
+
+
 class MiscClockControl:
     """Observed 9-bit clock control latch; no frequency/PLL/status simulation."""
     def __init__(self, initial=None):
