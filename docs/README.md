@@ -1,5 +1,7 @@
 # Новые результаты исследования IM-U590S
 
+- [Аппаратный I²C, тачскрин, акселерометр и «NV Rebuilding»](I2C_TOUCH_ACCEL_NV_RU.md).
+
 - [Ресурсы PDL в NAND и причина сбоя MDL_Init](PDL_PAYLOADS_AND_MDL_RU.md).
 
 - [Цветная область под экраном и захват её I²C](LOWER_COLOR_AREA_RU.md).

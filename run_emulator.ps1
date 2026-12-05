@@ -3,6 +3,7 @@ param(
     [int]$Seconds = 150,
     [ValidateRange(1, 2147483647)]
     [int]$TraceEvery = 1,
+    [Nullable[int]]$I2cStatusWord = $null,
     [string]$Out = "analysis/early-boot.json",
     [ValidateRange(0, 7)]
     [Nullable[int]]$GpioDriveReset = $null,
@@ -152,6 +153,9 @@ try {
         $clockArgs += "--probe-idle-irq"
     }
     $clockArgs += @("--trace-every", "$TraceEvery")
+    if ($null -ne $I2cStatusWord) {
+        $clockArgs += @("--i2c-status-word", "$I2cStatusWord")
+    }
     if ($NandPdlPayloads) {
         $clockArgs += "--nand-pdl-payloads"
     }

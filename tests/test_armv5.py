@@ -948,6 +948,44 @@ class RegisterTests(unittest.TestCase):
             device.write(0x380, 4, 0x100)
         self.assertEqual(device.state()['nand_select']['test_pulses'], 1)
 
+    def test_secondary_gpio_input_banks_combine_latches_and_trace_bus5(self):
+        with self.assertRaises(UnsupportedRegister):
+            SecondaryGPIORegisters().read(0x440, 4)
+        gpio = SecondaryGPIORegisters({2: 0, 5: 0})
+        with self.assertRaises(UnsupportedRegister):
+            gpio.read(0x440, 4)
+        gpio.write(0x408, 4, 0x3000)
+        gpio.write(0x400, 4, 0x2000)
+        self.assertEqual(gpio.read(0x440, 4), 0x2000)
+        with self.assertRaises(UnsupportedRegister):
+            gpio.read(0x444, 4)
+        state = gpio.state()
+        self.assertEqual(state['gpio_input'], dict(input_bits_hypothesis={2: 0}, reads=1))
+        self.assertIn('bus5_i2c_trace', state)
+
+    def test_i2c_status_hypothesis_is_constant_and_counted(self):
+        with self.assertRaises(ValueError):
+            EarlyInterruptRegisters(i2c_status_word=0x10000)
+        with self.assertRaises(UnsupportedRegister):
+            EarlyInterruptRegisters().read(0xA4C, 4)
+        device = EarlyInterruptRegisters(i2c_status_word=0)
+        self.assertEqual([device.read(0xA4C, 4) for _ in range(3)], [0, 0, 0])
+        self.assertEqual(device.state()['i2c_status'],
+                         dict(word_hypothesis=0, reads=3, data_and_transfers_modeled=False))
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0xA50, 4)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0xA44, 4, 0x12)
+        for word in (0x190, 0x01, 0x191, 0x2FF, 0x190, 0x205):
+            device.write(0xA44, 4, word)
+        log = device.state()['i2c_master_writes']
+        self.assertEqual([(t['address'], t['bytes'], t['restarts']) for t in log['transactions']],
+                         [(0x48, [0x90, 0x01, 0x91, 0xFF], [2]), (0x48, [0x90, 0x05], [])])
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0xA44, 4, 0x400)
+        with self.assertRaises(UnsupportedRegister):
+            EarlyInterruptRegisters().write(0xA44, 4, 0x190)
+
     def test_flash_type_bit_is_returned_only_for_guarded_read(self):
         with self.assertRaises(ValueError):
             EarlyInterruptRegisters(flash_type_bit0=2)
@@ -991,7 +1029,7 @@ class RegisterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             EarlyInterruptRegisters(gpio_input_bits={5: 0})  # requires GPIO setup
         with self.assertRaises(ValueError):
-            EarlyInterruptRegisters(gpio_setup=True, gpio_input_bits={2: 0})  # banks 2/3 live elsewhere
+            EarlyInterruptRegisters(gpio_setup=True, gpio_input_bits={6: 0})  # no such bank
         device = EarlyInterruptRegisters(gpio_setup=True, gpio_input_bits={5: 0x100})
         with self.assertRaises(UnsupportedRegister):
             device.read(0x940, 4)  # OUT/OE not written yet

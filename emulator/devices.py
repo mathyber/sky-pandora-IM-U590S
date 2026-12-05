@@ -819,26 +819,52 @@ class SecondaryGPIORegisters:
     """Second TLMM config pair and group latches from the guest initializer."""
     base = 0x84004000
     size = 0x1000
+    # Banks 2/3 of the S0189128 GPIO bank table 0x02C9A5C4: bank -> (OUT, IN, OE).
+    banks = {2: (0x408, 0x440, 0x400), 3: (0x40C, 0x444, 0x404)}
+    # I2C bus 5 of table 0x030F2E60 (accelerometer path): bank 2, SCL 0x2000, SDA 0x1000.
+    BUS5_SCL, BUS5_SDA = 0x2000, 0x1000
 
-    def __init__(self):
+    def __init__(self, input_bits=None):
         self.gpio = GPIOConfigPort()
         self.latches = {}
+        self.input_bits = {b: v for b, v in (input_bits or {}).items() if b in self.banks}
+        self.input_reads = 0
+        self.bus5_trace = I2CTrace() if 2 in self.input_bits else None
 
     def write(self, offset, size, value):
         if size == 4 and offset in (0x400, 0x404, 0x408, 0x40C):
             self.latches[offset] = value
+            if self.bus5_trace and offset in (0x400, 0x408) and {0x400, 0x408} <= self.latches.keys():
+                levels = self.pin_levels(2)
+                self.bus5_trace.observe(levels & self.BUS5_SCL, levels & self.BUS5_SDA)
             return
         if offset not in (0x430, 0x434):
             raise UnsupportedRegister(f'Unknown secondary GPIO write {offset:#x}')
         self.gpio.write(offset-0x430, size, value)
 
+    def pin_levels(self, bank):
+        out, _, oe = self.banks[bank]
+        enable = self.latches[oe]
+        return (self.latches[out] & enable) | (self.input_bits[bank] & ~enable & 0xFFFFFFFF)
+
     def read(self, offset, size):
         if size == 4 and offset in self.latches:
             return self.latches[offset]
+        for bank, (out, inp, oe) in self.banks.items():
+            if size == 4 and offset == inp and bank in self.input_bits:
+                if out not in self.latches or oe not in self.latches:
+                    raise UnsupportedRegister(f'Secondary GPIO IN {offset:#x} before OUT/OE latches were written')
+                self.input_reads += 1
+                return self.pin_levels(bank)
         raise UnsupportedRegister(f'Unknown secondary GPIO read {offset:#x}/{size}')
 
     def state(self):
-        return dict(**self.gpio.state(), register_latches=self.latches)
+        result = dict(**self.gpio.state(), register_latches=self.latches)
+        if self.input_bits:
+            result['gpio_input'] = dict(input_bits_hypothesis=self.input_bits, reads=self.input_reads)
+        if self.bus5_trace:
+            result['bus5_i2c_trace'] = self.bus5_trace.state()
+        return result
 
 
 class PICTriggerRegisters:
@@ -1617,6 +1643,48 @@ class UIMInitializationRegisters:
                     card_presence_known=False, card_responses_modeled=False, irq_delivery_modeled=False)
 
 
+class I2CMasterWrites:
+    """Passive log of WRITE_DATA words (0x80000A44) of the hardware I2C master.
+
+    Bit layout inferred from Qualcomm i2c-msm: bits 0..7 byte, bit 8 address byte,
+    bit 9 last byte. No slave answers, ACK timing or read data are modeled here.
+    """
+    OFFSET = 0xA44
+    ADDRESS_BYTE, LAST_BYTE = 0x100, 0x200
+
+    def __init__(self):
+        self.transactions = []
+        self.current = None
+        self.writes = 0
+        self.dropped = 0
+
+    def write(self, size, value):
+        if size != 4 or value & ~0x3FF:
+            raise UnsupportedRegister(f'Unsupported I2C WRITE_DATA {value:#x}/{size}')
+        self.writes += 1
+        byte = value & 0xFF
+        if value & self.ADDRESS_BYTE:
+            if self.current is not None:
+                self.current['restarts'].append(len(self.current['bytes']))
+            else:
+                self.current = dict(address=byte >> 1, bytes=[], restarts=[], first_write=self.writes)
+            self.current['bytes'].append(byte)
+        elif self.current is None:
+            raise UnsupportedRegister(f'I2C data byte {byte:#x} without an address byte')
+        else:
+            self.current['bytes'].append(byte)
+        if value & self.LAST_BYTE:
+            if len(self.transactions) < 128:
+                self.transactions.append(self.current)
+            else:
+                self.dropped += 1
+            self.current = None
+
+    def state(self):
+        return dict(writes=self.writes, transactions=self.transactions, open_transaction=self.current,
+                    dropped_transactions=self.dropped, slave_responses_modeled=False)
+
+
 class I2CControllerRegisters:
     """Two halfword control latches observed in i2c_init; no bus traffic or status."""
     base, size = 0x30030000, 0x1000
@@ -1781,7 +1849,7 @@ class EarlyInterruptRegisters:
     # Bank IN words from the S0189128 GPIO bank table 0x02C9A5C4 ([OUT, IN, OE] per bank).
     gpio_in_banks = {0x934: 0, 0x938: 1, 0x93C: 4, 0x940: 5}
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, i2c_status_word=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -1795,10 +1863,13 @@ class EarlyInterruptRegisters:
         if gpio_input_bits is not None and not gpio_setup:
             raise ValueError('GPIO input hypothesis requires GPIO setup')
         for bank, bits in (gpio_input_bits or {}).items():
-            if bank not in self.gpio_in_banks.values() or not 0 <= bits <= 0xFFFFFFFF:
+            known = set(self.gpio_in_banks.values()) | set(SecondaryGPIORegisters.banks)
+            if bank not in known or not 0 <= bits <= 0xFFFFFFFF:
                 raise ValueError(f'Unsupported GPIO input hypothesis {bank}={bits:#x}')
         # External pin levels for bits configured as inputs (OE bit clear); explicit hypothesis.
-        self.gpio_input_bits = dict(gpio_input_bits or {})
+        # Banks 2/3 live in the secondary window and are handled by SecondaryGPIORegisters.
+        self.gpio_input_bits = {b: v for b, v in (gpio_input_bits or {}).items()
+                                if b in self.gpio_in_banks.values()}
         self.led_i2c_trace = I2CTrace() if 5 in self.gpio_input_bits else None
         if mdp_debug_bus is not None and mdp_registers is None:
             raise ValueError('MDP debug bus hypotheses require the MDP window')
@@ -1808,6 +1879,13 @@ class EarlyInterruptRegisters:
         # 0x80000274 bit 0, read by flash_msm_get_device_type: 1 -> NAND probe, 0 -> no device.
         self.flash_type_bit0 = flash_type_bit0
         self.flash_type_reads = 0
+        if i2c_status_word is not None and not 0 <= i2c_status_word <= 0xFFFF:
+            raise ValueError('I2C status hypothesis must be a 16-bit value')
+        # 0x80000A4C: STATUS of the hardware I2C master (base 0xA44, layout as Qualcomm i2c-msm:
+        # bit 0 WR_BUF_FULL, bit 1 RD_BUF_FULL, bits 2..7 errors, bit 8 BUS_ACTIVE). Constant hypothesis.
+        self.i2c_status_word = i2c_status_word
+        self.i2c_status_reads = 0
+        self.i2c_writes = I2CMasterWrites() if i2c_status_word is not None else None
         self.nand_status = NANDStatus() if nand_controller else None
         if nand_select_word is not None and not nand_controller:
             raise ValueError('NAND select word hypothesis requires the NAND controller model')
@@ -1855,6 +1933,8 @@ class EarlyInterruptRegisters:
             raise UnsupportedRegister(f'Unsupported interrupt write {offset:#x}/{size}')
         if self.mddi_host and offset in MDDIHostRegisters.window:
             return self.mddi_host.write(offset, size, value)
+        if self.i2c_writes and offset == I2CMasterWrites.OFFSET:
+            return self.i2c_writes.write(size, value)
         if offset == 0xA48 and 0 <= value <= 0xFFFFFFFF:
             # i2c_setup_path 0x01830AB0: full clock-field write at 0x01830C52.
             # No readback, bus traffic, attached slaves or timing effects modeled.
@@ -1944,6 +2024,9 @@ class EarlyInterruptRegisters:
             return self.clock_reset.read(size)
         if self.mddi_host and offset in MDDIHostRegisters.window:
             return self.mddi_host.read(offset, size)
+        if (offset, size) == (0xA4C, 4) and self.i2c_status_word is not None:
+            self.i2c_status_reads += 1
+            return self.i2c_status_word
         if (offset, size) == (0xA40, 4) and self.hw_revision_word is not None:
             self.hw_revision_reads += 1
             return self.hw_revision_word
@@ -2038,6 +2121,9 @@ class EarlyInterruptRegisters:
         result['nand_select'] = self.nand_select.state() if self.nand_select else None
         result['flash_type'] = dict(bit0_hypothesis=self.flash_type_bit0, reads=self.flash_type_reads,
                                     other_bits_known=False)
+        result['i2c_status'] = dict(word_hypothesis=self.i2c_status_word, reads=self.i2c_status_reads,
+                                    data_and_transfers_modeled=False)
+        result['i2c_master_writes'] = self.i2c_writes.state() if self.i2c_writes else None
         result['hw_revision'] = dict(word_hypothesis=self.hw_revision_word, reads=self.hw_revision_reads,
                                      version=None if self.hw_revision_word is None else self.hw_revision_word >> 28,
                                      part_number=None if self.hw_revision_word is None else (self.hw_revision_word >> 12) & 0x1FFF,
