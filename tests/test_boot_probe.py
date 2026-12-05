@@ -1923,7 +1923,7 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(result['instructions'], 5187195)
         mdp = result['interrupt_device']['mdp']
         # mdp_set_ccs: script address in +0x08, start in +0x04, busy bit 0 of +0x1C read idle.
-        self.assertEqual(mdp['first_writes'][-2:], [[0x08, 4, 0x03125D00], [0x04, 4, 1]])
+        self.assertEqual(mdp['first_writes'][-2:], [(0x08, 4, 0x03125D00), (0x04, 4, 1)])
         self.assertTrue(result['payload_verified'])
 
     @slow
