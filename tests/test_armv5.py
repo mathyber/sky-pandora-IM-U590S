@@ -11,7 +11,8 @@ from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedR
                               GPIOConfigPort, SecondaryGPIORegisters, GPIODriveStrength, MiscClockControl,
                               ClockBootControl, AuxiliaryClockInit, PLLRegisters, MCLKRegisters,
                               MemoryRefreshRegisters, ClockInversionRegisters, ClockGateInit, ClockCGCRegisters, DMOVBusControl,
-                              HwMiscControl, SSBIChannels, AuxSSBIChannels)
+                              HwMiscControl, SSBIChannels, AuxSSBIChannels,
+                              PMICRegisters)
 
 
 class ExceptionTests(unittest.TestCase):
@@ -932,6 +933,47 @@ class RegisterTests(unittest.TestCase):
         with self.assertRaises(UnsupportedRegister):
             aux.read(0x5A0, 4, busy_poll=True)
         self.assertEqual(AuxSSBIChannels(0).read(0x5A0, 4, busy_poll=True), 0)
+
+    def test_sbi_commands_reach_explicit_pmic_registers_only(self):
+        with self.assertRaises(ValueError):
+            PMICRegisters({0x100: 0})
+        channels = SSBIChannels(0)
+        channels.write(0, 4, 0x8095)
+        with self.assertRaises(UnsupportedRegister):
+            channels.write(8, 4, 0x01020000)  # no PMIC model attached
+        pmic = PMICRegisters({0x02: 0xB1})
+        channels = SSBIChannels(0, pmic)
+        with self.assertRaises(UnsupportedRegister):
+            channels.write(8, 4, 0x01020000)  # CTL not programmed yet
+        channels.write(0, 4, 0x8095)
+        with self.assertRaises(UnsupportedRegister):
+            channels.read(0x10, 4)
+        channels.write(8, 4, 0x01020000)
+        with self.assertRaises(UnsupportedRegister):
+            channels.read(0x10, 4)  # completion not yet observed
+        with self.assertRaises(UnsupportedRegister):
+            channels.write(8, 4, 0x01020000)
+        self.assertEqual(channels.completion_status(), 0xF)
+        with self.assertRaises(UnsupportedRegister):
+            channels.completion_status()
+        self.assertEqual(channels.read(0x10, 4), 0xB1)
+        with self.assertRaises(UnsupportedRegister):
+            channels.read(0x10, 4)
+        channels.write(8, 4, 0x0040005A)  # write 0x5A to register 0x40
+        channels.completion_status()
+        channels.write(8, 4, 0x01400000)
+        channels.completion_status()
+        self.assertEqual(channels.read(0x10, 4), 0x5A)
+        with self.assertRaises(UnsupportedRegister):
+            channels.write(8, 4, 0x01410000)  # unknown register stops
+        for bad in (0x02010000, 0x01020001, 0x0000FF00):
+            fresh = SSBIChannels(0, PMICRegisters({0x02: 0}))
+            fresh.write(0, 4, 0x8095)
+            with self.assertRaises(UnsupportedRegister):
+                fresh.write(8, 4, bad)
+        state = pmic.state()
+        self.assertEqual(state['registers'][0x40], 0x5A)
+        self.assertEqual([e['address'] for e in state['read_log']], [0x02, 0x40])
 
     def test_unknown_registers_do_not_behave_like_ram(self):
         device = EarlyInterruptRegisters()

@@ -648,6 +648,20 @@ class BootProbeTests(unittest.TestCase):
             uc.emu_start(0xFC20EB, 0x7000F00, count=3000)
             self.assertEqual(uc.reg_read(UC_ARM_REG_R0), result)
             self.assertEqual(channels.busy_reads, reads)
+        for status, result, reads in ((0xF, 0, 1), (0x10, 1, 101)):
+            uc = self._ssbi_engine()
+            seen = []
+            def done_read(engine, offset, size, user):
+                seen.append(offset)
+                return status
+            uc.mmio_map(0xFAD00000, 0x1000, done_read, None, None, None)
+            uc.reg_write(UC_ARM_REG_SP, 0x7000800)
+            uc.reg_write(UC_ARM_REG_LR, 0x7000F00)
+            uc.reg_write(UC_ARM_REG_R0, 0)
+            uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+            uc.emu_start(0xFC2133, 0x7000F00, count=3000)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_R0), result)
+            self.assertEqual(seen, [0x494] * reads)
 
     def test_original_cgc_preserved_words_use_exact_masks(self):
         page = 0x180F000
@@ -1483,6 +1497,31 @@ class BootProbeTests(unittest.TestCase):
             first = (old & 6) + 1
             second = (first & 5) + 2
             self.assertEqual(device.pic_control.history, [first, second, 7])
+
+    @slow
+    def test_pmic_rev_id_profile_reads_rev_id_and_reaches_vreg_status(self):
+        result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0,
+                       clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0, mao_irq_word=0,
+                       dmov_clock_bits=0, dmov_bus_bits=0, dmov_debug_bit0=0,
+                       dmov_start_status_bits=0, timer_write_status_bit0=1, hw_misc_word=0,
+                       ssbi_busy_bit0=0, pmic_registers={0x02: 0xB0})
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['unsupported_register']['address'], 0x80005008)
+        self.assertEqual(result['unsupported_register']['value'], 0x01180000)
+        self.assertIn('Unknown PMIC register 0x18', result['unsupported_register']['error'])
+        self.assertEqual(result['instructions'], 3771375)
+        pmic = result['slow_counter']['ssbi_channels']['pmic']
+        self.assertEqual([e['address'] for e in pmic['read_log']], [0x02, 0x02])
+        self.assertTrue(any('PMIC register hypotheses 0x02=0xb0' in a for a in result['assumptions']))
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
 
     @slow
     def test_ssbi_ready_profile_reaches_first_read_command(self):

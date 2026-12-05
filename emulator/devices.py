@@ -982,6 +982,7 @@ class EarlyInterruptRegisters:
         self.clock_inversion = ClockInversionRegisters(clock_inversion_word)
         self.pause_writes = self.pause_units = 0
         self.pause_last = None
+        self.sbi_completion = None  # wired by the probe to the SBI controller
         self.shadow_writes = {}
         if clock_a00_bit0 not in (None, 0, 1):
             raise ValueError('Clock status 0xA00 hypothesis is a single bit')
@@ -1046,6 +1047,8 @@ class EarlyInterruptRegisters:
             raise UnsupportedRegister(f'Unknown interrupt write {offset:#x}')
 
     def read(self, offset, size):
+        if (offset, size) == (0x494, 4) and self.sbi_completion is not None:
+            return self.sbi_completion()
         if self.gpio_interrupt and offset in self.gpio_interrupt.offsets:
             return self.gpio_interrupt.read(offset, size)
         if offset in self.pic_groups.offsets:
@@ -1179,6 +1182,45 @@ class TimerCompareRegisters:
                     expiration_modeled=False, irq_delivery_modeled=False)
 
 
+class PMICRegisters:
+    """Byte registers of the SBI-attached PMIC; every initial value is an explicit hypothesis.
+
+    Reads of a register return its hypothesis value until the guest writes it, then the
+    last written byte. Unknown registers stop emulation. Analog effects, interrupts and
+    read-only status semantics are not modeled.
+    """
+    def __init__(self, initial=None):
+        initial = dict(initial or {})
+        for address, value in initial.items():
+            if not (0 <= address <= 0xFF and 0 <= value <= 0xFF):
+                raise ValueError('PMIC register hypotheses must be byte address=byte value')
+        self.initial = initial
+        self.values = dict(initial)
+        self.read_log = []
+        self.write_log = []
+        self.reads = self.writes = 0
+
+    def read(self, slave, address):
+        if address not in self.values:
+            raise UnsupportedRegister(f'Unknown PMIC register {address:#04x} (slave {slave:#x}); use --pmic-reg')
+        self.reads += 1
+        if len(self.read_log) < 128:
+            self.read_log.append(dict(slave=slave, address=address, value=self.values[address]))
+        return self.values[address]
+
+    def write(self, slave, address, value):
+        self.values[address] = value
+        self.writes += 1
+        if len(self.write_log) < 128:
+            self.write_log.append(dict(slave=slave, address=address, value=value))
+
+    def state(self):
+        return dict(initial_hypotheses=self.initial, registers=self.values, reads=self.reads,
+                    writes=self.writes, read_log=self.read_log, write_log=self.write_log,
+                    readback_after_write_modeled=True, analog_effects_modeled=False,
+                    interrupts_modeled=False)
+
+
 class SSBIChannels:
     """SSBI-like channels 0x80005000+n*0x100 programmed by AMSS 0x00FC1EC4.
 
@@ -1187,21 +1229,38 @@ class SSBIChannels:
     masked updates read back the last guest write. +4 receives constant 1.
     Serial transfers, PMIC responses and interrupts are not modeled.
     """
-    channels = range(4)
+    channels = range(3)  # n=3 +0x10 would collide with MAO word 0x80005310
     control_mask = 0x1FFFF
 
-    def __init__(self, busy_bit0=None):
+    def __init__(self, busy_bit0=None, pmic=None):
         if busy_bit0 not in (None, 0, 1):
             raise ValueError('SSBI busy hypothesis must be 0 or 1')
         self.busy_bit0 = busy_bit0
+        self.pmic = pmic
         self.control = {}
         self.enable = {}
         self.reads = self.writes = self.discarded_reads = self.busy_reads = 0
+        self.commands = 0
+        self.done_pending = False
+        self.read_data = None
 
     def owns(self, offset):
-        return offset & 0xFF in (0, 4, 0x14) and offset >> 8 in self.channels
+        return offset & 0xFF in (0, 4, 8, 0x10, 0x14) and offset >> 8 in self.channels
+
+    def completion_status(self):
+        # Low nibble of 0x80000494 polled by 0x00FC2132; 0xF is a representative.
+        if not self.done_pending:
+            raise UnsupportedRegister('SBI completion status without a pending command')
+        self.done_pending = False
+        return 0xF
 
     def read(self, offset, size, discarded=False, busy_poll=False):
+        if offset & 0xFF == 0x10 and not busy_poll and not discarded:
+            if size != 4 or self.read_data is None or self.done_pending:
+                raise UnsupportedRegister(f'SBI read data {offset:#x} without completed read command')
+            value, self.read_data = self.read_data, None
+            self.reads += 1
+            return value
         if busy_poll:
             if size != 4 or offset & 0xFF != 0x14 or self.busy_bit0 is None:
                 raise UnsupportedRegister(f'Unknown SSBI busy read {offset:#x}')
@@ -1218,6 +1277,8 @@ class SSBIChannels:
         raise UnsupportedRegister(f'Unknown SSBI channel read {offset:#x}/{size}')
 
     def write(self, offset, size, value):
+        if offset & 0xFF == 8:
+            return self.command(offset, size, value)
         if size == 4 and offset & 0xFF == 4 and value == 1:
             self.enable[offset] = value
         elif size == 4 and offset & 0xFF == 0 and 0 <= value <= self.control_mask:
@@ -1226,8 +1287,24 @@ class SSBIChannels:
             raise UnsupportedRegister(f'Unknown SSBI channel write {offset:#x}={value:#x}')
         self.writes += 1
 
+    def command(self, offset, size, value):
+        ctl = self.control.get(offset & ~0xFF)
+        if (size != 4 or self.pmic is None or ctl is None or self.done_pending
+                or value & ~0x01FF00FF or (value & 0x01000000 and value & 0xFF)):
+            raise UnsupportedRegister(f'Unsupported SBI command {offset:#x}={value:#x}')
+        slave, address = (ctl >> 8) & 0x3F, (value >> 16) & 0xFF
+        if value & 0x01000000:
+            self.read_data = self.pmic.read(slave, address)
+        else:
+            self.pmic.write(slave, address, value & 0xFF)
+            self.read_data = None
+        self.commands += 1
+        self.writes += 1
+        self.done_pending = True
+
     def state(self):
         return dict(control=self.control, enable=self.enable, reads=self.reads, writes=self.writes,
+                    commands=self.commands, pmic=self.pmic.state() if self.pmic else None,
                     discarded_reads=self.discarded_reads, busy_bit0_hypothesis=self.busy_bit0,
                     busy_reads=self.busy_reads, readback_after_write_modeled=True,
                     transfers_modeled=False, irq_delivery_modeled=False)
@@ -1242,7 +1319,7 @@ class SlowCounter:
     base = 0x80005000
     size = 0x1000
 
-    def __init__(self, instruction_count, instructions_per_tick=128, watchdog=False, mao_irq_word=None, timer_write_status_bit0=None, ssbi_busy_bit0=None):
+    def __init__(self, instruction_count, instructions_per_tick=128, watchdog=False, mao_irq_word=None, timer_write_status_bit0=None, ssbi_busy_bit0=None, pmic=None):
         if instructions_per_tick <= 0:
             raise ValueError('Counter scale must be positive')
         self.instruction_count = instruction_count
@@ -1256,7 +1333,7 @@ class SlowCounter:
         self.timer_compare = TimerCompareRegisters(
             lambda: (self.instruction_count() // self.instructions_per_tick) & 0xFFFFFFFF,
             timer_write_status_bit0)
-        self.ssbi_channels = SSBIChannels(ssbi_busy_bit0)
+        self.ssbi_channels = SSBIChannels(ssbi_busy_bit0, pmic)
 
     def read(self, offset, size, discarded_channel=False, busy_poll=False):
         if self.ssbi_channels.owns(offset) or discarded_channel or busy_poll:

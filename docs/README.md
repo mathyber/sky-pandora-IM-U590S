@@ -38,6 +38,7 @@
 - [Таймерная запись и экспериментальный post-write status](TIMER_COMPARE_PROTOCOL_RU.md).
 - [hw_misc_ctl_init и следующие константные записи](HW_MISC_CTL_INIT_RU.md).
 - [SSBI-подобные каналы: инициализация и опрос занятости](SSBI_CHANNELS_RU.md).
+- [Передачи SBI и явные регистры PMIC](SBI_PMIC_TRANSFERS_RU.md).
 - [Скрытые режимы загрузки по комбинациям клавиш](HIDDEN_BOOT_MODES_RU.md).
 - [Ранее составленное досье](../Pantech_IM-U590S_research.md).
 
