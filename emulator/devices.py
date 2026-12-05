@@ -498,7 +498,7 @@ class PICGroupRegisters:
     def __init__(self, secondary=False):
         self.configuration_offsets = ((0x5F0, 0x578) if secondary else
             (0x454, 0x440, 0x450, 0x444, 0x44C, 0x448, 0x438, 0x43C, 0x458, 0x45C))
-        self.ack_offsets = (0x5EC, 0x574) if secondary else (0x424, 0x410, 0x420, 0x414, 0x41C, 0x418)
+        self.ack_offsets = (0x5EC, 0x574) if secondary else (0x424, 0x410, 0x420, 0x414, 0x41C, 0x418, 0x408, 0x40C)
         self.offsets = self.configuration_offsets + self.ack_offsets
         self.values = {}
         self.acknowledgements = {}
@@ -777,6 +777,44 @@ class EarlyInterruptRegisters:
         return result
 
 
+class MAOInterruptRegisters:
+    """MAO interrupt control latches and a clear request, with no pending status."""
+    offsets = (0x320, 0x324, 0x328, 0x32C)
+
+    def __init__(self, initial_word=None):
+        if initial_word is not None and not 0 <= initial_word <= 0xFFFFFFFF:
+            raise ValueError('MAO IRQ initial word must fit 32 bits')
+        self.initial_word = initial_word
+        self.values = {} if initial_word is None else {0x328: initial_word, 0x32C: initial_word}
+        self.reads = self.writes = self.clear_requests = 0
+        self.last_clear_request = None
+        self.history = []
+
+    def read(self, offset, size):
+        if size != 4 or offset not in self.values:
+            raise UnsupportedRegister(f'Unknown MAO interrupt word {offset:#x}/{size}')
+        self.reads += 1
+        return self.values[offset]
+
+    def write(self, offset, size, value):
+        if size != 4 or offset not in self.offsets or not 0 <= value <= 0xFFFFFFFF:
+            raise UnsupportedRegister('Unknown MAO interrupt write')
+        if offset == 0x320:
+            self.clear_requests += 1
+            self.last_clear_request = value
+        else:
+            self.values[offset] = value
+        self.writes += 1
+        if len(self.history) < 128:
+            self.history.append(dict(offset=offset, value=value))
+
+    def state(self):
+        return dict(initial_word_hypothesis=self.initial_word, registers=self.values,
+                    reads=self.reads, writes=self.writes, write_history=self.history,
+                    clear_requests=self.clear_requests, last_clear_request=self.last_clear_request,
+                    pending_state_modeled=False, irq_delivery_modeled=False)
+
+
 class SlowCounter:
     """Inferred free-running time source read twice by guest 0xF00108D0.
 
@@ -786,7 +824,7 @@ class SlowCounter:
     base = 0x80005000
     size = 0x1000
 
-    def __init__(self, instruction_count, instructions_per_tick=128, watchdog=False):
+    def __init__(self, instruction_count, instructions_per_tick=128, watchdog=False, mao_irq_word=None):
         if instructions_per_tick <= 0:
             raise ValueError('Counter scale must be positive')
         self.instruction_count = instruction_count
@@ -796,8 +834,11 @@ class SlowCounter:
         self.last_watchdog_kick = None
         self.mao_registers = {}
         self.mao_reads = self.mao_writes = 0
+        self.mao_interrupt = MAOInterruptRegisters(mao_irq_word)
 
     def read(self, offset, size):
+        if offset in self.mao_interrupt.offsets:
+            return self.mao_interrupt.read(offset, size)
         if offset == 0x338 and size == 4 and offset in self.mao_registers:
             self.mao_reads += 1
             return self.mao_registers[offset]
@@ -806,6 +847,8 @@ class SlowCounter:
         return (self.instruction_count() // self.instructions_per_tick) & 0xFFFFFFFF
 
     def write(self, offset, size, value):
+        if offset in self.mao_interrupt.offsets:
+            return self.mao_interrupt.write(offset, size, value)
         constants = {0x310: 0x80, 0x33C: 0, 0x36C: 0, 0x344: 1, 0x318: 0x630008}
         if size == 4 and ((offset in constants and value == constants[offset])
                           or (offset == 0x338 and 0 <= value <= 0xFFFFFFFF)):
@@ -822,6 +865,7 @@ class SlowCounter:
     def state(self):
         return dict(value=self.read(0x408, 4), instructions_per_tick=self.instructions_per_tick,
                     calibrated=False, interrupts=False, watchdog_service=self.watchdog,
+                    mao_interrupt=self.mao_interrupt.state(),
                     watchdog_kicks=self.watchdog_kicks, last_watchdog_kick=self.last_watchdog_kick,
                     mao_initialization=dict(registers=self.mao_registers, reads=self.mao_reads,
                                             writes=self.mao_writes, control_readback_offsets=[0x338],

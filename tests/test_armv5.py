@@ -139,6 +139,23 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_mao_irq_profile_does_not_seed_enable_or_pending_status(self):
+        strict = SlowCounter(lambda: 0)
+        for offset in (0x328, 0x32C, 0x324, 0x31C):
+            with self.assertRaises(UnsupportedRegister):
+                strict.read(offset, 4)
+        seeded = SlowCounter(lambda: 0, mao_irq_word=0xFFFFFFFF)
+        self.assertEqual(seeded.read(0x32C, 4), 0xFFFFFFFF)
+        seeded.write(0x324, 4, 0)
+        self.assertEqual(seeded.read(0x324, 4), 0)
+        seeded.write(0x320, 4, 0xFFFFFFFF)
+        for offset in (0x320, 0x31C):
+            with self.assertRaises(UnsupportedRegister):
+                seeded.read(offset, 4)
+        with self.assertRaises(ValueError):
+            SlowCounter(lambda: 0, mao_irq_word=0x100000000)
+        self.assertFalse(seeded.mao_interrupt.state()['pending_state_modeled'])
+
     def test_mao_initialization_retains_control_without_fabricating_status(self):
         device = SlowCounter(lambda: 0)
         with self.assertRaises(UnsupportedRegister):

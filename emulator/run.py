@@ -28,7 +28,7 @@ DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
                     0x02DE71BC: 'AMSS terminal routine (inferred)'}
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None):
     if limit <= 0 or seconds <= 0:
         raise ValueError("Execution budgets must be positive")
     if (boot_pboot or boot_reset) and not boot_config:
@@ -61,6 +61,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         raise ValueError("PIC control hypothesis requires --early-irq and bits within 0x6")
     if pic_trigger_word is not None and (not early_irq or not 0 <= pic_trigger_word <= 0xFFFFFFFF):
         raise ValueError("PIC trigger hypothesis requires --early-irq and a 32-bit word")
+    if mao_irq_word is not None and (not slow_counter or not 0 <= mao_irq_word <= 0xFFFFFFFF):
+        raise ValueError("MAO IRQ hypothesis requires --slow-counter and a 32-bit word")
     uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     uc.ctl_set_cpu_model(UC_CPU_ARM_926)
     bootinfo = BootInfo(firmware) if bootinfo_ram else None
@@ -130,7 +132,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     memory_refresh = MemoryRefreshRegisters() if mclk_initial_word is not None else None
     if watchdog and not slow_counter:
         raise ValueError('Watchdog service requires the slow counter register window')
-    counter = SlowCounter(lambda: report['instructions'], watchdog=watchdog) if slow_counter else None
+    counter = SlowCounter(lambda: report['instructions'], watchdog=watchdog, mao_irq_word=mao_irq_word) if slow_counter else None
     if watchdog:
         report['assumptions'].append('Watchdog service writes counted; expiry/reset not modeled')
     if irq:
@@ -165,6 +167,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['assumptions'].append(f'Unverified initial PIC control 0x8000046C preserved bits {pic_control_bits:#x} within 0x6; overwritten bits represented by zero; IRQ delivery not modeled')
     if pic_trigger_word is not None:
         report['assumptions'].append(f'Unverified initial PIC trigger words 0x80000460/464/468/470 and 0x840005F4/580/57C={pic_trigger_word:#x}; input signals and IRQ delivery not modeled')
+    if mao_irq_word is not None:
+        report['assumptions'].append(f'Unverified initial MAO interrupt words 0x80005328/0x8000532C={mao_irq_word:#x}; control writes retained, pending state and IRQ delivery not modeled')
     if counter:
         report['assumptions'].append('Inferred free-running counter: one tick per 128 observed instructions, uncalibrated')
 
@@ -451,12 +455,13 @@ def main():
     parser.add_argument("--cgc-initial-word", type=lambda v: int(v, 0), default=None, help="Unverified initial 32-bit word shared by eight CGC registers")
     parser.add_argument("--pic-control-bits", type=lambda v: int(v, 0), default=None, help="Unverified preserved bits 1-2 of PIC control 0x8000046C")
     parser.add_argument("--pic-trigger-word", type=lambda v: int(v, 0), default=None, help="Unverified initial word shared by seven PIC trigger registers in two windows")
+    parser.add_argument("--mao-irq-word", type=lambda v: int(v, 0), default=None, help="Unverified initial word shared by MAO controls 0x328/0x32C")
     args = parser.parse_args()
     path = args.firmware or next(Path('sky-pandora-sources').rglob('*.pdl'))
     regions = [tuple(int(v, 0) for v in item.split(':')) for item in args.ram]
     if any(len(region) != 2 for region in regions):
         parser.error('--ram requires ADDRESS:SIZE')
-    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode, args.mclk_initial_word, args.mclk_divider_bits, args.aux_clock94_bits, args.aux_clock90_bits, args.clock_inversion_word, args.cgc_initial_word, args.aux_clock04_bits, args.clock_a00_bit0, args.pic_control_bits, args.pic_trigger_word)
+    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode, args.mclk_initial_word, args.mclk_divider_bits, args.aux_clock94_bits, args.aux_clock90_bits, args.clock_inversion_word, args.cgc_initial_word, args.aux_clock04_bits, args.clock_a00_bit0, args.pic_control_bits, args.pic_trigger_word, args.mao_irq_word)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
     print(f"Stop: {result['stop']}; instructions: {result['instructions']}; PC: {result['registers']['pc']:#x}")
