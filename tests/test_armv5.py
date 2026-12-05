@@ -885,6 +885,32 @@ class RegisterTests(unittest.TestCase):
             nand.read(0x304, 4)
         self.assertEqual(nand.state()['commands'], [0, 7])
 
+    def test_erased_nand_returns_ff_words_and_sectors(self):
+        from emulator.devices import NANDController, NANDStatus
+        nand = NANDController(NANDStatus(), {0x328: 0})
+        nand.write(0x300, 4, 0x200)
+        nand.write(0x304, 4, 2)  # no array model: no data or status appears
+        with self.assertRaises(UnsupportedRegister):
+            nand.read(0x324, 4)
+        with self.assertRaises(UnsupportedRegister):
+            nand.read(0x000, 4)
+        nand = NANDController(NANDStatus(), {0x328: 0}, erased=True)
+        with self.assertRaises(UnsupportedRegister):
+            nand.write(0x304, 4, 2)  # address first
+        nand.write(0x300, 4, 0x200)
+        nand.write(0x304, 4, 2)
+        self.assertEqual((nand.read(0x308, 4), nand.read(0x324, 4)), (0, 0xFFFF))
+        with self.assertRaises(UnsupportedRegister):
+            nand.read(0x000, 4)  # buffer filled only by a sector read
+        nand.write(0x304, 4, 1)
+        self.assertEqual(nand.read(0x000, 4), 0xFFFFFFFF)
+        self.assertEqual(nand.read(0x20C, 4), 0xFFFFFFFF)
+        with self.assertRaises(UnsupportedRegister):
+            nand.read(0x002, 4)
+        state = nand.state()
+        self.assertEqual((state['word_read_count'], state['sector_read_count']), (1, 1))
+        self.assertEqual(state['first_word_read_addresses'], [0x200])
+
     def test_nand_select_test_bit_raises_status_bit1(self):
         with self.assertRaises(ValueError):
             EarlyInterruptRegisters(nand_select_word=2)  # requires the NAND model
