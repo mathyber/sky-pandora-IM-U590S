@@ -139,6 +139,22 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_pic_control_requires_explicit_bits_and_tracks_guest_writes(self):
+        strict = EarlyInterruptRegisters()
+        with self.assertRaises(UnsupportedRegister):
+            strict.read(0x46C, 4)
+        for invalid in (-1, 1, 8):
+            with self.assertRaises(ValueError):
+                EarlyInterruptRegisters(pic_control_bits=invalid)
+        device = EarlyInterruptRegisters(pic_control_bits=6)
+        self.assertEqual(device.read(0x46C, 4), 6)
+        for value in (7, 7, 7):
+            device.write(0x46C, 4, value)
+        self.assertEqual(device.state()['pic_control']['write_history'], [7, 7, 7])
+        self.assertFalse(device.state()['pic_control']['irq_delivery_modeled'])
+        for size, value in ((2, 0), (4, 8)):
+            with self.assertRaises(UnsupportedRegister):
+                device.write(0x46C, size, value)
     def test_cgc_banks_require_explicit_initial_state_and_limit_offsets(self):
         strict = ClockCGCRegisters(0x90000000)
         with self.assertRaises(UnsupportedRegister):

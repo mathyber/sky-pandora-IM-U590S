@@ -460,6 +460,36 @@ class SecondaryGPIORegisters:
         return dict(**self.gpio.state(), register_latches=self.latches)
 
 
+class PICControlRegister:
+    """Observed HAL_pic control word; does not deliver interrupts."""
+    def __init__(self, initial_bits=None):
+        if initial_bits is not None and (initial_bits < 0 or initial_bits & ~6):
+            raise ValueError('PIC initial bits must fit mask 0x6')
+        self.initial_bits = initial_bits
+        self.value = initial_bits
+        self.reads = self.writes = 0
+        self.history = []
+
+    def read(self, size):
+        if size != 4 or self.value is None:
+            raise UnsupportedRegister('Unknown PIC control initial value')
+        self.reads += 1
+        return self.value
+
+    def write(self, size, value):
+        if size != 4 or not 0 <= value <= 7:
+            raise UnsupportedRegister('Unknown PIC control write')
+        self.value = value
+        self.writes += 1
+        if len(self.history) < 64:
+            self.history.append(value)
+
+    def state(self):
+        return dict(initial_bits_hypothesis=self.initial_bits, initial_preserved_mask=6,
+                    value=self.value, reads=self.reads, writes=self.writes,
+                    write_history=self.history, irq_delivery_modeled=False)
+
+
 class EarlyInterruptRegisters:
     """SURF interrupt setup window; no IRQ delivery and no invented read status.
 
@@ -478,7 +508,7 @@ class EarlyInterruptRegisters:
     # Write-only words stored from AMSS RAM shadows; no guest read observed.
     shadow_write_offsets = (0x260,)
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -502,11 +532,15 @@ class EarlyInterruptRegisters:
             raise ValueError('Clock status 0xA00 hypothesis is a single bit')
         self.clock_a00_bit0 = clock_a00_bit0
         self.clock_a00_reads = 0
+        self.pic_control = PICControlRegister(pic_control_bits)
 
     def write(self, offset, size, value):
         if size != 4 or offset % 4:
             raise UnsupportedRegister(f'Unsupported interrupt write {offset:#x}/{size}')
-        if offset in self.shadow_write_offsets and self.clock_boot.initial_bits is not None:
+        if offset == 0x46C:
+            self.pic_control.write(size, value)
+            return
+        elif offset in self.shadow_write_offsets and self.clock_boot.initial_bits is not None:
             last, count = self.shadow_writes.get(offset, (None, 0))
             self.shadow_writes[offset] = (value, count + 1)
             return
@@ -547,6 +581,8 @@ class EarlyInterruptRegisters:
             raise UnsupportedRegister(f'Unknown interrupt write {offset:#x}')
 
     def read(self, offset, size):
+        if offset == 0x46C:
+            return self.pic_control.read(size)
         if (offset, size) == (0xA00, 4) and self.clock_a00_bit0 is not None:
             # Only bit 0 is consumed (LSLS #31; BMI); upper bits represented by zero.
             self.clock_a00_reads += 1
@@ -582,6 +618,7 @@ class EarlyInterruptRegisters:
         result['pll'] = self.pll.state()
         result['mclk'] = self.mclk.state()
         result['clock_inversion'] = self.clock_inversion.state()
+        result['pic_control'] = self.pic_control.state()
         result['clock_status_a00'] = dict(bit0_hypothesis=self.clock_a00_bit0, reads=self.clock_a00_reads,
                                           upper_bits_known=False, writes_supported=False)
         result['shadow_writes'] = dict(registers={k: v[0] for k, v in self.shadow_writes.items()},

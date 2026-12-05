@@ -672,6 +672,60 @@ class BootProbeTests(unittest.TestCase):
                     self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
                     self.assertEqual(device.read(offset, 4), (old & mask) | (bit if enable else 0))
 
+    def test_original_pic_platform_init_sets_three_control_bits(self):
+        page = 0x1B08000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        for old in (*range(8), 0xFFFFFFFF):
+            device = EarlyInterruptRegisters(pic_control_bits=old & 6)
+            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+            uc.mem_map(page, 0x1000)
+            uc.mem_write(page, code)
+            reads = []
+            def read(engine, offset, size, user):
+                value = device.read(offset, size)
+                reads.append(value)
+                return old if len(reads) == 1 else value
+            def write(engine, offset, size, value, user):
+                device.write(offset, size, value)
+            uc.mmio_map(0xFAD00000, 0x1000, read, None, write, None)
+            uc.reg_write(UC_ARM_REG_R0+4, 0xFAD00440)
+            for begin, end in ((0x1B08AFA, 0x1B08B04), (0x1B08B10, 0x1B08B1A),
+                               (0x1B08B26, 0x1B08B30)):
+                uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                uc.emu_start(begin | 1, end, count=8)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
+            first = (old & 6) + 1
+            second = (first & 5) + 2
+            self.assertEqual(device.pic_control.history, [first, second, 7])
+
+    @slow
+    def test_pic_control_profile_passes_platform_init_and_reaches_trigger_word(self):
+        result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0,
+                       clock_a00_bit0=0, pic_control_bits=0)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['unsupported_register']['address'], 0x80000468)
+        self.assertEqual(result['unsupported_register']['operation'], 'read')
+        self.assertEqual(result['registers']['pc'], 0xE82B18)
+        self.assertEqual(result['instructions'], 3545498)
+        pic = result['interrupt_device']['pic_control']
+        self.assertEqual(pic['value'], 7)
+        self.assertEqual(pic['write_history'], [1, 3, 7])
+        self.assertEqual((pic['reads'], pic['writes']), (3, 3))
+        self.assertTrue(any('Unverified initial PIC' in a for a in result['assumptions']))
+        self.assertFalse(result['display_trace']['events'])
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
+
     @slow
     def test_clock_a00_profile_finishes_clk_regime_init_and_reaches_next_control(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
