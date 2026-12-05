@@ -1520,6 +1520,9 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(result['instructions'], 4004435)
         adie = result['interrupt_device']['adie_control']
         self.assertEqual((adie['reads'], adie['writes'], adie['discarded_reads']), (2, 4, 2))
+        sbi = result['slow_counter']['ssbi_channels']
+        self.assertEqual((sbi['pmic']['reads'], sbi['pmic']['writes']), (538, 71))
+        self.assertEqual((sbi['adie']['reads'], sbi['adie']['writes']), (0, 32))
         self.assertTrue(any('ADIE control 0x80000A04' in a for a in result['assumptions']))
         self.assertTrue(result['payload_verified'])
 

@@ -12,7 +12,7 @@ from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedR
                               ClockBootControl, AuxiliaryClockInit, PLLRegisters, MCLKRegisters,
                               MemoryRefreshRegisters, ClockInversionRegisters, ClockGateInit, ClockCGCRegisters, DMOVBusControl,
                               HwMiscControl, SSBIChannels, AuxSSBIChannels,
-                              PMICRegisters, AdieControl)
+                              PMICRegisters, AdieControl, AdieRegisters)
 
 
 class ExceptionTests(unittest.TestCase):
@@ -997,6 +997,21 @@ class RegisterTests(unittest.TestCase):
         state = device.state()['adie_control']
         self.assertEqual((state['reads'], state['writes'], state['discarded_reads']), (2, 2, 1))
         self.assertFalse(state['analog_effects_modeled'])
+
+    def test_sbi_channel_one_goes_to_adie_not_pmic(self):
+        pmic = PMICRegisters({0x02: 0xB0}, fill=0)
+        channels = SSBIChannels(0, pmic)
+        self.assertIsInstance(channels.adie, AdieRegisters)
+        for base in (0, 0x100):
+            channels.write(base, 4, 0x18001)
+        channels.command(0x108, 4, 0x00300080)
+        channels.completion_status()
+        self.assertEqual(channels.adie.values, {0x30: 0x80})
+        self.assertEqual((pmic.writes, pmic.values[0x30]), (0, 0))
+        with self.assertRaisesRegex(UnsupportedRegister, 'Unknown ADIE register 0x31'):
+            channels.command(0x108, 4, 0x01310000)
+        with self.assertRaises(UnsupportedRegister):
+            SSBIChannels(0, pmic).command(0x208, 4, 0x01020000)
 
     def test_pmic_fill_is_explicit_and_listed_registers_override_it(self):
         with self.assertRaises(ValueError):

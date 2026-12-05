@@ -1234,6 +1234,8 @@ class PMICRegisters:
     last written byte. Unknown registers stop emulation. Analog effects, interrupts and
     read-only status semantics are not modeled.
     """
+    name, option = 'PMIC', '--pmic-reg'
+
     def __init__(self, initial=None, fill=None):
         initial = dict(initial or {})
         for address, value in initial.items():
@@ -1252,7 +1254,7 @@ class PMICRegisters:
 
     def read(self, slave, address):
         if address not in self.values:
-            raise UnsupportedRegister(f'Unknown PMIC register {address:#04x} (slave {slave:#x}); use --pmic-reg')
+            raise UnsupportedRegister(f'Unknown {self.name} register {address:#04x} (slave {slave:#x}); use {self.option}')
         self.reads += 1
         if len(self.read_log) < 128:
             self.read_log.append(dict(slave=slave, address=address, value=self.values[address]))
@@ -1273,6 +1275,14 @@ class PMICRegisters:
                     interrupts_modeled=False)
 
 
+class AdieRegisters(PMICRegisters):
+    """Byte registers of the codec analog die (ADIE) written by adie_init over SBI channel 1.
+
+    No initial value is known, so any read before a guest write stops emulation.
+    """
+    name, option = 'ADIE', 'an ADIE register hypothesis (not implemented)'
+
+
 class SSBIChannels:
     """SSBI-like channels 0x80005000+n*0x100 programmed by AMSS 0x00FC1EC4.
 
@@ -1284,11 +1294,16 @@ class SSBIChannels:
     channels = range(3)  # n=3 +0x10 would collide with MAO word 0x80005310
     control_mask = 0x1FFFF
 
-    def __init__(self, busy_bit0=None, pmic=None):
+    def __init__(self, busy_bit0=None, pmic=None, adie=None):
         if busy_bit0 not in (None, 0, 1):
             raise ValueError('SSBI busy hypothesis must be 0 or 1')
         self.busy_bit0 = busy_bit0
         self.pmic = pmic
+        if adie is None and pmic is not None:
+            adie = AdieRegisters()
+        self.adie = adie
+        # Channel routing inferred from callers: pm_* drivers use channel 0, adie_* use channel 1.
+        self.slaves = {0: pmic, 1: adie}
         self.control = {}
         self.enable = {}
         self.reads = self.writes = self.discarded_reads = self.busy_reads = 0
@@ -1341,14 +1356,15 @@ class SSBIChannels:
 
     def command(self, offset, size, value):
         ctl = self.control.get(offset & ~0xFF)
-        if (size != 4 or self.pmic is None or ctl is None or self.done_pending
+        target = self.slaves.get(offset >> 8)
+        if (size != 4 or target is None or ctl is None or self.done_pending
                 or value & ~0x01FF00FF or (value & 0x01000000 and value & 0xFF)):
             raise UnsupportedRegister(f'Unsupported SBI command {offset:#x}={value:#x}')
         slave, address = (ctl >> 8) & 0x3F, (value >> 16) & 0xFF
         if value & 0x01000000:
-            self.read_data = self.pmic.read(slave, address)
+            self.read_data = target.read(slave, address)
         else:
-            self.pmic.write(slave, address, value & 0xFF)
+            target.write(slave, address, value & 0xFF)
             self.read_data = None
         self.commands += 1
         self.writes += 1
@@ -1357,6 +1373,7 @@ class SSBIChannels:
     def state(self):
         return dict(control=self.control, enable=self.enable, reads=self.reads, writes=self.writes,
                     commands=self.commands, pmic=self.pmic.state() if self.pmic else None,
+                    adie=self.adie.state() if self.adie else None, channel_routing={0: 'PMIC', 1: 'ADIE'},
                     discarded_reads=self.discarded_reads, busy_bit0_hypothesis=self.busy_bit0,
                     busy_reads=self.busy_reads, readback_after_write_modeled=True,
                     transfers_modeled=False, irq_delivery_modeled=False)
