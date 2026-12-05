@@ -864,6 +864,23 @@ class RegisterTests(unittest.TestCase):
         self.assertEqual(device.state()['pic_groups']['ack_requests'][0x414]['writes'], 2)
         self.assertEqual(device.state()['nand_status']['first_clears'], [0xFFFFFFFF, 2])
 
+    def test_nand_select_test_bit_raises_status_bit1(self):
+        with self.assertRaises(ValueError):
+            EarlyInterruptRegisters(nand_select_word=2)  # requires the NAND model
+        with self.assertRaises(ValueError):
+            EarlyInterruptRegisters(nand_controller=True, nand_select_word=0x80)
+        device = EarlyInterruptRegisters(nand_controller=True, nand_select_word=2)
+        # flash_nand_msm_init: bit 1 clear, set bit 3 (keep 0x77), bit 1 set, clear bit 3.
+        self.assertEqual(device.read(0x488, 4) & 2, 0)
+        value = device.read(0x380, 4)
+        device.write(0x380, 4, (value & 0x77) + 8)
+        self.assertEqual(device.read(0x488, 4) & 2, 2)
+        device.write(0x380, 4, device.read(0x380, 4) & 0x77)
+        self.assertEqual(device.read(0x380, 4), 2)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0x380, 4, 0x100)
+        self.assertEqual(device.state()['nand_select']['test_pulses'], 1)
+
     def test_flash_type_bit_is_returned_only_for_guarded_read(self):
         with self.assertRaises(ValueError):
             EarlyInterruptRegisters(flash_type_bit0=2)
