@@ -1,5 +1,7 @@
 # Новые результаты исследования IM-U590S
 
+- [Запись и стирание NAND](NAND_PROGRAM_ERASE_RU.md).
+
 - [Восстановление MIBIB из PDL и адресуемая NAND](MIBIB_RECONSTRUCTION_RU.md).
 
 Дата: 4 декабря 2026 года.

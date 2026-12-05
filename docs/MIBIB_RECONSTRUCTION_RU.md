@@ -1,5 +1,8 @@
 # Восстановление MIBIB из PDL
 
+Продолжение: [запись и стирание NAND](NAND_PROGRAM_ERASE_RU.md). Ниже сохранён
+результат этапа, когда модель поддерживала только чтение.
+
 Дата: 5 декабря 2026 года. Статусы утверждений: [правила](README.md).
 
 ## Что подтверждено кодом S0189128
@@ -114,12 +117,13 @@ CRC вычисляется по данным страниц 0–9, без OOB. �
 Системная таблица при подтверждённом типе устройства `1` побайтно совпадает
 с таблицей первого прогона; значение типа не меняет этот результат.
 
-Регрессия: `test_reconstructed_mibib_reaches_backup_block_erase` в
+Регрессия этого профиля теперь продолжена до записи `BACKUP` и MDDI:
+`test_writable_nand_reaches_display_updates` в
 `tests/test_boot_probe.py`. Для повторения полного прогона:
 
 ```powershell
 $env:SKY_SLOW_TESTS = '1'
-.\.venv\Scripts\python.exe -m unittest tests.test_boot_probe.BootProbeTests.test_reconstructed_mibib_reaches_backup_block_erase -v
+.\.venv\Scripts\python.exe -m unittest tests.test_boot_probe.BootProbeTests.test_writable_nand_reaches_display_updates -v
 ```
 
 Следующий шаг: команда `4` стирает блок, команда `3` программирует очередной

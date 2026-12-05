@@ -32,6 +32,21 @@ class SparseNAND:
         data = self.read_page(page)
         return int.from_bytes(data[2048+column*2:2050+column*2], 'little')
 
+    def erase_block(self, block):
+        if not 0 <= block < self.BLOCKS:
+            raise ValueError('NAND block outside device')
+        for page in range(block*self.PAGES_PER_BLOCK, (block+1)*self.PAGES_PER_BLOCK):
+            self.pages.pop(page, None)
+
+    def program_sector(self, page, sector, data):
+        if not 0 <= sector < 4 or len(data) != 528:
+            raise ValueError('NAND programming requires one 512+16-byte sector')
+        current = bytearray(self.read_page(page))
+        for start, payload in ((sector*512, data[:512]), (2048+sector*16, data[512:])):
+            for i, value in enumerate(payload):
+                current[start+i] &= value  # NAND programming can only clear bits.
+        self.pages[page] = bytes(current)
+
     def state(self):
         return dict(self.metadata, stored_pages=sorted(self.pages), blocks=self.BLOCKS,
                     pages_per_block=self.PAGES_PER_BLOCK, page_size=self.PAGE_SIZE,

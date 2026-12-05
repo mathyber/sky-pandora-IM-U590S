@@ -9,6 +9,60 @@ from emulator.nand import SparseNAND, reconstruct_mibib, crc32_mibib
 
 
 class NANDTests(unittest.TestCase):
+    def test_program_readback_and_erase_preserve_other_blocks(self):
+        image = SparseNAND({0: b'\x11'*2112})
+        controller = NANDController(NANDStatus(), image=image)
+        page = 64
+        controller.write(0x300, 4, page << 9)
+        for sector in range(4):
+            for offset in range(0, 528, 4):
+                controller.write(offset, 4, 0xA0A0A0A0+sector*0x01010101)
+            controller.write(0x304, 4, 3)
+        controller.write(0x304, 4, 6)
+        self.assertEqual(controller.read(0x308, 4), 0)
+        controller.write(0x300, 4, page << 9)
+        for sector in range(4):
+            controller.write(0x304, 4, 1)
+            expected = 0xA0A0A0A0+sector*0x01010101
+            self.assertEqual(controller.read(0, 4), expected)
+            self.assertEqual(controller.read(512, 4), expected)
+        # Reprogramming ones cannot restore zeros, including in OOB.
+        controller.write(0x300, 4, page << 9)
+        for offset in range(0, 528, 4):
+            controller.write(offset, 4, 0xFFFFFFFF)
+        controller.write(0x304, 4, 3)
+        self.assertEqual(image.read_sector(page, 0), b'\xa0'*528)
+        controller.write(0x300, 4, page << 9)
+        controller.write(0x304, 4, 4)
+        self.assertEqual(controller.status.pending & 3, 3)
+        controller.status.clear(3)
+        self.assertEqual(controller.status.pending & 3, 0)
+        self.assertEqual(image.read_page(page), image.erased_page)
+        self.assertEqual(image.read_page(0), b'\x11'*2112)
+        self.assertEqual((controller.program_count, controller.erase_count), (5, 1))
+
+    def test_mutation_rejects_missing_data_and_invalid_erase_address(self):
+        controller = NANDController(NANDStatus(), image=SparseNAND())
+        controller.write(0x300, 4, 0)
+        controller.write(0, 4, 0)
+        with self.assertRaises(UnsupportedRegister):
+            controller.write(0x304, 4, 3)
+        controller.write(0x300, 4, 1 << 9)
+        with self.assertRaises(UnsupportedRegister):
+            controller.write(0x304, 4, 4)
+        with self.assertRaises(UnsupportedRegister):
+            controller.write(0x304, 4, 8)
+
+    def test_data_only_program_does_not_invent_ecc_bytes(self):
+        image = SparseNAND()
+        controller = NANDController(NANDStatus(), image=image)
+        controller.write(0x300, 4, 0)
+        for offset in range(0, 512, 4):
+            controller.write(offset, 4, 0x12345678)
+        controller.write(0x304, 4, 3)
+        self.assertEqual(image.read_sector(0, 0), b'\x78\x56\x34\x12'*128 + b'\xff'*16)
+        self.assertEqual(controller.first_programs[0]['spare_bytes_written'], 0)
+
     def test_controller_reads_four_sectors_and_separate_spare_words(self):
         data = b''.join(bytes([i])*512 for i in range(4))
         oob = bytes(range(64))
@@ -87,6 +141,34 @@ class FirmwareMIBIBTests(unittest.TestCase):
             uc.emu_start(0x212015, 0x70011000, count=1000000)
             self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x70011000)
             self.assertEqual(uc.reg_read(UC_ARM_REG_R0), crc32_mibib(data, seed))
+
+    def test_original_write_erase_wait_consumes_completion_flags(self):
+        from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
+        from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR,
+                                       UC_ARM_REG_CPSR, UC_ARM_REG_PC)
+        uc = self.machine()
+        uc.mem_map(0xFAD00000, 0x1000)
+        controller = NANDController(NANDStatus(), image=SparseNAND())
+        controller.write(0x300, 4, 64 << 9)
+        controller.write(0x304, 4, 4)
+
+        def read_status(machine, access, address, size, value, context):
+            machine.mem_write(address, controller.status.read(size).to_bytes(size, 'little'))
+
+        def clear_status(machine, access, address, size, value, context):
+            controller.status.clear(value)
+
+        uc.hook_add(UC_HOOK_MEM_READ, read_status, begin=0xFAD00488, end=0xFAD00488)
+        uc.hook_add(UC_HOOK_MEM_WRITE, clear_status, begin=0xFAD00414, end=0xFAD00414)
+        # A command wait must leave the separate mutation-completion flag intact.
+        for entry, remaining in ((0x21A53F, 1), (0x21A465, 0)):
+            for reg, value in ((UC_ARM_REG_R0, 8), (UC_ARM_REG_SP, 0x7000FFF0),
+                               (UC_ARM_REG_LR, 0x70011001), (UC_ARM_REG_CPSR, 0xD3)):
+                uc.reg_write(reg, value)
+            uc.emu_start(entry, 0x70011000, count=1000)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x70011000)
+            self.assertEqual(controller.status.pending, remaining)
+        self.assertEqual(controller.status.clears[-1], 3)
 
     def validate(self, image, block):
         from unicorn import UC_HOOK_CODE

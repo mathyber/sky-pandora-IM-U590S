@@ -1002,9 +1002,10 @@ class NANDStatus:
     """Group-3 second-level PIC status bits used by the NAND driver (0x80000488, clear via 0x80000414).
 
     flash_nand_ctlr_a_clear_op_status_bit writes 2 to 0x414 and fails if bit 1 of 0x488 stays set;
-    the write/erase error bit 0 is handled the same way. Waits test bit 1 of (0x488 & 7).
+    write/erase completion bit 0 is cleared similarly. Command waits test bit 1;
+    flash_nand_ctlr_a_wait_for_wr_er_complete (0x21A464) waits for bit 0 and clears both.
     With the model enabled no event is pending at start (explicit assumption); bits are cleared by
-    writing ones to 0x414. Nothing sets them yet.
+    writing ones to 0x414. NANDController raises the modeled completion flags.
     """
     STATUS, CLEAR = 0x488, 0x414
     MASK = 0x7
@@ -1039,13 +1040,15 @@ class NANDController:
     +0x31C/+0x328/+0x330 are configuration words read before being rewritten. Initial values are
     explicit per-offset hypotheses; writes read back. A non-zero command completes immediately and
     raises group-3 status bit 1 (assumption). Optional sparse image provides data/OOB reads;
-    ECC and programming/erase commands are not modeled.
+    Sparse images also support sector programming and block erase; ECC is not modeled.
     """
     base = 0x60000000
     size = 0x1000
     ADDR, CMD, STATUS, DATA = 0x300, 0x304, 0x308, 0x324
     CMD_READ_WORD = 2  # flash_nand_ctlr_a_read_spare_bytes: address +0x300, status bit 3, data +0x324
     CMD_READ_SECTOR = 1  # flash_nand_ctlr_a_is_page_erased: 512 data + 16 spare bytes at +0x000..+0x20F
+    CMD_PROGRAM_SECTOR = 3  # flash_nand_ctlr_a_write_page, 0x21B3F2
+    CMD_ERASE_BLOCK = 4  # flash_nand_ctlr_a_erase_block, 0x21B846
     BUFFER_SIZE = 0x210
 
     def __init__(self, status, initial=None, erased=False, image=None):
@@ -1071,6 +1074,12 @@ class NANDController:
         self.buffer = None  # filled only by a modeled sector read
         self.sector_reads = []
         self.sector_read_count = 0
+        self.write_buffer = None
+        self.write_coverage = set()
+        self.program_count = 0
+        self.erase_count = 0
+        self.first_programs = []
+        self.first_erases = []
 
     def read(self, offset, size):
         if offset < self.BUFFER_SIZE:
@@ -1082,14 +1091,56 @@ class NANDController:
         return self.values[offset]
 
     def write(self, offset, size, value):
+        if self.image is not None and 0 <= offset < self.BUFFER_SIZE:
+            if size not in (1, 2, 4) or offset % size or offset+size > self.BUFFER_SIZE:
+                raise UnsupportedRegister(f'Unsupported NAND buffer write {offset:#x}/{size}')
+            if self.write_buffer is None:
+                self.write_buffer = bytearray(b'\xff' * self.BUFFER_SIZE)
+            self.write_buffer[offset:offset+size] = value.to_bytes(size, 'little')
+            self.write_coverage.update(range(offset, offset+size))
+            self.buffer = bytes(self.write_buffer)
+            return
         if size != 4 or offset % 4 or not 0x300 <= offset < 0x400:
             raise UnsupportedRegister(f'Unknown NAND controller write {offset:#x}/{size}')
         if offset == self.CMD:
             self.command_count += 1
             if len(self.commands) < 256:
                 self.commands.append(value)
-            if self.image is not None and value not in (0, 1, 2, 5, 6, 7):
+            if self.image is not None and value not in (0, 1, 2, 3, 4, 5, 6, 7):
                 raise UnsupportedRegister(f'Unmodeled NAND image command {value:#x}')
+            if self.image is not None and value in (self.CMD_PROGRAM_SECTOR, self.CMD_ERASE_BLOCK):
+                if self.ADDR not in self.values:
+                    raise UnsupportedRegister('NAND mutation before an address was written')
+                address = self.values[self.ADDR]
+                try:
+                    if value == self.CMD_ERASE_BLOCK:
+                        if address % (64 << 9):
+                            raise ValueError('NAND erase address must start a block')
+                        self.image.erase_block(address >> 15)
+                        self.erase_count += 1
+                        if len(self.first_erases) < 64:
+                            self.first_erases.append(address >> 15)
+                    else:
+                        if address & 0x1FF or not set(range(512)) <= self.write_coverage:
+                            raise ValueError('NAND program requires zero column and 512 initialized data bytes')
+                        self.image.program_sector(address >> 9, self.sector_cursor, self.write_buffer)
+                        self.program_count += 1
+                        if len(self.first_programs) < 64:
+                            self.first_programs.append(dict(page=address >> 9, sector=self.sector_cursor,
+                                                           spare_bytes_written=len(self.write_coverage-set(range(512)))))
+                        self.sector_cursor += 1
+                except ValueError as exc:
+                    raise UnsupportedRegister(str(exc)) from exc
+                self.write_buffer = None
+                self.write_coverage.clear()
+                self.values[self.STATUS] = 0
+                self.status.pending |= 0x1  # Separate NAND write/erase completion.
+            if self.image is not None and value == 6:
+                self.values[self.STATUS] = 0  # Successful modeled operation, no ECC/error bits.
+            if self.image is not None and value == 7:
+                self.sector_cursor = 0
+                self.write_buffer = None
+                self.write_coverage.clear()
             if value == self.CMD_READ_SECTOR and (self.erased or self.image is not None):
                 if self.ADDR not in self.values:
                     raise UnsupportedRegister('NAND sector read before an address was written')
@@ -1134,6 +1185,10 @@ class NANDController:
                     erased_array_assumed=self.erased, word_read_count=self.word_read_count,
                     first_word_read_addresses=self.word_reads, sector_read_count=self.sector_read_count,
                     first_sector_read_addresses=self.sector_reads,
+                    program_count=self.program_count, erase_count=self.erase_count,
+                    first_programs=self.first_programs, first_erased_blocks=self.first_erases,
+                    writes_persist_in_memory=self.image is not None, ecc_modeled=False,
+                    unwritten_program_spare_assumed_erased=self.image is not None,
                     flash_array_modeled=self.erased or self.image is not None,
                     image=self.image.state() if self.image is not None else None)
 
@@ -1295,6 +1350,7 @@ class MDDIHostRegisters:
         self.int_status = 0
         self.link_active = False
         self.lists = []
+        self.forward_items = []
         self.irqs = 0
 
     def irq_pending(self):
@@ -1346,8 +1402,8 @@ class MDDIHostRegisters:
     def scan_forward_list(self, address):
         """Record register read requests (packet type 0x92, read flag 0x8000) in a forward link list.
 
-        Item layout as used by the firmware (Linux mddi_linked_list_type): flags, header count, data count,
-        reserved (16-bit each), data pointer, next pointer, then the packet header.
+        Packed item: flags/header count/data count (16-bit), data pointer at +6,
+        next pointer at +10, reserved at +14, packet header at +16.
         """
         if self.memory is None:
             raise UnsupportedRegister('MDDI forward list without guest memory access')
@@ -1356,7 +1412,13 @@ class MDDIHostRegisters:
             if not address:
                 return
             item = read(address, 0x10 + 0x0E)
-            header_count, next_ptr = struct.unpack_from('<H', item, 2)[0], struct.unpack_from('<I', item, 0x0C)[0]
+            header_count, next_ptr = struct.unpack_from('<H', item, 2)[0], struct.unpack_from('<I', item, 0x0A)[0]
+            if len(self.forward_items) < 128:
+                self.forward_items.append(dict(address=address, flags=struct.unpack_from('<H', item)[0],
+                                               header_count=header_count, next_ptr=next_ptr,
+                                               data_count=struct.unpack_from('<H', item, 4)[0],
+                                               data_ptr=struct.unpack_from('<I', item, 6)[0],
+                                               raw=item.hex()))
             if header_count >= 0x0E:
                 length, ptype, client, rw, reg = struct.unpack_from('<HHHHI', item, 0x10)
                 if ptype == self.REGISTER_ACCESS and rw & 0x8000:
@@ -1395,6 +1457,7 @@ class MDDIHostRegisters:
         return dict(initial_hypotheses=self.initial, registers=self.values, commands=self.commands,
                     read_log=self.read_log, reads=self.reads, writes=self.writes,
                     int_status=self.int_status, link_active=self.link_active, forward_lists=self.lists,
+                    forward_items=self.forward_items,
                     irqs_delivered=self.irqs, pic_vector=self.PIC_VECTOR,
                     client_register_hypotheses=self.client_registers, client_reads=self.client_reads,
                     pending_client_reads=self.pending_reads,

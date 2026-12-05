@@ -1897,8 +1897,8 @@ class BootProbeTests(unittest.TestCase):
         self.assertTrue(result['payload_verified'])
 
     @slow
-    def test_reconstructed_mibib_reaches_backup_block_erase(self):
-        result = probe(self.firmware, 10000000, 600, [(0x100000, 0x100000)],
+    def test_writable_nand_reaches_display_updates(self):
+        result = probe(self.firmware, 15000000, 900, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
                        slow_counter=True, bootinfo_ram=True, watchdog=True,
                        diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
@@ -1917,18 +1917,21 @@ class BootProbeTests(unittest.TestCase):
                        mddi_client_registers={0xBB: 0}, gpio_input_bits={5: 0},
                        mdp_registers={0x00: 0, 0x20: 0, 0x1C: 0}, mdp_debug_bus={0x2C0: 0x31000000}, flash_type_bit0=1, nand_controller=True, nand_select_word=2,
                        nand_registers={0x31C: 0, 0x328: 0, 0x330: 0, 0x320: 0xADBC}, nand_mibib_from_pdl=True)
-        self.assertEqual(result['stop'], 'unsupported_register')
-        stop = result['unsupported_register']
-        self.assertEqual((stop['operation'], stop['address'], stop['value']),
-                         ('write', 0x60000304, 4))
-        self.assertEqual(result['registers']['pc'], 0x21B848)
-        self.assertEqual(result['instructions'], 9843641)
+        self.assertEqual(result['stop'], 'instruction_budget')
+        self.assertEqual(result['instructions'], 15000000)
+        self.assertEqual(result['registers']['pc'], 0x1826008)
         nand = result['nand_controller']
-        # Block 0x35 is in BACKUP (0x25..0x70), not EFS2 (starts at 0x8BD).
-        self.assertEqual(nand['registers'][0x300], 0x35 << 15)
-        self.assertEqual((nand['word_read_count'], nand['sector_read_count']), (8216, 420))
-        texts = [x['text'] for d in result['guest_diagnostics'] for x in d['strings']]
-        self.assertFalse(any('partiton read error' in t for t in texts))
+        self.assertEqual(nand['first_erased_blocks'][0], 0x35)
+        self.assertEqual((nand['erase_count'], nand['program_count']), (24, 544))
+        updates = [x for x in result['display_trace']['events'] if x['name'] == 'disp_oem_update']
+        self.assertTrue(updates)
+        self.assertEqual(updates[0]['instruction_count'], 10065510)
+        host = result['interrupt_device']['mddi_host']
+        self.assertEqual(host['irqs_delivered'], 574)
+        self.assertTrue(any(bytes.fromhex(x['raw'])[18:20] == b'\x10\x00'
+                            for x in host['forward_items']))
+        self.assertFalse(result['display_trace']['frame_captured'])
+        self.assertFalse(result['guest_diagnostics'])
         self.assertTrue(result['payload_verified'])
 
     @slow

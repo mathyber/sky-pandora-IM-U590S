@@ -383,7 +383,13 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             attach_device(device)
     if irq and irq.mddi_host:
         # MDDI host DMA reads link lists and writes the reverse buffer in guest RAM.
-        irq.mddi_host.memory = (lambda address, n: bytes(uc.mem_read(address, n)),
+        def mddi_dma_read(address, n):
+            try:
+                return bytes(uc.mem_read(address, n))
+            except UcError as error:
+                raise UnsupportedRegister(f'MDDI DMA read {address:#x}/{n:#x}: {error}') from error
+
+        irq.mddi_host.memory = (mddi_dma_read,
                                 lambda address, data: uc.mem_write(address, data))
     trace = deque(maxlen=64)
     decoders = {False: Cs(CS_ARCH_ARM, CS_MODE_ARM), True: Cs(CS_ARCH_ARM, CS_MODE_THUMB)}
@@ -665,11 +671,11 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     if mdp_registers is not None:
         report['assumptions'].append('Unverified initial MDP register words ' + (', '.join(f'+{o:#x}={v:#x}' for o, v in sorted(mdp_registers.items())) or 'none') + '; byte-granular readback of guest writes; no MDP scripts, DMA, status or IRQ')
     if nand_mibib_from_pdl:
-        report['assumptions'].append('Synthetic MIBIB from PDL via original firmware converter; not a NAND dump. Copies in blocks 0/1 with ages 1/2; user table page 9 verified by original reader; page padding assumed; all blocks good and remaining NAND erased; no EFS contents, ECC, programming or erase.')
+        report['assumptions'].append('Synthetic MIBIB from PDL via original firmware converter; not a NAND dump. Copies in blocks 0/1 with ages 1/2; user table page 9 verified by original reader; page padding assumed; all blocks good and remaining NAND initially erased; no original EFS contents or ECC. Programming/erase persist in memory only; unwritten spare bytes assumed erased; mutations complete immediately without hardware errors.')
     if nand_erased:
         report['assumptions'].append('Unverified NAND contents: whole array erased; word-read command 2 returns 0xFFFF with status 0 (no MIBIB, no EFS)')
     if nand_registers is not None:
-        report['assumptions'].append('Unverified initial NAND controller words ' + (', '.join(f'+{o:#x}={v:#x}' for o, v in sorted(nand_registers.items())) or 'none') + ' at 0x60000000; non-zero commands complete immediately and raise status bit 1; optional explicit array reconstruction, no ECC/programming/erase')
+        report['assumptions'].append('Unverified initial NAND controller words ' + (', '.join(f'+{o:#x}={v:#x}' for o, v in sorted(nand_registers.items())) or 'none') + ' at 0x60000000; non-zero commands complete immediately and raise status bit 1; optional explicit array reconstruction, no ECC')
     if nand_select_word is not None:
         report['assumptions'].append(f'Unverified initial NAND select word {nand_select_word:#x} at 0x80000380; rising bit 3 raises NAND status bit 1 (inferred from flash_nand_msm_init self-check)')
     if nand_controller:
