@@ -1510,7 +1510,7 @@ class EarlyInterruptRegisters:
     # Bank IN words from the S0189128 GPIO bank table 0x02C9A5C4 ([OUT, IN, OE] per bank).
     gpio_in_banks = {0x934: 0, 0x938: 1, 0x93C: 4, 0x940: 5}
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -1531,6 +1531,11 @@ class EarlyInterruptRegisters:
         if mdp_debug_bus is not None and mdp_registers is None:
             raise ValueError('MDP debug bus hypotheses require the MDP window')
         self.mdp = MDPRegisters(mdp_registers, mdp_debug_bus) if mdp_registers is not None else None
+        if flash_type_bit0 not in (None, 0, 1):
+            raise ValueError('Flash type hypothesis must be bit 0 or 1')
+        # 0x80000274 bit 0, read by flash_msm_get_device_type: 1 -> NAND probe, 0 -> no device.
+        self.flash_type_bit0 = flash_type_bit0
+        self.flash_type_reads = 0
         self.gpio_in_reads = []
         self.gpio_in_read_count = 0
         self.gpio_drive = GPIODriveStrength(gpio_drive_reset) if gpio_setup else None
@@ -1634,7 +1639,11 @@ class EarlyInterruptRegisters:
         else:
             raise UnsupportedRegister(f'Unknown interrupt write {offset:#x}')
 
-    def read(self, offset, size, discarded_adie=False, empty_pic_stack=False):
+    def read(self, offset, size, discarded_adie=False, empty_pic_stack=False, flash_type_read=False):
+        if (offset, size) == (0x274, 4) and flash_type_read and self.flash_type_bit0 is not None:
+            # Only bit 0 is used at the verified PC; other bits (boot code tests bit 2) are unknown.
+            self.flash_type_reads += 1
+            return self.flash_type_bit0
         if self.mdp and offset in MDPRegisters.window:
             return self.mdp.read(offset, size)
         if offset == 0x4A8 and empty_pic_stack:
@@ -1733,6 +1742,8 @@ class EarlyInterruptRegisters:
         result['adie_control'] = self.adie.state()
         result['mddi_host'] = self.mddi_host.state() if self.mddi_host else None
         result['mdp'] = self.mdp.state() if self.mdp else None
+        result['flash_type'] = dict(bit0_hypothesis=self.flash_type_bit0, reads=self.flash_type_reads,
+                                    other_bits_known=False)
         result['hw_revision'] = dict(word_hypothesis=self.hw_revision_word, reads=self.hw_revision_reads,
                                      version=None if self.hw_revision_word is None else self.hw_revision_word >> 28,
                                      part_number=None if self.hw_revision_word is None else (self.hw_revision_word >> 12) & 0x1FFF,

@@ -44,7 +44,8 @@ param(
     [string[]]$MddiClientReg = @(),
     [string[]]$GpioInputBits = @(),
     [string[]]$MdpReg = @(),
-    [string[]]$MdpDebugBus = @()
+    [string[]]$MdpDebugBus = @(),
+    [Nullable[int]]$FlashTypeBit0 = $null
 )
 $ErrorActionPreference = "Stop"
 $probePython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -141,6 +142,9 @@ try {
     }
     if ($ProbeIdleIrq) {
         $clockArgs += "--probe-idle-irq"
+    }
+    if ($null -ne $FlashTypeBit0) {
+        $clockArgs += @("--flash-type-bit0", "$FlashTypeBit0")
     }
     foreach ($bus in $MdpDebugBus) {
         $clockArgs += @("--mdp-debug-bus", "$bus")

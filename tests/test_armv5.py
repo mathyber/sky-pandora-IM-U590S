@@ -851,6 +851,17 @@ class RegisterTests(unittest.TestCase):
         with self.assertRaises(UnsupportedRegister):
             secondary.write(0x440, 4, 0)
 
+    def test_flash_type_bit_is_returned_only_for_guarded_read(self):
+        with self.assertRaises(ValueError):
+            EarlyInterruptRegisters(flash_type_bit0=2)
+        device = EarlyInterruptRegisters(flash_type_bit0=1)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x274, 4)  # unguarded read: other bits are unknown
+        self.assertEqual(device.read(0x274, 4, flash_type_read=True), 1)
+        self.assertEqual(device.state()['flash_type'], dict(bit0_hypothesis=1, reads=1, other_bits_known=False))
+        with self.assertRaises(UnsupportedRegister):
+            EarlyInterruptRegisters().read(0x274, 4, flash_type_read=True)
+
     def test_mdp_window_is_byte_granular_with_debug_bus_hypotheses(self):
         with self.assertRaises(ValueError):
             EarlyInterruptRegisters(mdp_debug_bus={0x2C0: 0})  # requires the MDP window
