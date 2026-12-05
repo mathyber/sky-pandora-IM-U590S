@@ -1005,6 +1005,13 @@ class MDDIHostRegisters:
     status, interrupt and DMA effects are not modeled.
     """
     window = range(0x800, 0x900)
+    # Register names and bits follow the Qualcomm MDDI host layout in Linux drivers/video/msm/mddi_hw.h
+    # (PAD_CTL 0x68, CORE_VER 0x8C and command 0x0900 match the firmware's own use).
+    PRI_PTR, INT, INTEN, STAT = 0x08, 0x18, 0x1C, 0x28
+    CMD_LINK_ACTIVE = 0x0900
+    INT_PRI_LINK_LIST_DONE = 0x8000
+    STAT_LINK_ACTIVE = 0x0001
+    PIC_VECTOR = 40  # tramp 0x37 -> HAL 0x34 -> PIC vector 40 (bank 1, bit 15) in the AMSS tables
 
     def __init__(self, initial=None):
         initial = dict(initial or {})
@@ -1018,9 +1025,22 @@ class MDDIHostRegisters:
         self.commands = []
         self.read_log = []
         self.reads = self.writes = 0
+        self.int_status = 0
+        self.link_active = False
+        self.lists = []
+        self.irqs = 0
+
+    def irq_pending(self):
+        return bool(self.int_status & self.values.get(self.INTEN, 0))
 
     def read(self, offset, size):
         rel = offset - 0x800
+        if size == 4 and rel == self.INT:
+            self.reads += 1
+            return self.int_status
+        if size == 4 and rel == self.STAT:
+            self.reads += 1
+            return self.STAT_LINK_ACTIVE if self.link_active else 0  # other status bits represented by zero
         if size != 4 or rel == 0 or rel not in self.values:
             raise UnsupportedRegister(f'Unknown MDDI host read +{rel:#x}/{size}; use --mddi-reg')
         self.reads += 1
@@ -1036,14 +1056,29 @@ class MDDIHostRegisters:
         if rel == 0:
             if len(self.commands) < 128:
                 self.commands.append(value)
+            if value == self.CMD_LINK_ACTIVE:
+                self.link_active = True
             return
+        if rel == self.INT:
+            self.int_status &= ~value  # write-one-to-clear
+            return
+        if rel == self.STAT:
+            raise UnsupportedRegister(f'Unknown MDDI host STAT write {value:#x}')
         self.values[rel] = value
+        if rel == self.PRI_PTR and value:
+            # Assumption: the forward link list is consumed immediately; packet contents not executed.
+            if len(self.lists) < 128:
+                self.lists.append(value)
+            self.int_status |= self.INT_PRI_LINK_LIST_DONE
 
     def state(self):
         return dict(initial_hypotheses=self.initial, registers=self.values, commands=self.commands,
                     read_log=self.read_log, reads=self.reads, writes=self.writes,
-                    readback_after_write_modeled=True, link_status_modeled=False,
-                    interrupts_modeled=False, dma_modeled=False)
+                    int_status=self.int_status, link_active=self.link_active, forward_lists=self.lists,
+                    irqs_delivered=self.irqs, pic_vector=self.PIC_VECTOR,
+                    readback_after_write_modeled=True, link_list_completes_immediately=True,
+                    forward_packets_executed=False, reverse_packets_modeled=False,
+                    other_status_bits_known=False, dma_modeled=False)
 
 
 class AdieControl:

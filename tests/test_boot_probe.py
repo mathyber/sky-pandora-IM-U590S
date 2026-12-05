@@ -1868,7 +1868,7 @@ class BootProbeTests(unittest.TestCase):
             self.assertEqual((device.clock_reset.reads, device.clock_reset.writes), (2, 2))
 
     @slow
-    def test_mddi_host_profile_finishes_host_init_and_reaches_idle(self):
+    def test_mddi_host_profile_takes_link_list_irq_and_requests_reverse_data(self):
         result = probe(self.firmware, 4400000, 600, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
                        slow_counter=True, bootinfo_ram=True, watchdog=True,
@@ -1886,10 +1886,16 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(result['stop'], 'instruction_budget')
         self.assertIn(result['registers']['pc'], (0xF000816C, 0xF0008170, 0xF0008174))
         host = result['interrupt_device']['mddi_host']
-        self.assertEqual(host['commands'], [0x400, 0xA00, 0x301, 0x501, 0x900])
-        self.assertEqual([e['offset'] for e in host['read_log']], [0x68, 0x8C, 0x1C])
+        self.assertEqual(host['commands'], [0x400, 0xA00, 0x301, 0x501, 0x900, 0x700, 0x600])
+        self.assertEqual([e['offset'] for e in host['read_log']], [0x68, 0x8C, 0x1C, 0x1C, 0x1C])
         self.assertEqual(host['registers'][0x68], 0xA810F)
-        self.assertEqual(host['registers'][0x8], 0x058DD280)
+        self.assertEqual(host['forward_lists'], [0x058DD280])
+        self.assertEqual(host['registers'][0x20], 0x058DDA00)
+        self.assertEqual(host['registers'][0x1C], 0x47EF4)
+        self.assertEqual(host['irqs_delivered'], 1)
+        self.assertEqual([e['instruction_count'] for e in result['mddi_irq_events']], [4318330])
+        acks = result['interrupt_device']['single_pending_source']['acknowledgements']
+        self.assertEqual(acks, [dict(source=27, bank=1, mask=4), dict(source=40, bank=1, mask=0x8000)])
         self.assertEqual(len(result['idle_irq_probe']['events']), 1)
         self.assertFalse(result['display_trace']['frame_captured'])
         self.assertTrue(any('MDDI host at physical 0x80000800' in a for a in result['assumptions']))

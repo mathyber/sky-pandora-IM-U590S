@@ -18,7 +18,7 @@ from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_PC,
                                UC_ARM_REG_CPSR, UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR)
 from .firmware import Firmware
 from .devices import (ExternalCoPorts, UIMInitializationRegisters, I2CControllerRegisters, PMICRegisters, BbrxRegisters, EarlyInterruptRegisters, SlowCounter, SecondaryGPIORegisters, SecondaryPICRegisters,
-                      AuxiliaryClockInit, ClockGateInit, ClockCGCRegisters, DMOVBusControl, MemoryRefreshRegisters, UnsupportedRegister)
+                      AuxiliaryClockInit, pic_source_location, ClockGateInit, ClockCGCRegisters, DMOVBusControl, MemoryRefreshRegisters, UnsupportedRegister)
 from .armv5 import enter_exception, enter_irq, effective_address
 from .bootinfo import BootInfo
 from .bootstrap import prepare_shared_configuration, S0189128_SHA
@@ -210,7 +210,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     if clock_reset_word is not None:
         report['assumptions'].append(f'Unverified initial clock reset word 0x80000008={clock_reset_word:#x}; writes read back; physical reset effects not modeled')
     if mddi_registers is not None:
-        report['assumptions'].append('MDDI host at physical 0x80000800 via guest page-table alias 0xFAF00800; unverified initial words ' + (', '.join(f'+{a:#x}={v:#x}' for a, v in sorted(mddi_registers.items())) or 'none') + '; guest writes read back except command-like +0x00; link, status, IRQ and DMA effects not modeled')
+        report['assumptions'].append('MDDI host at physical 0x80000800 via guest page-table alias 0xFAF00800; unverified initial words ' + (', '.join(f'+{a:#x}={v:#x}' for a, v in sorted(mddi_registers.items())) or 'none') + '; guest writes read back except command-like +0x00; forward link lists complete immediately (packets not executed), INT write-one-to-clear, STAT only LINK_ACTIVE after command 0x900; INT&INTEN delivered as PIC vector 40 only at idle PC 0xF000816C; reverse packets and DMA not modeled')
     if hw_revision_word is not None:
         report['assumptions'].append(f'Unverified chip revision word 0x80000A40={hw_revision_word:#010x} (version {hw_revision_word >> 28}, part {(hw_revision_word >> 12) & 0x1FFF:#x}); not read from hardware')
     if adie_a04_bits is not None:
@@ -492,6 +492,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             wait['error'] = str(error)
 
     idle_irq_events = []
+    mddi_irq_events = []
     next_idle_irq_at = 0
     if probe_idle_irq:
         report['assumptions'].append('Experimental one-shot external IRQ request at verified S0189128 idle PC 0xF000816C; no automatic timer modeled' if probe_idle_irq_count == 1 else f'Experimental bounded sequence of {probe_idle_irq_count} external IRQ requests at idle; spacing at least {probe_idle_irq_spacing} guest instructions, not calibrated hardware time; no automatic timer modeled')
@@ -500,6 +501,21 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
 
     def instruction(engine, address, size, _):
         nonlocal last_instruction, resume_exception, next_idle_irq_at
+        mddi_host = irq.mddi_host if irq else None
+        if (mddi_host and address == 0xF000816C and mddi_host.irq_pending()
+                and irq.single_pending.pending is None and irq.single_pending.active is None
+                and not engine.reg_read(UC_ARM_REG_CPSR) & 0x80):
+            bank, bit = pic_source_location(mddi_host.PIC_VECTOR)
+            if irq.enable[bank] & (1 << bit):
+                irq.single_pending.request(mddi_host.PIC_VECTOR)
+                event = enter_irq(engine)
+                mddi_host.irqs += 1
+                event.update(instruction_count=report['instructions'], source='mddi_host',
+                             controller_source_known=True, pic_source_hypothesis=mddi_host.PIC_VECTOR)
+                mddi_irq_events.append(event)
+                resume_exception = True
+                engine.emu_stop()
+                return
         if (probe_idle_irq and address == 0xF000816C and len(idle_irq_events) < probe_idle_irq_count
                 and report['instructions'] >= next_idle_irq_at):
             if (probe_idle_irq_source is not None and irq.single_pending.requests == len(idle_irq_events)
@@ -626,6 +642,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     if display_trace:
         report['display_trace'] = display_trace.summary()
     report['elapsed_seconds'] = time.monotonic() - started
+    if mddi_registers is not None:
+        report['mddi_irq_events'] = mddi_irq_events
     report['idle_irq_probe'] = dict(enabled=probe_idle_irq, events=idle_irq_events,
                                      automatic_timer_irqs=False, pic_pending_modeled=probe_idle_irq_source is not None,
                                      requested_count=probe_idle_irq_count, spacing_instructions=probe_idle_irq_spacing)

@@ -1244,7 +1244,26 @@ class RegisterTests(unittest.TestCase):
         state = device.state()['mddi_host']
         self.assertEqual(state['commands'], [0x400])
         self.assertEqual((state['reads'], state['writes']), (2, 2))
-        self.assertFalse(state['interrupts_modeled'])
+        self.assertFalse(state['reverse_packets_modeled'])
+
+    def test_mddi_host_int_stat_and_forward_list_completion(self):
+        device = EarlyInterruptRegisters(mddi_registers={})
+        host = device.mddi_host
+        self.assertEqual(device.read(0x828, 4), 0)
+        device.write(0x800, 4, 0x900)  # LINK_ACTIVE
+        self.assertEqual(device.read(0x828, 4), 1)
+        device.write(0x81C, 4, 0x47EF4)
+        device.write(0x808, 4, 0x058DD280)  # PRI_PTR: list consumed immediately
+        self.assertEqual(device.read(0x818, 4), 0x8000)
+        self.assertFalse(host.irq_pending())  # PRI_LINK_LIST_DONE not enabled in 0x47EF4
+        device.write(0x81C, 4, 0x4FEF4)
+        self.assertTrue(host.irq_pending())
+        device.write(0x818, 4, 0x8000)  # write-one-to-clear
+        self.assertEqual(device.read(0x818, 4), 0)
+        self.assertFalse(host.irq_pending())
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0x828, 4, 0)
+        self.assertEqual(host.state()['forward_lists'], [0x058DD280])
 
     def test_hw_revision_word_is_explicit_and_read_only(self):
         with self.assertRaises(UnsupportedRegister):

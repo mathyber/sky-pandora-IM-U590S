@@ -54,3 +54,4 @@
 - [Время ядра, ожидания REX и отдельный таймер AMSS](KERNEL_TIME_AND_AMSS_TIMER_RU.md).
 - [Внешние Co-порты и первые отслеживаемые вызовы MDDI](EXTERNAL_CO_PORTS_RU.md).
 - [Слово ревизии чипа 0x80000A40, MDDI host и выход в простой](HW_REVISION_MDDI_RU.md).
+- [Прерывание MDDI host и завершение списка пакетов](MDDI_IRQ_RU.md).
