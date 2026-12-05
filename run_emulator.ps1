@@ -47,7 +47,8 @@ param(
     [string[]]$MdpDebugBus = @(),
     [Nullable[int]]$FlashTypeBit0 = $null,
     [switch]$NandController,
-    [Nullable[uint32]]$NandSelectWord = $null
+    [Nullable[uint32]]$NandSelectWord = $null,
+    [string[]]$NandReg = @()
 )
 $ErrorActionPreference = "Stop"
 $probePython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -144,6 +145,9 @@ try {
     }
     if ($ProbeIdleIrq) {
         $clockArgs += "--probe-idle-irq"
+    }
+    foreach ($reg in $NandReg) {
+        $clockArgs += @("--nand-reg", "$reg")
     }
     if ($null -ne $NandSelectWord) {
         $clockArgs += @("--nand-select-word", "$NandSelectWord")

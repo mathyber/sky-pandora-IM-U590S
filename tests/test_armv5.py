@@ -864,6 +864,27 @@ class RegisterTests(unittest.TestCase):
         self.assertEqual(device.state()['pic_groups']['ack_requests'][0x414]['writes'], 2)
         self.assertEqual(device.state()['nand_status']['first_clears'], [0xFFFFFFFF, 2])
 
+    def test_nand_controller_commands_complete_and_registers_read_back(self):
+        from emulator.devices import NANDController, NANDStatus
+        with self.assertRaises(ValueError):
+            NANDController(NANDStatus(), {0x304: 0})  # command register has no state
+        with self.assertRaises(ValueError):
+            NANDController(NANDStatus(), {0x200: 0})
+        status = NANDStatus()
+        nand = NANDController(status, {0x328: 0, 0x320: 0xADBC})
+        self.assertEqual(nand.read(0x320, 4), 0xADBC)  # Hynix 0xAD in bits 8..15, device 0xBC
+        with self.assertRaises(UnsupportedRegister):
+            nand.read(0x330, 4)
+        nand.write(0x330, 4, 0x1234)
+        self.assertEqual(nand.read(0x330, 4), 0x1234)
+        nand.write(0x304, 4, 0)
+        self.assertEqual(status.pending, 0)
+        nand.write(0x304, 4, 7)
+        self.assertEqual(status.pending, 2)
+        with self.assertRaises(UnsupportedRegister):
+            nand.read(0x304, 4)
+        self.assertEqual(nand.state()['commands'], [0, 7])
+
     def test_nand_select_test_bit_raises_status_bit1(self):
         with self.assertRaises(ValueError):
             EarlyInterruptRegisters(nand_select_word=2)  # requires the NAND model

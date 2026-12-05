@@ -1031,6 +1031,55 @@ class NANDStatus:
                     initially_idle_assumed=True, bits_known=self.MASK)
 
 
+class NANDController:
+    """Qualcomm NAND controller words at physical 0x60000000 (guest virtual 0xF9C00000).
+
+    The driver (flash_nand_ctlr_a_*) uses +0x300.. registers: +0x304 takes command codes
+    (0, 7 reset, 5, 6 observed in flash_nand_ctlr_a_device_probe), +0x320 holds the ID result,
+    +0x31C/+0x328/+0x330 are configuration words read before being rewritten. Initial values are
+    explicit per-offset hypotheses; writes read back. A non-zero command completes immediately and
+    raises group-3 status bit 1 (assumption). No flash array, page buffer or ECC yet.
+    """
+    base = 0x60000000
+    size = 0x1000
+    CMD = 0x304
+
+    def __init__(self, status, initial=None):
+        initial = dict(initial or {})
+        for offset, value in initial.items():
+            if offset % 4 or not 0x300 <= offset < 0x400 or not 0 <= value <= 0xFFFFFFFF:
+                raise ValueError('NAND register hypotheses must be word offset 0x300..0x3FC = 32-bit value')
+        if self.CMD in initial:
+            raise ValueError('NAND command register has no initial hypothesis')
+        self.status = status
+        self.hypotheses = initial
+        self.values = dict(initial)
+        self.commands = []
+        self.command_count = 0
+
+    def read(self, offset, size):
+        if size != 4 or offset not in self.values:
+            raise UnsupportedRegister(f'Unknown NAND controller read {offset:#x}/{size}; use --nand-reg')
+        return self.values[offset]
+
+    def write(self, offset, size, value):
+        if size != 4 or offset % 4 or not 0x300 <= offset < 0x400:
+            raise UnsupportedRegister(f'Unknown NAND controller write {offset:#x}/{size}')
+        if offset == self.CMD:
+            self.command_count += 1
+            if len(self.commands) < 256:
+                self.commands.append(value)
+            if value:
+                self.status.pending |= 0x2
+            return
+        self.values[offset] = value
+
+    def state(self):
+        return dict(hypotheses=self.hypotheses, registers=self.values, commands=self.commands,
+                    command_count=self.command_count, commands_complete_immediately=True,
+                    flash_array_modeled=False)
+
+
 class NANDSelectRegister:
     """7-bit NAND select word at 0x80000380 (guest virtual 0xFB100380).
 
