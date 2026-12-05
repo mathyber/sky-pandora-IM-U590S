@@ -34,7 +34,10 @@ param(
     [Nullable[uint32]]$AdieA04Bits = $null,
     [Nullable[uint32]]$ClockResetWord = $null,
     [string[]]$I2cControlWord = @(),
-    [switch]$ProbeIdleIrq
+    [switch]$ProbeIdleIrq,
+    [Nullable[uint32]]$ProbeIdleIrqSource = $null,
+    [int]$ProbeIdleIrqCount = 1,
+    [Nullable[uint32]]$ProbeIdleIrqSpacing = $null
 )
 $ErrorActionPreference = "Stop"
 $probePython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -119,6 +122,15 @@ try {
     }
     if ($null -ne $PmicFill) {
         $clockArgs += @("--pmic-fill", "$PmicFill")
+    }
+    if ($ProbeIdleIrqCount -ne 1) {
+        $clockArgs += @("--probe-idle-irq-count", "$ProbeIdleIrqCount")
+    }
+    if ($null -ne $ProbeIdleIrqSpacing) {
+        $clockArgs += @("--probe-idle-irq-spacing", "$ProbeIdleIrqSpacing")
+    }
+    if ($null -ne $ProbeIdleIrqSource) {
+        $clockArgs += @("--probe-idle-irq-source", "$ProbeIdleIrqSource")
     }
     if ($ProbeIdleIrq) {
         $clockArgs += "--probe-idle-irq"

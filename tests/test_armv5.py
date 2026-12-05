@@ -12,7 +12,7 @@ from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedR
                               ClockBootControl, AuxiliaryClockInit, PLLRegisters, MCLKRegisters,
                               MemoryRefreshRegisters, ClockInversionRegisters, ClockGateInit, ClockCGCRegisters, DMOVBusControl,
                               HwMiscControl, SSBIChannels, AuxSSBIChannels,
-                              PMICRegisters, AdieControl, AdieRegisters, BbrxRegisters, I2CControllerRegisters, UIMInitializationRegisters)
+                              PMICRegisters, AdieControl, AdieRegisters, BbrxRegisters, I2CControllerRegisters, UIMInitializationRegisters, pic_source_location)
 
 
 class ExceptionTests(unittest.TestCase):
@@ -1011,6 +1011,50 @@ class RegisterTests(unittest.TestCase):
         state = pmic.state()
         self.assertEqual(state['registers'][0x40], 0x5A)
         self.assertEqual([e['address'] for e in state['read_log']], [0x02, 0x40])
+
+    def test_pic_single_pending_source_respects_25_26_banks_and_acknowledgement(self):
+        device = EarlyInterruptRegisters()
+        pending = device.single_pending
+        pending.request(28)
+        self.assertEqual(pic_source_location(28), (1, 3))
+        self.assertFalse(pending.asserted())
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x49C, 4)
+        device.write(0x430, 4, 1 << 28)  # wrong bank for source 28
+        self.assertFalse(pending.asserted())
+        device.write(0x434, 4, 8)
+        self.assertTrue(pending.asserted())
+        self.assertEqual(device.read(0x49C, 4), 28)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x49C, 4)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x4A0, 4)
+        device.write(0x430, 4, 0)
+        device.write(0x434, 4, 0)  # guest masks IRQs while handling
+        device.write(0x400, 4, 8)  # wrong acknowledgement bank
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x4A0, 4)
+        device.write(0x404, 4, 8)
+        self.assertFalse(pending.asserted())
+        self.assertEqual(device.read(0x4A0, 4), 0)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x4A0, 4)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x49C, 4)  # no invented no-pending sentinel
+        self.assertEqual(pending.state()['acknowledgements'], [dict(source=28, bank=1, mask=8)])
+        for bad in (-1, 51):
+            with self.assertRaises(ValueError):
+                pending.request(bad)
+        for source in (0, 24, 25, 28, 50):
+            bank, bit = pic_source_location(source)
+            other = EarlyInterruptRegisters()
+            other.write(0x430 + bank*4, 4, 1 << bit)
+            other.single_pending.request(source)
+            with self.assertRaises(UnsupportedRegister):
+                other.read(0x49C, 2)
+            self.assertEqual(other.read(0x49C, 4), source)
+            with self.assertRaises(UnsupportedRegister):
+                other.single_pending.request(source)
 
     def test_uim_initialization_records_only_known_full_writes(self):
         device = UIMInitializationRegisters()

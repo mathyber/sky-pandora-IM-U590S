@@ -28,7 +28,13 @@ DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
                     0x02DE71BC: 'AMSS terminal routine (inferred)'}
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None):
+    if not isinstance(probe_idle_irq_count, int) or not 1 <= probe_idle_irq_count <= 64 or (probe_idle_irq_count != 1 and (not probe_idle_irq or probe_idle_irq_source is None or not isinstance(probe_idle_irq_spacing, int) or probe_idle_irq_spacing <= 0)):
+        raise ValueError('Repeated idle IRQ probe requires source, count 1..64 and positive explicit instruction spacing')
+    if probe_idle_irq_spacing is not None and (probe_idle_irq_count == 1 or probe_idle_irq_spacing <= 0):
+        raise ValueError('Idle IRQ spacing is only valid for a repeated probe')
+    if probe_idle_irq_source is not None and (not probe_idle_irq or not 0 <= probe_idle_irq_source <= 50):
+        raise ValueError('Explicit idle PIC source requires --probe-idle-irq and source 0..50')
     if probe_idle_irq and (not exceptions or not early_irq or firmware.sha256 != S0189128_SHA):
         raise ValueError('Idle IRQ probe requires --exceptions, --early-irq and verified S0189128')
     if limit <= 0 or seconds <= 0:
@@ -131,6 +137,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                   additional_ram_hypotheses=list(ram_regions),
                   stop="instruction_budget", unmapped=None)
     report['mmio'] = []
+    report['pic_trace'] = dict(events=[], dropped=0)
     if boot_config:
         report['boot_configuration'] = prepare_shared_configuration(uc, firmware, progressive=boot_pboot, reset=boot_reset)
     report['guest_diagnostics'] = []
@@ -229,11 +236,21 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     if counter:
         report['assumptions'].append('Inferred free-running counter: one tick per 128 observed instructions, uncalibrated')
 
+    def record_pic_event(device, offset, event):
+        if device is irq and (0x400 <= offset <= 0x47C or offset in (0x49C, 0x4A0)):
+            trace_events = report['pic_trace']['events']
+            if len(trace_events) < 1024:
+                trace_events.append(dict(event, instruction_count=report['instructions']))
+            else:
+                report['pic_trace']['dropped'] += 1
+
     def attach_device(device):
         def io_read(engine, offset, size, _):
             event = dict(operation='read', address=device.base+offset, size=size,
                          pc=engine.reg_read(UC_ARM_REG_PC))
             try:
+                if device is irq and offset in (0x49C, 0x4A0) and (event['pc'] != {0x49C: 0xF00130D4, 0x4A0: 0xF0013160}[offset] or firmware.sha256 != S0189128_SHA):
+                    raise UnsupportedRegister('PIC source/completion read outside verified kernel sites')
                 if device is counter and offset == 0x4C0 and (event['pc'] != 0x2EE94D8 or firmware.sha256 != S0189128_SHA):
                     raise UnsupportedRegister('Timer status read outside verified post-write site')
                 if device is clock_gate and event['pc'] != 0x180F29A:
@@ -287,6 +304,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 report['unsupported_register'] = event
                 engine.emu_stop()
                 value = 0
+            record_pic_event(device, offset, event)
             if len(report['mmio']) < 256:
                 report['mmio'].append(event)
             return value
@@ -323,6 +341,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 report['stop'] = 'unsupported_register'
                 report['unsupported_register'] = event
                 engine.emu_stop()
+            record_pic_event(device, offset, event)
             if len(report['mmio']) < 256:
                 report['mmio'].append(event)
 
@@ -396,17 +415,27 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['guest_diagnostics'].append(event)
 
     idle_irq_events = []
+    next_idle_irq_at = 0
     if probe_idle_irq:
-        report['assumptions'].append('Experimental one-shot external IRQ request at verified S0189128 idle PC 0xF000816C; no timer source, PIC pending value or interrupt number assumed')
+        report['assumptions'].append('Experimental one-shot external IRQ request at verified S0189128 idle PC 0xF000816C; no automatic timer modeled' if probe_idle_irq_count == 1 else f'Experimental bounded sequence of {probe_idle_irq_count} external IRQ requests at idle; spacing at least {probe_idle_irq_spacing} guest instructions, not calibrated hardware time; no automatic timer modeled')
+    if probe_idle_irq_source is not None:
+        report['assumptions'].append(f'Explicit experimental PIC source {probe_idle_irq_source}; enable masks respected using 25/26 bank split; low-six-bit source response and zero representative for discarded post-ack read; physical source timing and multi-source arbitration unknown')
 
     def instruction(engine, address, size, _):
-        nonlocal last_instruction, resume_exception
-        if probe_idle_irq and address == 0xF000816C and not idle_irq_events:
-            event = enter_irq(engine)
+        nonlocal last_instruction, resume_exception, next_idle_irq_at
+        if (probe_idle_irq and address == 0xF000816C and len(idle_irq_events) < probe_idle_irq_count
+                and report['instructions'] >= next_idle_irq_at):
+            if (probe_idle_irq_source is not None and irq.single_pending.requests == len(idle_irq_events)
+                    and irq.single_pending.pending is None and irq.single_pending.active is None):
+                irq.single_pending.request(probe_idle_irq_source)
+            deliver = probe_idle_irq_source is None or (irq.single_pending.active is None and irq.single_pending.asserted())
+            event = enter_irq(engine) if deliver else None
             if event is not None:
                 event.update(instruction_count=report['instructions'],
-                             source='manual_idle_probe', controller_source_known=False)
+                             source='manual_idle_probe', controller_source_known=probe_idle_irq_source is not None,
+                             pic_source_hypothesis=probe_idle_irq_source)
                 idle_irq_events.append(event)
+                next_idle_irq_at = report['instructions'] + (probe_idle_irq_spacing or 0)
                 resume_exception = True
                 engine.emu_stop()
                 return
@@ -509,7 +538,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['display_trace'] = display_trace.summary()
     report['elapsed_seconds'] = time.monotonic() - started
     report['idle_irq_probe'] = dict(enabled=probe_idle_irq, events=idle_irq_events,
-                                     automatic_timer_irqs=False, pic_pending_modeled=False)
+                                     automatic_timer_irqs=False, pic_pending_modeled=probe_idle_irq_source is not None,
+                                     requested_count=probe_idle_irq_count, spacing_instructions=probe_idle_irq_spacing)
     report['exception_counts'] = dict(exception_counts)
     report['exception_tail'] = list(exception_tail)
     if irq:
@@ -618,6 +648,9 @@ def main():
     parser.add_argument("--dmov-bus-bits", type=lambda v: int(v, 0), default=None, help="Unverified preserved bits of DMOV bus word 0x904003D8 within 0xFFFFFC00")
     parser.add_argument("--dmov-debug-bit0", type=lambda v: int(v, 0), default=None, help="Unverified DBG_0 bit zero at guarded bit-test sites (0 or 1)")
     parser.add_argument("--dmov-start-status-bits", type=lambda v: int(v, 0), default=None, help="Unverified STATUS fields used by channel start within 0xF8000000")
+    parser.add_argument('--probe-idle-irq-count', type=int, default=1, help='Bounded experimental pulse count 1..64; repeats require explicit source and spacing')
+    parser.add_argument('--probe-idle-irq-spacing', type=int, default=None, help='Uncalibrated minimum guest instructions between repeated idle IRQ probes')
+    parser.add_argument('--probe-idle-irq-source', type=lambda v: int(v, 0), default=None, help='Explicit experimental PIC source 0..50 for idle IRQ; respects 25/26 enable banks')
     parser.add_argument('--probe-idle-irq', action='store_true', help='Experimental one-shot IRQ at verified idle site; no timer/PIC source assumed')
     parser.add_argument('--i2c-control-word', action='append', default=None, metavar='OFFSET=VALUE', help='Unverified initial I2C halfword at offset 8 or 0xA (repeatable)')
     parser.add_argument('--clock-reset-word', type=lambda v: int(v, 0), default=None, help='Unverified initial 32-bit word at 0x80000008; physical reset effects not modeled')
@@ -633,7 +666,7 @@ def main():
     regions = [tuple(int(v, 0) for v in item.split(':')) for item in args.ram]
     if any(len(region) != 2 for region in regions):
         parser.error('--ram requires ADDRESS:SIZE')
-    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode, args.mclk_initial_word, args.mclk_divider_bits, args.aux_clock94_bits, args.aux_clock90_bits, args.clock_inversion_word, args.cgc_initial_word, args.aux_clock04_bits, args.clock_a00_bit0, args.pic_control_bits, args.pic_trigger_word, args.mao_irq_word, args.dmov_clock_bits, args.dmov_bus_bits, args.dmov_debug_bit0, args.dmov_start_status_bits, args.timer_write_status_bit0, args.hw_misc_word, args.ssbi_busy_bit0, None if args.pmic_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.pmic_reg)}, args.pmic_fill, args.adie_a04_bits, None if args.bbrx_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.bbrx_reg)}, args.clock_reset_word, None if args.i2c_control_word is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.i2c_control_word)}, args.probe_idle_irq)
+    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode, args.mclk_initial_word, args.mclk_divider_bits, args.aux_clock94_bits, args.aux_clock90_bits, args.clock_inversion_word, args.cgc_initial_word, args.aux_clock04_bits, args.clock_a00_bit0, args.pic_control_bits, args.pic_trigger_word, args.mao_irq_word, args.dmov_clock_bits, args.dmov_bus_bits, args.dmov_debug_bit0, args.dmov_start_status_bits, args.timer_write_status_bit0, args.hw_misc_word, args.ssbi_busy_bit0, None if args.pmic_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.pmic_reg)}, args.pmic_fill, args.adie_a04_bits, None if args.bbrx_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.bbrx_reg)}, args.clock_reset_word, None if args.i2c_control_word is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.i2c_control_word)}, args.probe_idle_irq, args.probe_idle_irq_source, args.probe_idle_irq_count, args.probe_idle_irq_spacing)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
     print(f"Stop: {result['stop']}; instructions: {result['instructions']}; PC: {result['registers']['pc']:#x}")

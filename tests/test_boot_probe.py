@@ -11,7 +11,7 @@ from emulator.display import DisplayTrace, DISPLAY_SITES
 from emulator.bootinfo import BootInfo
 from emulator.devices import (EarlyInterruptRegisters, SecondaryGPIORegisters, SecondaryPICRegisters, AuxiliaryClockInit, SlowCounter,
                               MemoryRefreshRegisters, ClockCGCRegisters, UnsupportedRegister, DMOVBusControl,
-                              SSBIChannels, I2CControllerRegisters, UIMInitializationRegisters)
+                              SSBIChannels, I2CControllerRegisters, UIMInitializationRegisters, pic_source_location)
 from emulator.bootstrap import configuration_table, progressive_boot_table, reset_boot_table, section_directory
 import hashlib
 import struct
@@ -44,6 +44,23 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(result['idle_irq_probe']['events'], [])
         self.assertTrue(result['idle_irq_probe']['enabled'])
         self.assertFalse(result['idle_irq_probe']['pic_pending_modeled'])
+
+    def test_explicit_and_repeated_idle_irq_probe_validates_hypotheses(self):
+        for options in (dict(probe_idle_irq_source=-1), dict(probe_idle_irq_source=51),
+                        dict(probe_idle_irq_count=0), dict(probe_idle_irq_count=65),
+                        dict(probe_idle_irq_count=2, probe_idle_irq_spacing=10),
+                        dict(probe_idle_irq_source=28, probe_idle_irq_count=2),
+                        dict(probe_idle_irq_source=28, probe_idle_irq_count=2, probe_idle_irq_spacing=0),
+                        dict(probe_idle_irq_spacing=1)):
+            with self.assertRaises(ValueError):
+                probe(self.firmware, 24, 5, early_irq=True, exceptions=True, probe_idle_irq=True, **options)
+        with self.assertRaises(ValueError):
+            probe(self.firmware, 24, 5, probe_idle_irq_source=28)
+        result = probe(self.firmware, 24, 5, early_irq=True, exceptions=True, probe_idle_irq=True,
+                       probe_idle_irq_source=28, probe_idle_irq_count=2, probe_idle_irq_spacing=32768)
+        self.assertEqual(result['idle_irq_probe']['events'], [])
+        self.assertTrue(result['idle_irq_probe']['pic_pending_modeled'])
+        self.assertEqual(result['idle_irq_probe']['requested_count'], 2)
 
     def test_instruction_budget_reports_bounded_read_only_code_context(self):
         result = probe(self.firmware, 24, 5)
@@ -1534,6 +1551,38 @@ class BootProbeTests(unittest.TestCase):
             second = (first & 5) + 2
             self.assertEqual(device.pic_control.history, [first, second, 7])
 
+    def test_original_kernel_pic_bank_mapping_and_acknowledgement(self):
+        for source in (0, 24, 25, 28, 50):
+            device = EarlyInterruptRegisters()
+            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+            uc.mem_map(0xF0012000, 0x2000)
+            for page in (0xF0012000, 0xF0013000):
+                segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+                code = self.firmware.data[segment.offset+page-segment.virtual:
+                                          segment.offset+page-segment.virtual+0x1000]
+                uc.mem_write(page, code)
+            uc.mem_map(0x70000000, 0x2000)
+            uc.reg_write(UC_ARM_REG_R0+1, source)
+            uc.reg_write(UC_ARM_REG_R0+2, 0x70000000)
+            uc.reg_write(UC_ARM_REG_R0+3, 0x70000004)
+            uc.reg_write(UC_ARM_REG_LR, 0x70001000)
+            uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+            uc.emu_start(0xF0012FF8, 0x70001000, count=20)
+            bank, bit = struct.unpack('<II', uc.mem_read(0x70000000, 8))
+            self.assertEqual((bank, bit), pic_source_location(source))
+            def read(engine, offset, size, user):
+                return device.read(offset, size)
+            def write(engine, offset, size, value, user):
+                device.write(offset, size, value)
+            uc.mmio_map(0xFAD00000, 0x1000, read, None, write, None)
+            uc.reg_write(UC_ARM_REG_R0+1, source)
+            uc.reg_write(UC_ARM_REG_SP, 0x70000FF0)
+            uc.reg_write(UC_ARM_REG_LR, 0x70001000)
+            uc.emu_start(0xF0013020, 0x70001000, count=50)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x70001000)
+            self.assertEqual(device.acknowledged, [1 << bit, 0] if bank == 0 else [0, 1 << bit])
+
     def test_original_uim_shadow_updates_and_command_sequence(self):
         for old in (0, 0xFFFFFFFF, 0xA5A51234):
             device = UIMInitializationRegisters()
@@ -1651,6 +1700,42 @@ class BootProbeTests(unittest.TestCase):
                 self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
             self.assertEqual(device.clock_reset.history, [(old & 0x1FFF7FFF) | 0x8000, old & 0x1FFF7FFF])
             self.assertEqual((device.clock_reset.reads, device.clock_reset.writes), (2, 2))
+
+    @slow
+    def test_repeated_source28_uses_second_bank_and_completes_guest_irq_path(self):
+        result = probe(self.firmware, 4300000, 240, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0,
+                       clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0, mao_irq_word=0,
+                       dmov_clock_bits=0, dmov_bus_bits=0, dmov_debug_bit0=0,
+                       dmov_start_status_bits=0, timer_write_status_bit0=1, hw_misc_word=0,
+                       ssbi_busy_bit0=0, pmic_registers={0x02: 0xB0}, pmic_fill=0, adie_a04_bits=0,
+                       bbrx_registers={0x01: 0}, clock_reset_word=0, i2c_control_words={8: 0, 0xA: 0}, probe_idle_irq=True, probe_idle_irq_source=28,
+                       probe_idle_irq_count=2, probe_idle_irq_spacing=32768)
+        self.assertEqual(result['stop'], 'instruction_budget')
+        self.assertEqual(result['instructions'], 4300000)
+        events = result['idle_irq_probe']['events']
+        self.assertEqual(len(events), 2)
+        self.assertGreaterEqual(events[1]['instruction_count'] - events[0]['instruction_count'], 32768)
+        self.assertTrue(all(e['pic_source_hypothesis'] == 28 for e in events))
+        pending = result['interrupt_device']['single_pending_source']
+        self.assertEqual((pending['requests'], pending['source_reads'], pending['completion_reads']), (2, 2, 2))
+        self.assertIsNone(pending['pending_source'])
+        self.assertIsNone(pending['active_source'])
+        self.assertEqual(pending['acknowledgements'], [dict(source=28, bank=1, mask=8)] * 2)
+        self.assertEqual(result['interrupt_device']['enable'], [0x10000, 0x6104C])
+        trace = result['pic_trace']['events']
+        self.assertEqual(result['pic_trace']['dropped'], 0)
+        for pc, value in ((0xF00131E8, 8), (0xE82F2E, 0), (0xE827DE, 8)):
+            self.assertTrue(any(e['operation'] == 'write' and e['address'] == 0x80000434
+                                and e['pc'] == pc and e['value'] == value for e in trace))
+        self.assertTrue(result['payload_verified'])
+        self.assertEqual(result['display_trace']['events'], [])
 
     @slow
     def test_idle_irq_probe_enters_guest_handler_and_stops_at_unknown_source(self):

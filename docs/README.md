@@ -50,3 +50,4 @@
 - [Начальная настройка I²C: тактовое слово и два управляющих полуслова](I2C_INITIALIZATION_RU.md).
 - [Начальные записи SIM/UIM и следующая задержка ядра](UIM_INITIALIZATION_RU.md).
 - [Вход CPU в IRQ и экспериментальный запрос из idle](IRQ_ENTRY_PROBE_RU.md).
+- [PIC: граница банков 25/26 и один pending-источник](PIC_PENDING_SOURCE_RU.md).

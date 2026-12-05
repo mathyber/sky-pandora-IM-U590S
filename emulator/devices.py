@@ -1127,6 +1127,69 @@ class ClockResetControl:
                     physical_reset_effects_modeled=False)
 
 
+def pic_source_location(source):
+    """S0189128 0xF0012FF8 splits sources after 24 (25 + 26), not 32."""
+    if not isinstance(source, int) or not 0 <= source <= 50:
+        raise ValueError('PIC source must be in 0..50')
+    return (0, source) if source <= 24 else (1, source - 25)
+
+
+class PICSinglePendingSource:
+    """One explicitly requested source; no physical timer or priority arbitration."""
+    def __init__(self, enable):
+        self.enable = enable
+        self.pending = self.active = None
+        self.acknowledged = False
+        self.requests = self.source_reads = self.completion_reads = 0
+        self.history = []
+
+    def request(self, source):
+        pic_source_location(source)
+        if self.pending is not None or self.active is not None:
+            raise UnsupportedRegister('PIC already has a pending or active source')
+        self.pending = source
+        self.requests += 1
+
+    def asserted(self):
+        if self.pending is None:
+            return False
+        bank, bit = pic_source_location(self.pending)
+        return bool(self.enable[bank] & (1 << bit))
+
+    def read_source(self, size):
+        if size != 4 or self.active is not None or not self.asserted():
+            raise UnsupportedRegister('Unknown PIC source; no enabled single pending request')
+        self.active = self.pending
+        self.acknowledged = False
+        self.source_reads += 1
+        return self.active  # only low six bits consumed at verified 0xF00130D4
+
+    def acknowledge(self, bank, mask):
+        if self.active is None:
+            return
+        source_bank, bit = pic_source_location(self.active)
+        if bank == source_bank and mask & (1 << bit):
+            self.pending = None
+            self.acknowledged = True
+            if len(self.history) < 64:
+                self.history.append(dict(source=self.active, bank=bank, mask=mask))
+
+    def complete(self, size):
+        if size != 4 or self.active is None or not self.acknowledged:
+            raise UnsupportedRegister('Unknown PIC completion read without acknowledged source')
+        self.active = None
+        self.acknowledged = False
+        self.completion_reads += 1
+        return 0  # discarded load at verified 0xF0013160; physical value unknown
+
+    def state(self):
+        return dict(pending_source=self.pending, active_source=self.active,
+                    requests=self.requests, source_reads=self.source_reads,
+                    completion_reads=self.completion_reads, acknowledgements=self.history,
+                    bank_source_counts=[25, 26], physical_timer_modeled=False,
+                    multiple_source_arbitration_modeled=False, upper_source_bits_known=False)
+
+
 class EarlyInterruptRegisters:
     """SURF interrupt setup window; no IRQ delivery and no invented read status.
 
@@ -1150,6 +1213,7 @@ class EarlyInterruptRegisters:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
         self.enable = [0, 0]
+        self.single_pending = PICSinglePendingSource(self.enable)
         self.acknowledged = [0, 0]
         self.timer_setup = timer_setup
         self.timer_control = None
@@ -1240,10 +1304,15 @@ class EarlyInterruptRegisters:
             self.enable[(offset-0x430)//4] = value
         elif offset in (0x400, 0x404):
             self.acknowledged[(offset-0x400)//4] |= value
+            self.single_pending.acknowledge((offset-0x400)//4, value)
         else:
             raise UnsupportedRegister(f'Unknown interrupt write {offset:#x}')
 
     def read(self, offset, size, discarded_adie=False):
+        if offset == 0x49C:
+            return self.single_pending.read_source(size)
+        if offset == 0x4A0:
+            return self.single_pending.complete(size)
         if offset == 8:
             return self.clock_reset.read(size)
         if (offset, size) == (0x494, 4) and self.sbi_completion is not None:
@@ -1289,6 +1358,7 @@ class EarlyInterruptRegisters:
             result['gpio_config'] = dict(**self.gpio.state(), register_latches=self.gpio_latches)
             result['gpio_drive'] = self.gpio_drive.state()
         result['misc_clock'] = dict(**self.misc_clock.state(), register_latches=self.clock_latches)
+        result['single_pending_source'] = self.single_pending.state()
         result['clock_boot'] = self.clock_boot.state()
         result['clock_reset_control'] = self.clock_reset.state()
         result['i2c_clock_control'] = dict(writes=self.i2c_clock_writes,
