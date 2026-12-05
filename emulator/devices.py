@@ -1841,15 +1841,19 @@ class PICSinglePendingSource:
             if len(self.history) < 64:
                 self.history.append(dict(source=self.active, bank=bank, mask=mask))
 
+    def drained_requests(self):
+        # A newer request may already be pending (not yet taken) while the previous one is finished.
+        return self.requests - (1 if self.pending is not None else 0)
+
     def read_diagnostic_word(self, size):
-        if size != 4 or not self.requests or (self.active is None and self.completion_reads < self.requests):
+        if size != 4 or not self.requests or (self.active is None and self.completion_reads < self.drained_requests()):
             raise UnsupportedRegister('Unknown PIC diagnostic word without an active or drained known request')
         self.diagnostic_reads += 1
         return 0  # representative only for guarded tramp trace-buffer stores
 
     def read_empty_stack(self, size):
-        if (size != 4 or not self.requests or self.active is not None or self.pending is not None
-                or self.completion_reads != self.requests):
+        if (size != 4 or not self.requests or self.active is not None
+                or self.completion_reads != self.drained_requests()):
             raise UnsupportedRegister('PIC stack is not a known drained single-source stack')
         self.empty_stack_reads += 1
         return 0
@@ -2240,6 +2244,8 @@ class TimerCompareRegisters:
         self.writes = self.status_reads = 0
         self.status_pending = False
         self.history = []
+        self.armed = False
+        self.expirations = 0
 
     def write(self, size, value):
         if size != 4 or not 0 <= value <= 0xFFFFFFFF:
@@ -2248,8 +2254,23 @@ class TimerCompareRegisters:
         self.last_write_counter = self.counter_value()
         self.writes += 1
         self.status_pending = True
+        self.armed = True
         if len(self.history) < 64:
             self.history.append(value)
+
+    def due(self):
+        """Hypothesis: absolute match against the free-running counter, counted from the write.
+
+        A compare value already behind the counter fires only after the 32-bit wrap.
+        """
+        if not self.armed:
+            return False
+        start = self.last_write_counter
+        return ((self.counter_value() - start) & 0xFFFFFFFF) >= ((self.value - start) & 0xFFFFFFFF)
+
+    def expire(self):
+        self.armed = False
+        self.expirations += 1
 
     def read_status(self, size):
         if size != 4 or self.status_bit0 is None or not self.status_pending:
@@ -2263,7 +2284,8 @@ class TimerCompareRegisters:
                     last_write_counter=self.last_write_counter, status_reads=self.status_reads,
                     status_bit0_hypothesis=self.status_bit0, status_pending=self.status_pending,
                     upper_status_bits_known=False, synchronization_modeled=False,
-                    expiration_modeled=False, irq_delivery_modeled=False)
+                    expiration_modeled=False, irq_delivery_modeled=False,
+                    armed=self.armed, expirations=self.expirations)
 
 
 class PMICRegisters:

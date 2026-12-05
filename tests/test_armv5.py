@@ -6,7 +6,7 @@ from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_INTR
 from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_CPSR, UC_ARM_REG_PC,
                                UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_SPSR,
                                UC_ARM_REG_R0)
-from emulator.armv5 import enter_exception, enter_irq, cp_read, cp_write, classify_fault, effective_address
+from emulator.armv5 import enter_exception, enter_irq, cp_read, cp_write, classify_fault, effective_address, is_permanently_undefined
 from emulator.diagnostics import memory_fill_snapshot
 from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedRegister, SecondaryPICRegisters,
                               GPIOConfigPort, SecondaryGPIORegisters, GPIODriveStrength, MiscClockControl,
@@ -78,6 +78,56 @@ class ExceptionTests(unittest.TestCase):
                 self.assertEqual(uc.reg_read(UC_ARM_REG_SP), 0x2000)
                 self.assertEqual(uc.reg_read(UC_ARM_REG_LR), 0x5678)
                 self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 0x12345678)
+
+    def test_udf_enters_undefined_mode_with_next_instruction_in_lr(self):
+        self.assertTrue(is_permanently_undefined((0xE7FFA5F5).to_bytes(4, 'little'), False))  # udf #0xfa55
+        self.assertFalse(is_permanently_undefined((0xE7F000E0).to_bytes(4, 'little'), False))
+        self.assertTrue(is_permanently_undefined(bytes([0x01, 0xDE]), True))
+        self.assertFalse(is_permanently_undefined(bytes([0x01, 0xDF]), True))  # svc
+        uc = self.uc
+        for cpsr, pc, lr in ((0x60000010, 0x1000, 0x1004), (0x60000030, 0x2000, 0x2002)):
+            uc.reg_write(UC_ARM_REG_CPSR, cpsr)
+            uc.reg_write(UC_ARM_REG_PC, pc | (1 if cpsr & 0x20 else 0))
+            event = enter_exception(uc, 1)
+            self.assertEqual((event['vector'], event['return_address']), (4, lr))
+            self.assertEqual(uc.reg_read(UC_ARM_REG_CPSR) & 0xBF, 0x9B)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_SPSR), cpsr)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_LR), lr)
+
+    def test_timer_compare_is_due_once_per_write_and_respects_wrap(self):
+        now = [100]
+        from emulator.devices import TimerCompareRegisters
+        timer = TimerCompareRegisters(lambda: now[0], 1)
+        self.assertFalse(timer.due())
+        timer.write(4, 150)
+        now[0] = 149
+        self.assertFalse(timer.due())
+        now[0] = 150
+        self.assertTrue(timer.due())
+        timer.expire()
+        self.assertFalse(timer.due())
+        timer.write(4, 120)  # already behind: only after 32-bit wrap
+        now[0] = 10000
+        self.assertFalse(timer.due())
+        self.assertEqual(timer.state()['expirations'], 1)
+
+    def test_pic_diagnostics_allowed_with_newer_pending_request(self):
+        device = EarlyInterruptRegisters()
+        pic = device.single_pending
+        device.write(0x434, 4, 4)  # enable source 27 (bank 1 bit 2)
+        pic.request(27)
+        self.assertEqual(pic.read_source(4), 27)
+        with self.assertRaises(UnsupportedRegister):
+            pic.request(27)
+        self.assertEqual(pic.read_diagnostic_word(4), 0)
+        device.write(0x404, 4, 4)  # acknowledge
+        self.assertEqual(device.read(0x4A0, 4), 0x3F)
+        pic.request(27)  # next tick arrives while the ISR still logs diagnostics
+        self.assertEqual(pic.read_diagnostic_word(4), 0)
+        self.assertEqual(pic.read_empty_stack(4), 0)
+        self.assertEqual(pic.read_source(4), 27)
+        with self.assertRaises(UnsupportedRegister):
+            pic.read_empty_stack(4)
 
     def test_svc_banks_registers_and_guest_restores_user_state(self):
         uc = self.uc

@@ -1,5 +1,7 @@
 # Новые результаты исследования IM-U590S
 
+- [Живой таймер AMSS, отложенные прерывания и ловушка UDF](TIMER_IRQ_UDF_RU.md).
+
 - [Аппаратный I²C, тачскрин, акселерометр, «NV Rebuilding», QDSP, модель PMIC и USB](I2C_TOUCH_ACCEL_NV_RU.md).
 
 - [Ресурсы PDL в NAND и причина сбоя MDL_Init](PDL_PAYLOADS_AND_MDL_RU.md).

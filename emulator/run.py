@@ -12,7 +12,7 @@ import struct
 from functools import lru_cache
 
 from capstone import Cs, CS_ARCH_ARM, CS_MODE_ARM, CS_MODE_THUMB
-from unicorn import (Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM,
+from unicorn import (Uc, UcError, UC_ERR_INSN_INVALID, UC_ARCH_ARM, UC_MODE_ARM,
                      UC_HOOK_CODE, UC_HOOK_MEM_INVALID, UC_HOOK_INTR)
 from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_PC,
                                UC_ARM_REG_CPSR, UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR)
@@ -21,16 +21,17 @@ from .diagnostics import MEMFILL_ENTRY, memory_fill_snapshot
 from .nand import reconstruct_mibib, load_pdl_payloads
 from .devices import (QDSPControl, NANDController, ExternalCoPorts, UIMInitializationRegisters, I2CControllerRegisters, PMICRegisters, BbrxRegisters, EarlyInterruptRegisters, SlowCounter, SecondaryGPIORegisters, SecondaryPICRegisters,
                       AuxiliaryClockInit, pic_source_location, ClockGateInit, ClockCGCRegisters, DMOVBusControl, MemoryRefreshRegisters, UnsupportedRegister)
-from .armv5 import enter_exception, enter_irq, effective_address
+from .armv5 import enter_exception, enter_irq, effective_address, is_permanently_undefined
 from .bootinfo import BootInfo
 from .bootstrap import prepare_shared_configuration, S0189128_SHA
 from .display import DisplayTrace
 
+TIMER_IRQ_SOURCE = 27  # timer_task logical 34 -> L1 table 0x030CDDA0 entry 27
 DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
                     0x02DE71BC: 'AMSS terminal routine (inferred)'}
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False):
     if not isinstance(trace_every, int) or trace_every < 1:
         raise ValueError('trace_every must be a positive integer')
     if i2c_status_word is not None and not early_irq:
@@ -529,6 +530,9 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
 
     idle_irq_events = []
     mddi_irq_events = []
+    timer_irq_events = []
+    timer_irq_state = dict(requests=0, entries=0)
+    undefined_events = []
     next_idle_irq_at = 0
     probe_requests = 0  # experimental-probe requests only; device IRQs (MDDI) also use the PIC model
     if probe_idle_irq:
@@ -550,6 +554,23 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 event.update(instruction_count=report['instructions'], source='mddi_host',
                              controller_source_known=True, pic_source_hypothesis=mddi_host.PIC_VECTOR)
                 mddi_irq_events.append(event)
+                resume_exception = True
+                engine.emu_stop()
+                return
+        if timer_irq:
+            pic = irq.single_pending
+            if counter.timer_compare.due() and pic.pending is None and pic.active is None:
+                pic.request(TIMER_IRQ_SOURCE)  # level request held until the guest reads the source
+                counter.timer_compare.expire()
+                timer_irq_state['requests'] += 1
+            if (pic.pending == TIMER_IRQ_SOURCE and pic.active is None and pic.asserted()
+                    and not engine.reg_read(UC_ARM_REG_CPSR) & 0x80):
+                event = enter_irq(engine)
+                timer_irq_state['entries'] += 1
+                if len(timer_irq_events) < 64:
+                    event.update(instruction_count=report['instructions'], source='timer_compare',
+                                 compare=counter.timer_compare.value)
+                    timer_irq_events.append(event)
                 resume_exception = True
                 engine.emu_stop()
                 return
@@ -696,6 +717,23 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         engine.emu_stop()
 
     uc.hook_add(UC_HOOK_CODE, instruction)
+    def undefined_trap():
+        # Unicorn reports UDF as an error; take the architectural Undefined exception instead.
+        pc = uc.reg_read(UC_ARM_REG_PC)
+        thumb = bool(uc.reg_read(UC_ARM_REG_CPSR) & 32)
+        try:
+            raw = bytes(uc.mem_read(instruction_physical(pc), 2 if thumb else 4))
+        except (UcError, ValueError):
+            return False
+        if not is_permanently_undefined(raw, thumb):
+            return False
+        event = enter_exception(uc, 1)
+        event.update(instruction=raw.hex(), instruction_count=report['instructions'])
+        exception_counts[1] += 1
+        if len(undefined_events) < 64:
+            undefined_events.append(event)
+        return True
+
     uc.hook_add(UC_HOOK_MEM_INVALID, unmapped)
     uc.hook_add(UC_HOOK_INTR, interrupt)
     uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
@@ -706,7 +744,12 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 report['stop'] = 'time_budget'
                 break
             resume_exception = False
-            uc.emu_start(begin, 0xFFFFFFFF, count=limit-report['instructions'])
+            try:
+                uc.emu_start(begin, 0xFFFFFFFF, count=limit-report['instructions'])
+            except UcError as error:
+                if not (exceptions and error.errno == UC_ERR_INSN_INVALID and undefined_trap()):
+                    raise
+                resume_exception = True
             if not resume_exception:
                 break
             begin = uc.reg_read(UC_ARM_REG_PC) | (1 if uc.reg_read(UC_ARM_REG_CPSR) & 32 else 0)
@@ -733,6 +776,10 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['assumptions'].append(f'Unverified initial NAND select word {nand_select_word:#x} at 0x80000380; rising bit 3 raises NAND status bit 1 (inferred from flash_nand_msm_init self-check)')
     if nand_controller:
         report['assumptions'].append('NAND model: group-3 status 0x80000488 bits 0..2 start idle and clear on write-one to 0x80000414')
+    if timer_irq:
+        if not (early_irq and slow_counter):
+            raise ValueError('Timer IRQ model requires --early-irq and --slow-counter')
+        report['assumptions'].append('AMSS compare timer: when the free-running counter 0x80005408 reaches the last value written to 0x800054C4, PIC source 27 is requested once per write and taken at the next instruction boundary with IRQs unmasked and the source enabled; counter rate (instructions per tick) is not calibrated')
     if clock_reset_c_word is not None:
         report['assumptions'].append(f'Unverified initial reset word 0x8000000C = {clock_reset_c_word:#x}; written value reads back; no reset effects')
     if mdsp_clocks_off is not None:
@@ -808,6 +855,10 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             report['assumptions'].append('UIM initialization full writes recorded; no register readback, command effects, card presence, card responses or IRQ delivery modeled')
     if i2c_control:
         report['i2c_control'] = i2c_control.state()
+    if timer_irq:
+        report['timer_irq'] = dict(events=timer_irq_events, **timer_irq_state)
+    if undefined_events or exceptions:
+        report['undefined_instruction_traps'] = undefined_events
     if nand:
         report['nand_controller'] = nand.state()
     if qdsp:
@@ -884,6 +935,7 @@ def main():
     parser.add_argument('--mddi-reg', action='append', default=None, metavar='OFFSET=VALUE', help='Unverified initial MDDI host word at 0x80000800+OFFSET; enables the MDDI host model (repeatable)')
     parser.add_argument('--mdp-reg', action='append', default=None, metavar='OFFSET=VALUE', help='Unverified initial MDP word at 0x80000E00+OFFSET; enables the MDP window (repeatable)')
     parser.add_argument('--nand-controller', action='store_true', help='Enable the partial NAND controller model (status starts idle)')
+    parser.add_argument('--timer-irq', action='store_true', help='Deliver PIC source 27 when the slow counter reaches the AMSS timer compare value (uncalibrated rate)')
     parser.add_argument('--clock-reset-c-word', type=lambda v: int(v, 0), default=None, help='Unverified initial reset word at 0x8000000C (latched readback)')
     parser.add_argument('--mdsp-clocks-off', type=int, choices=(0, 1), default=None, help='Unverified bit 14 of 0x9000509C (1 = MDSP clocks not running)')
     parser.add_argument('--qdsp-control', action='store_true', help='Log QDSP control word writes at 0x70C00000 (+0, +0x10); DSP memory itself needs --ram')
@@ -918,7 +970,7 @@ def main():
     regions = [tuple(int(v, 0) for v in item.split(':')) for item in args.ram]
     if any(len(region) != 2 for region in regions):
         parser.error('--ram requires ADDRESS:SIZE')
-    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode, args.mclk_initial_word, args.mclk_divider_bits, args.aux_clock94_bits, args.aux_clock90_bits, args.clock_inversion_word, args.cgc_initial_word, args.aux_clock04_bits, args.clock_a00_bit0, args.pic_control_bits, args.pic_trigger_word, args.mao_irq_word, args.dmov_clock_bits, args.dmov_bus_bits, args.dmov_debug_bit0, args.dmov_start_status_bits, args.timer_write_status_bit0, args.hw_misc_word, args.ssbi_busy_bit0, None if args.pmic_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.pmic_reg)}, args.pmic_fill, args.adie_a04_bits, None if args.bbrx_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.bbrx_reg)}, args.clock_reset_word, None if args.i2c_control_word is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.i2c_control_word)}, args.probe_idle_irq, args.probe_idle_irq_source, args.probe_idle_irq_count, args.probe_idle_irq_spacing, None if args.co_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.co_reg)}, args.hw_revision_word, None if args.mddi_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mddi_reg)}, None if args.mddi_client_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mddi_client_reg)}, None if args.gpio_input_bits is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.gpio_input_bits)}, None if args.mdp_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mdp_reg)}, None if args.mdp_debug_bus is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mdp_debug_bus)}, args.flash_type_bit0, args.nand_controller, args.nand_select_word, None if args.nand_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.nand_reg)}, args.nand_erased, args.nand_mibib_from_pdl, args.nand_pdl_payloads, args.trace_every, args.i2c_status_word, args.qdsp_control, args.mdsp_clocks_off, args.clock_reset_c_word)
+    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode, args.mclk_initial_word, args.mclk_divider_bits, args.aux_clock94_bits, args.aux_clock90_bits, args.clock_inversion_word, args.cgc_initial_word, args.aux_clock04_bits, args.clock_a00_bit0, args.pic_control_bits, args.pic_trigger_word, args.mao_irq_word, args.dmov_clock_bits, args.dmov_bus_bits, args.dmov_debug_bit0, args.dmov_start_status_bits, args.timer_write_status_bit0, args.hw_misc_word, args.ssbi_busy_bit0, None if args.pmic_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.pmic_reg)}, args.pmic_fill, args.adie_a04_bits, None if args.bbrx_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.bbrx_reg)}, args.clock_reset_word, None if args.i2c_control_word is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.i2c_control_word)}, args.probe_idle_irq, args.probe_idle_irq_source, args.probe_idle_irq_count, args.probe_idle_irq_spacing, None if args.co_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.co_reg)}, args.hw_revision_word, None if args.mddi_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mddi_reg)}, None if args.mddi_client_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mddi_client_reg)}, None if args.gpio_input_bits is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.gpio_input_bits)}, None if args.mdp_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mdp_reg)}, None if args.mdp_debug_bus is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mdp_debug_bus)}, args.flash_type_bit0, args.nand_controller, args.nand_select_word, None if args.nand_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.nand_reg)}, args.nand_erased, args.nand_mibib_from_pdl, args.nand_pdl_payloads, args.trace_every, args.i2c_status_word, args.qdsp_control, args.mdsp_clocks_off, args.clock_reset_c_word, args.timer_irq)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
     print(f"Stop: {result['stop']}; instructions: {result['instructions']}; PC: {result['registers']['pc']:#x}")

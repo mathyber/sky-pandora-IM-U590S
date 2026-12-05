@@ -8,6 +8,7 @@ param(
     [ValidateRange(0, 1)]
     [Nullable[int]]$MdspClocksOff = $null,
     [Nullable[long]]$ClockResetCWord = $null,
+    [switch]$TimerIrq,
     [string]$Out = "analysis/early-boot.json",
     [ValidateRange(0, 7)]
     [Nullable[int]]$GpioDriveReset = $null,
@@ -157,6 +158,9 @@ try {
         $clockArgs += "--probe-idle-irq"
     }
     $clockArgs += @("--trace-every", "$TraceEvery")
+    if ($TimerIrq) {
+        $clockArgs += "--timer-irq"
+    }
     if ($null -ne $ClockResetCWord) {
         $clockArgs += @("--clock-reset-c-word", "$ClockResetCWord")
     }

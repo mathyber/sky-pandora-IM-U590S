@@ -95,13 +95,17 @@ def classify_fault(uc, address):
 
 
 def enter_exception(uc, number, instruction=None):
-    """Route SVC / proven translation or domain aborts to original guest vectors."""
+    """Route UDF / SVC / proven translation or domain aborts to original guest vectors."""
     pc = uc.reg_read(UC_ARM_REG_PC)
     old = uc.reg_read(UC_ARM_REG_CPSR)
     control = cp_read(uc, 1)
     event = dict(number=number, pc=pc, old_cpsr=old)
     if number == 2:
         mode, vector, return_address = 0x13, 8, pc
+    elif number == 1:
+        # Undefined instruction: PC is the undefined instruction; LR = next instruction.
+        mode, vector = 0x1B, 4
+        return_address = pc + (2 if old & 0x20 else 4)
     elif number in (3, 4):
         if number == 4 and instruction is None:
             raise ValueError('Data abort requires the decoded faulting instruction')
@@ -147,3 +151,13 @@ def enter_irq(uc):
     uc.reg_write(UC_ARM_REG_PC, vector)
     return dict(kind='irq', pc=pc, old_cpsr=old, vector=vector,
                 return_address=(pc + 4) & 0xFFFFFFFF)
+
+
+def is_permanently_undefined(raw, thumb):
+    """ARM UDF (cond 1110, 0111 1111 xxxx ... 1111 xxxx) or Thumb UDF (0xDExx)."""
+    if thumb:
+        return len(raw) >= 2 and raw[1] == 0xDE
+    if len(raw) < 4:
+        return False
+    word = int.from_bytes(raw[:4], 'little')
+    return (word & 0xFFF000F0) == 0xE7F000F0

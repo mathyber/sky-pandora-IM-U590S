@@ -200,3 +200,5 @@ DSP не исполняется, его прерывания и ответы н�
 
 Регрессия: `test_pmic_model4_usb_vreg_and_reset_word_run_past_usb_init`
 (лимит 100 млн, около 3 минут).
+
+Продолжение: [живой таймер AMSS, отложенные прерывания и UDF](TIMER_IRQ_UDF_RU.md).
