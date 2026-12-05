@@ -1038,7 +1038,8 @@ class NANDController:
     (0, 7 reset, 5, 6 observed in flash_nand_ctlr_a_device_probe), +0x320 holds the ID result,
     +0x31C/+0x328/+0x330 are configuration words read before being rewritten. Initial values are
     explicit per-offset hypotheses; writes read back. A non-zero command completes immediately and
-    raises group-3 status bit 1 (assumption). No flash array, page buffer or ECC yet.
+    raises group-3 status bit 1 (assumption). Optional sparse image provides data/OOB reads;
+    ECC and programming/erase commands are not modeled.
     """
     base = 0x60000000
     size = 0x1000
@@ -1047,7 +1048,9 @@ class NANDController:
     CMD_READ_SECTOR = 1  # flash_nand_ctlr_a_is_page_erased: 512 data + 16 spare bytes at +0x000..+0x20F
     BUFFER_SIZE = 0x210
 
-    def __init__(self, status, initial=None, erased=False):
+    def __init__(self, status, initial=None, erased=False, image=None):
+        if erased and image is not None:
+            raise ValueError('Choose an erased NAND or a sparse image')
         initial = dict(initial or {})
         for offset, value in initial.items():
             if offset % 4 or not 0x300 <= offset < 0x400 or not 0 <= value <= 0xFFFFFFFF:
@@ -1061,6 +1064,8 @@ class NANDController:
         self.command_count = 0
         # Explicit hypothesis: every page and spare word is erased (0xFFFF on the x16 bus).
         self.erased = erased
+        self.image = image
+        self.sector_cursor = 0
         self.word_reads = []
         self.word_read_count = 0
         self.buffer = None  # filled only by a modeled sector read
@@ -1069,7 +1074,7 @@ class NANDController:
 
     def read(self, offset, size):
         if offset < self.BUFFER_SIZE:
-            if self.buffer is None or offset % size or size not in (1, 2, 4):
+            if self.buffer is None or size not in (1, 2, 4) or offset % size or offset+size > self.BUFFER_SIZE:
                 raise UnsupportedRegister(f'NAND buffer read {offset:#x}/{size} without a modeled sector read')
             return int.from_bytes(self.buffer[offset:offset+size], 'little')
         if size != 4 or offset not in self.values:
@@ -1083,18 +1088,35 @@ class NANDController:
             self.command_count += 1
             if len(self.commands) < 256:
                 self.commands.append(value)
-            if value == self.CMD_READ_SECTOR and self.erased:
+            if self.image is not None and value not in (0, 1, 2, 5, 6, 7):
+                raise UnsupportedRegister(f'Unmodeled NAND image command {value:#x}')
+            if value == self.CMD_READ_SECTOR and (self.erased or self.image is not None):
                 if self.ADDR not in self.values:
                     raise UnsupportedRegister('NAND sector read before an address was written')
-                self.buffer = bytes([0xFF]) * self.BUFFER_SIZE
+                address = self.values[self.ADDR]
+                if self.image is not None:
+                    if address & 0x1FF:
+                        raise UnsupportedRegister('NAND sector read with nonzero column')
+                    try:
+                        self.buffer = self.image.read_sector(address >> 9, self.sector_cursor)
+                    except ValueError as exc:
+                        raise UnsupportedRegister(str(exc)) from exc
+                    self.sector_cursor += 1
+                else:
+                    self.buffer = bytes([0xFF]) * self.BUFFER_SIZE
                 self.values[self.STATUS] = 0
                 self.sector_read_count += 1
                 if len(self.sector_reads) < 256:
                     self.sector_reads.append(self.values[self.ADDR])
-            if value == self.CMD_READ_WORD and self.erased:
+            if value == self.CMD_READ_WORD and (self.erased or self.image is not None):
                 if self.ADDR not in self.values:
                     raise UnsupportedRegister('NAND word read before an address was written')
-                self.values[self.DATA] = 0xFFFF
+                address = self.values[self.ADDR]
+                try:
+                    self.values[self.DATA] = (self.image.read_oob_word(address >> 9, address & 0x1FF)
+                                              if self.image is not None else 0xFFFF)
+                except ValueError as exc:
+                    raise UnsupportedRegister(str(exc)) from exc
                 self.values[self.STATUS] = 0
                 self.word_read_count += 1
                 if len(self.word_reads) < 256:
@@ -1102,6 +1124,8 @@ class NANDController:
             if value:
                 self.status.pending |= 0x2
             return
+        if offset == self.ADDR:
+            self.sector_cursor = 0
         self.values[offset] = value
 
     def state(self):
@@ -1109,7 +1133,9 @@ class NANDController:
                     command_count=self.command_count, commands_complete_immediately=True,
                     erased_array_assumed=self.erased, word_read_count=self.word_read_count,
                     first_word_read_addresses=self.word_reads, sector_read_count=self.sector_read_count,
-                    first_sector_read_addresses=self.sector_reads, flash_array_modeled=self.erased)
+                    first_sector_read_addresses=self.sector_reads,
+                    flash_array_modeled=self.erased or self.image is not None,
+                    image=self.image.state() if self.image is not None else None)
 
 
 class NANDSelectRegister:

@@ -49,7 +49,8 @@ param(
     [switch]$NandController,
     [Nullable[uint32]]$NandSelectWord = $null,
     [string[]]$NandReg = @(),
-    [switch]$NandErased
+    [switch]$NandErased,
+    [switch]$NandMibibFromPdl
 )
 $ErrorActionPreference = "Stop"
 $probePython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -146,6 +147,9 @@ try {
     }
     if ($ProbeIdleIrq) {
         $clockArgs += "--probe-idle-irq"
+    }
+    if ($NandMibibFromPdl) {
+        $clockArgs += "--nand-mibib-from-pdl"
     }
     if ($NandErased) {
         $clockArgs += "--nand-erased"
