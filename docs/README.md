@@ -1,5 +1,7 @@
 # Новые результаты исследования IM-U590S
 
+- [Геометрия панели и продолжение загрузки](PANEL_GEOMETRY_AND_BOOT_RU.md).
+
 - [Первое изображение из пакетов MDDI](MDDI_VIDEO_CAPTURE_RU.md).
 
 - [Запись и стирание NAND](NAND_PROGRAM_ERASE_RU.md).

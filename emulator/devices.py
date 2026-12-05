@@ -1354,6 +1354,7 @@ class MDDIHostRegisters:
         self.video_packets = []
         self.video_packet_count = 0
         self.video_capture_bytes = 0
+        self.client_writes = []
         self.irqs = 0
 
     def irq_pending(self):
@@ -1420,7 +1421,7 @@ class MDDIHostRegisters:
                 self.video_packet_count += 1
                 data_count = struct.unpack_from('<H', item, 4)[0]
                 data_ptr = struct.unpack_from('<I', item, 6)[0]
-                if len(self.video_packets) < 4096 and self.video_capture_bytes+header_count+data_count <= 16*1024*1024:
+                if len(self.video_packets) < 32768 and self.video_capture_bytes+header_count+data_count <= 16*1024*1024:
                     header = read(address+16, header_count)
                     payload = read(data_ptr, data_count) if data_count else b''
                     self.video_packets.append(dict(descriptor=address, header=header.hex(),
@@ -1438,6 +1439,13 @@ class MDDIHostRegisters:
                     if rw & 0x3FFF != 1:
                         raise UnsupportedRegister(f'MDDI register read of {rw & 0x3FFF} words not modeled')
                     self.pending_reads.append((client, reg))
+                elif ptype == self.REGISTER_ACCESS and len(self.client_writes) < 128:
+                    data_count = struct.unpack_from('<H', item, 4)[0]
+                    data_ptr = struct.unpack_from('<I', item, 6)[0]
+                    payload = read(data_ptr, data_count) if data_count else b''
+                    self.client_writes.append(dict(client=client, register=reg, rw=rw,
+                        payload=payload.hex(), values=list(struct.unpack('<'+'I'*(len(payload)//4), payload))
+                        if len(payload)%4 == 0 else None))
             address = next_ptr
         raise UnsupportedRegister('MDDI forward list longer than 64 items')
 
@@ -1475,6 +1483,7 @@ class MDDIHostRegisters:
                     video_capture_bytes=self.video_capture_bytes,
                     video_packets_dropped=self.video_packet_count-len(self.video_packets),
                     video_payload_capture_only=True,
+                    client_write_capture=self.client_writes,
                     irqs_delivered=self.irqs, pic_vector=self.PIC_VECTOR,
                     client_register_hypotheses=self.client_registers, client_reads=self.client_reads,
                     pending_client_reads=self.pending_reads,

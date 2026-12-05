@@ -17,6 +17,7 @@ from unicorn import (Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM,
 from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_PC,
                                UC_ARM_REG_CPSR, UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR)
 from .firmware import Firmware
+from .diagnostics import MEMFILL_ENTRY, memory_fill_snapshot
 from .nand import reconstruct_mibib
 from .devices import (NANDController, ExternalCoPorts, UIMInitializationRegisters, I2CControllerRegisters, PMICRegisters, BbrxRegisters, EarlyInterruptRegisters, SlowCounter, SecondaryGPIORegisters, SecondaryPICRegisters,
                       AuxiliaryClockInit, pic_source_location, ClockGateInit, ClockCGCRegisters, DMOVBusControl, MemoryRefreshRegisters, UnsupportedRegister)
@@ -392,6 +393,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         irq.mddi_host.memory = (mddi_dma_read,
                                 lambda address, data: uc.mem_write(address, data))
     trace = deque(maxlen=64)
+    memory_fill_tail = deque(maxlen=32)
     decoders = {False: Cs(CS_ARCH_ARM, CS_MODE_ARM), True: Cs(CS_ARCH_ARM, CS_MODE_THUMB)}
     for decoder in decoders.values():
         decoder.detail = True
@@ -559,6 +561,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 engine.emu_stop()
                 return
         report['instructions'] += 1
+        if diagnostics and address == MEMFILL_ENTRY and firmware.sha256 == S0189128_SHA:
+            memory_fill_tail.append(memory_fill_snapshot(engine, report['instructions'], guest_bytes))
         if address == 0xF0008060 and probe_idle_irq_source == 28:
             kernel_snapshot('after_kernel_clock_update')
         if address in entries and address not in seen_entries:
@@ -757,6 +761,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         reset['runtime_words'] = list(struct.unpack('<3I', uc.mem_read(reset['payload_address'], 12)))
     report['cp15'] = dict(control=cp(1), translation_table=cp(2), domain_access=cp(3))
     report['trace_tail'] = list(trace)
+    if diagnostics:
+        report['memory_fill_tail'] = list(memory_fill_tail)
     report['registers'] = {f'r{i}': uc.reg_read(UC_ARM_REG_R0+i) for i in range(13)}
     report['registers'].update(pc=uc.reg_read(UC_ARM_REG_PC), cpsr=uc.reg_read(UC_ARM_REG_CPSR),
                                sp=uc.reg_read(UC_ARM_REG_SP), lr=uc.reg_read(UC_ARM_REG_LR))

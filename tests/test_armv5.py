@@ -7,6 +7,7 @@ from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_CPSR, UC_ARM_REG_PC,
                                UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_SPSR,
                                UC_ARM_REG_R0)
 from emulator.armv5 import enter_exception, enter_irq, cp_read, cp_write, classify_fault, effective_address
+from emulator.diagnostics import memory_fill_snapshot
 from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedRegister, SecondaryPICRegisters,
                               GPIOConfigPort, SecondaryGPIORegisters, GPIODriveStrength, MiscClockControl,
                               ClockBootControl, AuxiliaryClockInit, PLLRegisters, MCLKRegisters,
@@ -21,6 +22,25 @@ class ExceptionTests(unittest.TestCase):
         self.uc.ctl_set_cpu_model(UC_CPU_ARM_926)
         self.uc.mem_map(0, 0x10000)
         cp_write(self.uc, 1, cp_read(self.uc, 1) & ~((1 << 13) | 1))
+
+    def test_memory_clear_call_snapshot_preserves_guest_and_records_bad_stack(self):
+        uc = self.uc
+        uc.reg_write(UC_ARM_REG_SP, 0x3000)
+        uc.reg_write(UC_ARM_REG_LR, 0x12345679)
+        uc.reg_write(UC_ARM_REG_R0, 0x4000)
+        uc.reg_write(UC_ARM_REG_R0+1, 0xFFFFFFFC)
+        uc.mem_write(0x3000, bytes(range(64)))
+        context = uc.context_save()
+        snapshot = memory_fill_snapshot(uc, 100, lambda address, size: bytes(uc.mem_read(address, size)))
+        self.assertEqual((snapshot['destination'], snapshot['length'], snapshot['caller_lr']),
+                         (0x4000, 0xFFFFFFFC, 0x12345679))
+        self.assertEqual(snapshot['stack_bytes'], bytes(range(64)).hex())
+        self.assertEqual(uc.reg_read(UC_ARM_REG_R0), context.reg_read(UC_ARM_REG_R0))
+        self.assertEqual(uc.reg_read(UC_ARM_REG_SP), context.reg_read(UC_ARM_REG_SP))
+        self.assertEqual(bytes(uc.mem_read(0x3000, 64)), bytes(range(64)))
+        uc.reg_write(UC_ARM_REG_SP, 0x10000)
+        snapshot = memory_fill_snapshot(uc, 101, lambda address, size: bytes(uc.mem_read(address, size)))
+        self.assertIn('stack_error', snapshot)
 
     def test_external_irq_masks_banks_and_returns_to_arm_or_thumb_boundary(self):
         for thumb in (False, True):

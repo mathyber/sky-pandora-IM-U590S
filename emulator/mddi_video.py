@@ -42,7 +42,7 @@ def decode_packet(packet, cursor=None):
                 pixels=pixels, next_cursor=(x, y), origin=origin, crc_checked=False)
 
 
-def assemble(packets, flip_x=False):
+def assemble(packets, flip_x=False, canvas_size=None):
     canvas, width, height, formats = {}, 0, 0, set()
     active_key, cursor = None, None
     for packet in packets:
@@ -62,11 +62,17 @@ def assemble(packets, flip_x=False):
             canvas[x, y] = rgb
     if not canvas:
         raise ValueError('No captured video pixels')
+    observed_width, observed_height = width, height
+    if canvas_size is not None:
+        width, height = canvas_size
+        if width < observed_width or height < observed_height or width*height > 4*1024*1024:
+            raise ValueError('Requested canvas is smaller than observed windows or too large')
     rgba = bytearray(width*height*4)
     for (x, y), rgb in canvas.items():
         offset = (y*width+(width-1-x if flip_x else x))*4
         rgba[offset:offset+4] = bytes((*rgb, 255))
-    return width, height, bytes(rgba), dict(observed_width=width, observed_height=height,
+    return width, height, bytes(rgba), dict(observed_width=observed_width, observed_height=observed_height,
+        canvas_width=width, canvas_height=height,
         known_pixels=len(canvas), total_pixels=width*height, coverage=len(canvas)/(width*height),
         unique_colors=len(set(canvas.values())), formats=sorted(formats),
         unknown_pixels_transparent=True,
@@ -90,10 +96,17 @@ def main():
     parser.add_argument('--out', type=Path, default=Path('analysis/mddi-frame.png'))
     parser.add_argument('--flip-x', action='store_true', help='Mirror the wire canvas for a candidate panel orientation')
     parser.add_argument('--scale', type=int, choices=(1, 2, 3, 4), default=1, help='Integer nearest-neighbor preview scale')
+    parser.add_argument('--canvas', help='Explicit full canvas WIDTHxHEIGHT; unknown pixels remain transparent')
     args = parser.parse_args()
     report = json.loads(args.report.read_text(encoding='utf-8'))
     packets = report['interrupt_device']['mddi_host']['video_packets']
-    width, height, rgba, metadata = assemble(packets, args.flip_x)
+    try:
+        canvas_size = tuple(map(int, args.canvas.lower().split('x'))) if args.canvas else None
+        if canvas_size is not None and (len(canvas_size) != 2 or min(canvas_size) <= 0):
+            raise ValueError
+    except ValueError:
+        parser.error('--canvas requires positive WIDTHxHEIGHT')
+    width, height, rgba, metadata = assemble(packets, args.flip_x, canvas_size)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     scale = args.scale
     if scale != 1:
