@@ -10,7 +10,8 @@ from emulator.run import probe
 from emulator.display import DisplayTrace, DISPLAY_SITES
 from emulator.bootinfo import BootInfo
 from emulator.devices import (EarlyInterruptRegisters, SecondaryGPIORegisters, SecondaryPICRegisters, AuxiliaryClockInit, SlowCounter,
-                              MemoryRefreshRegisters, ClockCGCRegisters, UnsupportedRegister, DMOVBusControl)
+                              MemoryRefreshRegisters, ClockCGCRegisters, UnsupportedRegister, DMOVBusControl,
+                              SSBIChannels)
 from emulator.bootstrap import configuration_table, progressive_boot_table, reset_boot_table, section_directory
 import hashlib
 import struct
@@ -587,6 +588,66 @@ class BootProbeTests(unittest.TestCase):
             self.assertEqual(writes, [(0x808, (old & 0x00FFCD87) | 0x0F002248),
                                       (0x80C, (old & 0x30000000) | 0x0448107F),
                                       (0x830, 0x1A0)])
+
+    def _ssbi_engine(self):
+        page = 0xFC1000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x2000]
+        uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+        uc.mem_map(page, 0x2000)
+        uc.mem_write(page, code)
+        # Stubs for the original lock (0xFF5E4C/54) and delay (0xFF68AC) veneers.
+        uc.mem_map(0xFF5000, 0x2000)
+        uc.mem_write(0xFF5E4C, struct.pack('<II', 0xE3A00000, 0xE12FFF1E))
+        uc.mem_write(0xFF5E54, struct.pack('<I', 0xE12FFF1E))
+        uc.mem_write(0xFF68AC, struct.pack('<I', 0xE12FFF1E))
+        uc.mem_map(0x7000000, 0x1000)
+        uc.mem_write(0x7000F00, struct.pack('<I', 0xE12FFF1E))
+        return uc
+
+    def test_original_ssbi_channel_init_and_busy_poll(self):
+        for argument, expected in ((0, 0x8015), (1, 0x8039)):
+            uc = self._ssbi_engine()
+            channels = SSBIChannels()
+            other = []
+            def read(engine, offset, size, user):
+                return channels.read(offset, size, discarded=not channels.control)
+            def write(engine, offset, size, value, user):
+                channels.write(offset, size, value)
+            def record(engine, offset, size, value, user):
+                other.append((user + offset, value))
+            def no_read(engine, offset, size, user):
+                raise AssertionError(f'unexpected read {user + offset:#x}')
+            uc.mmio_map(0xFAD05000, 0x1000, read, None, write, None)
+            uc.mmio_map(0xFAD00000, 0x1000, no_read, 0x80000000, record, 0x80000000)
+            uc.mmio_map(0xFB805000, 0x1000, no_read, 0x90005000, record, 0x90005000)
+            uc.reg_write(UC_ARM_REG_SP, 0x7000800)
+            uc.reg_write(UC_ARM_REG_LR, 0x7000F00)
+            uc.reg_write(UC_ARM_REG_R0, 0)
+            uc.reg_write(UC_ARM_REG_R0+1, argument)
+            uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+            uc.emu_start(0xFC1EC5, 0x7000F00, count=400)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x7000F00)
+            self.assertEqual(channels.control, {0: expected})
+            self.assertEqual(channels.enable, {4: 1})
+            self.assertEqual(channels.discarded_reads, 1)
+            self.assertEqual(other, [(0x80000450, 0xF), (0x90005600, 0)])
+        for busy, result, reads in ((0, 0, 1), (1, 1, 101)):
+            uc = self._ssbi_engine()
+            channels = SSBIChannels(busy)
+            def busy_read(engine, offset, size, user):
+                self.assertEqual(offset, 0x14)
+                return channels.read(offset, size, busy_poll=True)
+            uc.mmio_map(0xFAD05000, 0x1000, busy_read, None, None, None)
+            uc.reg_write(UC_ARM_REG_SP, 0x7000800)
+            uc.reg_write(UC_ARM_REG_LR, 0x7000F00)
+            uc.reg_write(UC_ARM_REG_R0, 0)
+            uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+            uc.emu_start(0xFC20EB, 0x7000F00, count=3000)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_R0), result)
+            self.assertEqual(channels.busy_reads, reads)
 
     def test_original_cgc_preserved_words_use_exact_masks(self):
         page = 0x180F000
@@ -1424,7 +1485,33 @@ class BootProbeTests(unittest.TestCase):
             self.assertEqual(device.pic_control.history, [first, second, 7])
 
     @slow
-    def test_hw_misc_profile_passes_init_and_reaches_timer_channel_write(self):
+    def test_ssbi_ready_profile_reaches_first_read_command(self):
+        result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0,
+                       clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0, mao_irq_word=0,
+                       dmov_clock_bits=0, dmov_bus_bits=0, dmov_debug_bit0=0,
+                       dmov_start_status_bits=0, timer_write_status_bit0=1, hw_misc_word=0,
+                       ssbi_busy_bit0=0)
+        self.assertEqual(result['stop'], 'unsupported_register')
+        self.assertEqual(result['unsupported_register']['operation'], 'write')
+        self.assertEqual(result['unsupported_register']['address'], 0x80005008)
+        self.assertEqual(result['unsupported_register']['value'], 0x01020000)
+        self.assertEqual(result['registers']['pc'], 0xFC23E0)
+        self.assertEqual(result['instructions'], 3770214)
+        self.assertEqual(result['slow_counter']['ssbi_channels']['busy_reads'], 2)
+        self.assertTrue(any('SSBI-like channel busy bit 0=0' in a for a in result['assumptions']))
+        self.assertFalse(result['display_trace']['events'])
+        self.assertFalse(result['guest_diagnostics'])
+        self.assertTrue(result['payload_verified'])
+
+    @slow
+    def test_hw_misc_profile_passes_init_and_reaches_ssbi_busy_poll(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
                        slow_counter=True, bootinfo_ram=True, watchdog=True,
@@ -1437,15 +1524,18 @@ class BootProbeTests(unittest.TestCase):
                        dmov_clock_bits=0, dmov_bus_bits=0, dmov_debug_bit0=0,
                        dmov_start_status_bits=0, timer_write_status_bit0=1, hw_misc_word=0)
         self.assertEqual(result['stop'], 'unsupported_register')
-        self.assertEqual(result['unsupported_register']['operation'], 'write')
-        self.assertEqual(result['unsupported_register']['address'], 0x80005004)
-        self.assertEqual(result['unsupported_register']['value'], 1)
-        self.assertEqual(result['registers']['pc'], 0xFC1EFA)
-        self.assertEqual(result['instructions'], 3768898)
+        self.assertEqual(result['unsupported_register']['operation'], 'read')
+        self.assertEqual(result['unsupported_register']['address'], 0x80005014)
+        self.assertEqual(result['registers']['pc'], 0xFC2124)
+        self.assertEqual(result['instructions'], 3770147)
         aux = result['auxiliary_clock_init']
         self.assertEqual(aux['hw_misc']['registers'], {0x808: 0x0F002248, 0x80C: 0x0448107F, 0x830: 0x1A0})
         self.assertEqual(aux['hw_misc']['discarded_reads'], 1)
-        self.assertEqual(aux['write_only_constants'], {0x81C: 1, 0x504: 1, 0x5AC: 1})
+        self.assertEqual(aux['write_only_constants'], {0x81C: 1, 0x504: 1})
+        self.assertEqual(result['slow_counter']['ssbi_channels']['control'], {0: 0x8015, 0x100: 0x8015})
+        aux_ssbi = aux['ssbi_channels']['registers']
+        self.assertEqual({aux_ssbi[0x580 + n * 0x28 + 8] for n in range(3)}, {0x8015})
+        self.assertEqual((aux_ssbi[0x600], aux_ssbi[0x604]), (0, 7))
         self.assertEqual(result['slow_counter']['mao_initialization']['registers'][0x33C], 4)
         self.assertTrue(any('hw_misc' in a for a in result['assumptions']))
         self.assertFalse(result['display_trace']['events'])

@@ -236,6 +236,55 @@ class HwMiscControl:
                     hardware_effects_modeled=False)
 
 
+class AuxSSBIChannels:
+    """Write-only SSBI-like channel fields 0x90005580+n*0x28 (n=0..2) and 0x90005600/604 from AMSS 0x00FC1EC4.
+
+    +0/+4/+0xC receive constant 1, +0x18 receives 0x14E5; +8 and 0x604 receive
+    RAM-shadow values. No readback, transfers or interrupts are modeled.
+    """
+    constants = {0x0: (1,), 0x4: (1,), 0xC: (1,), 0x18: (0x14E5,)}
+    shadow_fields = (0x8,)
+
+    def __init__(self, busy_bit0=None):
+        if busy_bit0 not in (None, 0, 1):
+            raise ValueError('SSBI busy hypothesis must be 0 or 1')
+        self.busy_bit0 = busy_bit0
+        self.values = {}
+        self.writes = self.busy_reads = 0
+
+    def owns(self, offset):
+        if offset in (0x600, 0x604):
+            return True
+        rel = offset - 0x580
+        return 0 <= rel < 3 * 0x28 and rel % 0x28 in tuple(self.constants) + self.shadow_fields + (0x20,)
+
+    def read(self, offset, size, busy_poll=False):
+        if not busy_poll or size != 4 or (offset - 0x580) % 0x28 != 0x20 or self.busy_bit0 is None:
+            raise UnsupportedRegister(f'Unknown aux SSBI channel read {offset:#x}/{size}')
+        self.busy_reads += 1
+        return self.busy_bit0
+
+    def write(self, offset, size, value):
+        rel = (offset - 0x580) % 0x28
+        if size != 4 or not 0 <= value <= 0xFFFFFFFF:
+            raise UnsupportedRegister(f'Unknown aux SSBI channel write {offset:#x}/{size}')
+        if offset == 0x600:
+            ok = value == 0
+        elif offset == 0x604 or rel in self.shadow_fields:
+            ok = True
+        else:
+            ok = value in self.constants[rel]
+        if not ok:
+            raise UnsupportedRegister(f'Unexpected aux SSBI channel value {offset:#x}={value:#x}')
+        self.values[offset] = value
+        self.writes += 1
+
+    def state(self):
+        return dict(registers=self.values, writes=self.writes, readback_modeled=False,
+                    busy_bit0_hypothesis=self.busy_bit0, busy_reads=self.busy_reads,
+                    transfers_modeled=False, irq_delivery_modeled=False)
+
+
 class AuxiliaryClockInit:
     """Observed init sequence and explicitly programmed clock parameter words."""
     base = 0x90005000
@@ -248,9 +297,9 @@ class AuxiliaryClockInit:
     control90_mask = 0x0018FFFF
     control04_mask = 0x3
     # Write-only constant stores in clk_regime_init; no guest read observed.
-    constant_writes = {0x81C: (1,), 0x504: (1,), 0x5AC: (1,)}
+    constant_writes = {0x81C: (1,), 0x504: (1,)}
 
-    def __init__(self, control94_bits=None, control90_bits=None, control04_bits=None, dmov_clock_bits=None, hw_misc_word=None):
+    def __init__(self, control94_bits=None, control90_bits=None, control04_bits=None, dmov_clock_bits=None, hw_misc_word=None, ssbi_busy_bit0=None):
         if control94_bits is not None and (control94_bits < 0 or control94_bits & ~self.control94_mask):
             raise ValueError('Auxiliary clock 0x94 bits must fit mask 0x3FF3FFFF')
         if control90_bits is not None and (control90_bits < 0 or control90_bits & ~self.control90_mask):
@@ -261,6 +310,7 @@ class AuxiliaryClockInit:
             raise ValueError("DMOV clock bits must fit mask 0x3FC")
         self.dmov_clock_bits = dmov_clock_bits
         self.hw_misc = HwMiscControl(hw_misc_word)
+        self.ssbi_channels = AuxSSBIChannels(ssbi_busy_bit0)
         self.reads = self.writes = 0
         self.value = None
         self.initial_read = self.initial_written = False
@@ -282,7 +332,9 @@ class AuxiliaryClockInit:
         self.pulse_reads = self.pulse_writes = 0
         self.pulse_commands = []
 
-    def read(self, offset, size, discarded_clear=False, discarded_pulse=False, discarded_hw_misc=False):
+    def read(self, offset, size, discarded_clear=False, discarded_pulse=False, discarded_hw_misc=False, busy_poll=False):
+        if busy_poll or self.ssbi_channels.owns(offset):
+            return self.ssbi_channels.read(offset, size, busy_poll=busy_poll)
         if offset in self.hw_misc.offsets or discarded_hw_misc:
             return self.hw_misc.read(offset, size, discarded=discarded_hw_misc)
         if discarded_pulse:
@@ -314,6 +366,8 @@ class AuxiliaryClockInit:
         return 0  # immediately discarded by original ASR, not hardware status
 
     def write(self, offset, size, value):
+        if self.ssbi_channels.owns(offset):
+            return self.ssbi_channels.write(offset, size, value)
         if offset in self.hw_misc.offsets:
             return self.hw_misc.write(offset, size, value)
         if offset == 0xC:
@@ -387,6 +441,7 @@ class AuxiliaryClockInit:
                                      commands=self.pulse_commands, phase=self.pulse_phase,
                                      discarded_read_representative=0, hardware_effects_modeled=False),
                     write_only_constants=self.constants, hw_misc=self.hw_misc.state(),
+                    ssbi_channels=self.ssbi_channels.state(),
                     hardware_effects_modeled=False)
 
 
@@ -1124,6 +1179,60 @@ class TimerCompareRegisters:
                     expiration_modeled=False, irq_delivery_modeled=False)
 
 
+class SSBIChannels:
+    """SSBI-like channels 0x80005000+n*0x100 programmed by AMSS 0x00FC1EC4.
+
+    Layout inferred from use (CTL +0, RESET +4, CMD +8, RD +0x10, STATUS +0x14).
+    +0 starts with a discarded load overwritten by a full store of 0x18001; later
+    masked updates read back the last guest write. +4 receives constant 1.
+    Serial transfers, PMIC responses and interrupts are not modeled.
+    """
+    channels = range(4)
+    control_mask = 0x1FFFF
+
+    def __init__(self, busy_bit0=None):
+        if busy_bit0 not in (None, 0, 1):
+            raise ValueError('SSBI busy hypothesis must be 0 or 1')
+        self.busy_bit0 = busy_bit0
+        self.control = {}
+        self.enable = {}
+        self.reads = self.writes = self.discarded_reads = self.busy_reads = 0
+
+    def owns(self, offset):
+        return offset & 0xFF in (0, 4, 0x14) and offset >> 8 in self.channels
+
+    def read(self, offset, size, discarded=False, busy_poll=False):
+        if busy_poll:
+            if size != 4 or offset & 0xFF != 0x14 or self.busy_bit0 is None:
+                raise UnsupportedRegister(f'Unknown SSBI busy read {offset:#x}')
+            self.busy_reads += 1
+            self.reads += 1
+            return self.busy_bit0  # only bit 0 consumed; upper bits represented by zero
+        if size == 4 and offset & 0xFF == 0 and offset in self.control and not discarded:
+            self.reads += 1
+            return self.control[offset]
+        if size == 4 and offset & 0xFF == 0 and discarded and offset not in self.control:
+            self.discarded_reads += 1
+            self.reads += 1
+            return 0  # replaced by LDR =0x18001 before the original STR
+        raise UnsupportedRegister(f'Unknown SSBI channel read {offset:#x}/{size}')
+
+    def write(self, offset, size, value):
+        if size == 4 and offset & 0xFF == 4 and value == 1:
+            self.enable[offset] = value
+        elif size == 4 and offset & 0xFF == 0 and 0 <= value <= self.control_mask:
+            self.control[offset] = value
+        else:
+            raise UnsupportedRegister(f'Unknown SSBI channel write {offset:#x}={value:#x}')
+        self.writes += 1
+
+    def state(self):
+        return dict(control=self.control, enable=self.enable, reads=self.reads, writes=self.writes,
+                    discarded_reads=self.discarded_reads, busy_bit0_hypothesis=self.busy_bit0,
+                    busy_reads=self.busy_reads, readback_after_write_modeled=True,
+                    transfers_modeled=False, irq_delivery_modeled=False)
+
+
 class SlowCounter:
     """Inferred free-running time source read twice by guest 0xF00108D0.
 
@@ -1133,7 +1242,7 @@ class SlowCounter:
     base = 0x80005000
     size = 0x1000
 
-    def __init__(self, instruction_count, instructions_per_tick=128, watchdog=False, mao_irq_word=None, timer_write_status_bit0=None):
+    def __init__(self, instruction_count, instructions_per_tick=128, watchdog=False, mao_irq_word=None, timer_write_status_bit0=None, ssbi_busy_bit0=None):
         if instructions_per_tick <= 0:
             raise ValueError('Counter scale must be positive')
         self.instruction_count = instruction_count
@@ -1147,8 +1256,11 @@ class SlowCounter:
         self.timer_compare = TimerCompareRegisters(
             lambda: (self.instruction_count() // self.instructions_per_tick) & 0xFFFFFFFF,
             timer_write_status_bit0)
+        self.ssbi_channels = SSBIChannels(ssbi_busy_bit0)
 
-    def read(self, offset, size):
+    def read(self, offset, size, discarded_channel=False, busy_poll=False):
+        if self.ssbi_channels.owns(offset) or discarded_channel or busy_poll:
+            return self.ssbi_channels.read(offset, size, discarded=discarded_channel, busy_poll=busy_poll)
         if offset == 0x4C0:
             return self.timer_compare.read_status(size)
         if offset in self.mao_interrupt.offsets:
@@ -1161,6 +1273,8 @@ class SlowCounter:
         return (self.instruction_count() // self.instructions_per_tick) & 0xFFFFFFFF
 
     def write(self, offset, size, value):
+        if self.ssbi_channels.owns(offset):
+            return self.ssbi_channels.write(offset, size, value)
         if offset == 0x4C4:
             return self.timer_compare.write(size, value)
         if offset in self.mao_interrupt.offsets:
@@ -1183,7 +1297,7 @@ class SlowCounter:
         return dict(value=self.read(0x408, 4), instructions_per_tick=self.instructions_per_tick,
                     calibrated=False, interrupts=False, watchdog_service=self.watchdog,
                     mao_interrupt=self.mao_interrupt.state(),
-                    timer_compare=self.timer_compare.state(),
+                    timer_compare=self.timer_compare.state(), ssbi_channels=self.ssbi_channels.state(),
                     watchdog_kicks=self.watchdog_kicks, last_watchdog_kick=self.last_watchdog_kick,
                     mao_initialization=dict(registers=self.mao_registers, reads=self.mao_reads,
                                             writes=self.mao_writes, control_readback_offsets=[0x338],

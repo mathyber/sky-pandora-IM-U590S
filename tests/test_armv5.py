@@ -11,7 +11,7 @@ from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedR
                               GPIOConfigPort, SecondaryGPIORegisters, GPIODriveStrength, MiscClockControl,
                               ClockBootControl, AuxiliaryClockInit, PLLRegisters, MCLKRegisters,
                               MemoryRefreshRegisters, ClockInversionRegisters, ClockGateInit, ClockCGCRegisters, DMOVBusControl,
-                              HwMiscControl)
+                              HwMiscControl, SSBIChannels, AuxSSBIChannels)
 
 
 class ExceptionTests(unittest.TestCase):
@@ -899,6 +899,39 @@ class RegisterTests(unittest.TestCase):
         counter.write(0x33C, 4, 4)
         with self.assertRaises(UnsupportedRegister):
             counter.write(0x33C, 4, 5)
+
+    def test_ssbi_channels_require_full_store_and_explicit_busy_status(self):
+        channels = SSBIChannels()
+        with self.assertRaises(UnsupportedRegister):
+            channels.read(0, 4)
+        self.assertEqual(channels.read(0, 4, discarded=True), 0)
+        channels.write(0, 4, 0x18001)
+        with self.assertRaises(UnsupportedRegister):
+            channels.read(0, 4, discarded=True)
+        self.assertEqual(channels.read(0, 4), 0x18001)
+        with self.assertRaises(UnsupportedRegister):
+            channels.write(0, 4, 0x20000)
+        with self.assertRaises(UnsupportedRegister):
+            channels.write(4, 4, 2)
+        with self.assertRaises(UnsupportedRegister):
+            channels.read(0x14, 4, busy_poll=True)
+        with self.assertRaises(UnsupportedRegister):
+            channels.write(8, 4, 0x01020000)
+        self.assertFalse(channels.owns(0x400))
+        self.assertTrue(SSBIChannels(1).read(0x114, 4, busy_poll=True))
+        with self.assertRaises(ValueError):
+            SSBIChannels(2)
+        aux = AuxSSBIChannels()
+        for offset, value in ((0x580, 1), (0x584, 1), (0x58C, 1), (0x598, 0x14E5), (0x588, 0x8015),
+                              (0x600, 0), (0x604, 7)):
+            aux.write(offset, 4, value)
+        for offset, value in ((0x580, 2), (0x598, 0), (0x600, 1)):
+            with self.assertRaises(UnsupportedRegister):
+                aux.write(offset, 4, value)
+        self.assertFalse(aux.owns(0x5F8))
+        with self.assertRaises(UnsupportedRegister):
+            aux.read(0x5A0, 4, busy_poll=True)
+        self.assertEqual(AuxSSBIChannels(0).read(0x5A0, 4, busy_poll=True), 0)
 
     def test_unknown_registers_do_not_behave_like_ram(self):
         device = EarlyInterruptRegisters()
