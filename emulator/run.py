@@ -149,6 +149,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     report['exceptions'] = []
     exception_counts = Counter()
     exception_tail = deque(maxlen=32)
+    svc_tail = deque(maxlen=32)
     report['executed_entries'] = []
     entries = {s.virtual for s in firmware.segments if s.file_size}
     seen_entries = set()
@@ -237,7 +238,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['assumptions'].append('Inferred free-running counter: one tick per 128 observed instructions, uncalibrated')
 
     def record_pic_event(device, offset, event):
-        if device is irq and (0x400 <= offset <= 0x47C or offset in (0x49C, 0x4A0)):
+        if device is irq and (0x400 <= offset <= 0x47C or offset in (0x49C, 0x4A0, 0x4A4, 0x4A8)):
             trace_events = report['pic_trace']['events']
             if len(trace_events) < 1024:
                 trace_events.append(dict(event, instruction_count=report['instructions']))
@@ -249,8 +250,13 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             event = dict(operation='read', address=device.base+offset, size=size,
                          pc=engine.reg_read(UC_ARM_REG_PC))
             try:
-                if device is irq and offset in (0x49C, 0x4A0) and (event['pc'] != {0x49C: 0xF00130D4, 0x4A0: 0xF0013160}[offset] or firmware.sha256 != S0189128_SHA):
-                    raise UnsupportedRegister('PIC source/completion read outside verified kernel sites')
+                if device is irq and offset in (0x4A4, 0x4A8):
+                    site, caller = {0x4A4: (0xE82CC2, 0x2E58AF5), 0x4A8: (0xE82CB8, 0x2E58AE9)}[offset]
+                    extra_caller = offset == 0x4A8 and engine.reg_read(UC_ARM_REG_LR) == 0x5D084B
+                    if firmware.sha256 != S0189128_SHA or event['pc'] != site or (engine.reg_read(UC_ARM_REG_LR) != caller and not extra_caller):
+                        raise UnsupportedRegister('PIC word outside verified trace or empty-stack check')
+                if device is irq and offset in (0x49C, 0x4A0) and (event['pc'] not in {0x49C: (0xF00130D4,), 0x4A0: (0xF0013160, 0xE82722)}[offset] or firmware.sha256 != S0189128_SHA):
+                    raise UnsupportedRegister('PIC source/next-vector read outside verified sites')
                 if device is counter and offset == 0x4C0 and (event['pc'] != 0x2EE94D8 or firmware.sha256 != S0189128_SHA):
                     raise UnsupportedRegister('Timer status read outside verified post-write site')
                 if device is clock_gate and event['pc'] != 0x180F29A:
@@ -295,6 +301,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 elif (device is auxiliary_clock and event['pc'] == 0x56C72A
                         and firmware.sha256 == S0189128_SHA):
                     value = device.read(offset, size, discarded_clear=True)
+                elif device is irq and offset == 0x4A8 and engine.reg_read(UC_ARM_REG_LR) == 0x5D084B:
+                    value = device.read(offset, size, empty_pic_stack=True)
                 else:
                     value = device.read(offset, size)
                 event['value'] = value
@@ -414,12 +422,70 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 event['strings'].append(dict(source=label, address=pointer, text=data.decode('ascii')))
         report['guest_diagnostics'].append(event)
 
+    kernel_samples = []
+    kernel_samples_dropped = 0
+
+    def kernel_snapshot(reason):
+        nonlocal kernel_samples_dropped
+        if not probe_idle_irq:
+            return
+        if len(kernel_samples) >= 256:
+            kernel_samples_dropped += 1
+            return
+        sample = dict(reason=reason, instruction_count=report['instructions'], words={}, errors={})
+        def read_value(address, size=4):
+            try:
+                value = int.from_bytes(guest_bytes(address, size), 'little')
+                sample['words'][f'{address:#x}/{size}'] = value
+                return value
+            except (UcError, ValueError) as error:
+                sample['errors'][f'{address:#x}/{size}'] = str(error)
+                return None
+        sample['clock'] = read_value(0xF001E56C, 8)
+        sample['tick_step'] = read_value(0xF001E664)
+        context = read_value(0xF0000008)
+        current = read_value(0xF0000024)
+        for address in (0xF001C500, 0xF001E64C, 0xF001C968):
+            read_value(address)
+        # Only follow pointers inside the mapped kernel RAM, never peripheral MMIO.
+        if context is not None and 0xF0000000 <= context <= 0xF00FFE00:
+            ref = read_value(context + 8)
+            for offset in (0x24, 0x40, 0xAC):
+                read_value(context + offset)
+            if ref is not None and 0xF0000000 <= ref <= 0xF00FFE00:
+                read_value(ref + 0xB, 1)
+        if current is not None and 0xF0000000 <= current <= 0xF00FFE00:
+            for offset in (0xE8, 0xEC):
+                read_value(current + offset)
+        kernel_samples.append(sample)
+
+    def rex_wait_snapshot(call):
+        if (firmware.sha256 != S0189128_SHA or call['instruction_pc'] != 0x197D860
+                or call['lr'] != 0x21D62CB):
+            return
+        tcb = call['registers']['r4']
+        saved_sp = call['registers']['r12']
+        if not (0x100000 <= tcb <= 0x0FFFFF00 and 0x100000 <= saved_sp <= 0x0FFFFF00):
+            return
+        wait = dict(tcb=tcb, requested_mask=call['registers']['r7'])
+        call['rex_wait'] = wait
+        try:
+            name = guest_bytes(tcb + 0x78, 12).split(b'\0', 1)[0]
+            wait.update(name=name.decode('ascii', errors='backslashreplace'), name_bytes=name.hex(),
+                        signals=int.from_bytes(guest_bytes(tcb + 0x18, 4), 'little'),
+                        wait_mask=int.from_bytes(guest_bytes(tcb + 0x1C, 4), 'little'),
+                        word_20=int.from_bytes(guest_bytes(tcb + 0x20, 4), 'little'),
+                        # WaitNotify pushes 40 bytes, rex_wait saves LR at SP+28.
+                        caller_return=int.from_bytes(guest_bytes(saved_sp + 68, 4), 'little'))
+        except (UcError, ValueError) as error:
+            wait['error'] = str(error)
+
     idle_irq_events = []
     next_idle_irq_at = 0
     if probe_idle_irq:
         report['assumptions'].append('Experimental one-shot external IRQ request at verified S0189128 idle PC 0xF000816C; no automatic timer modeled' if probe_idle_irq_count == 1 else f'Experimental bounded sequence of {probe_idle_irq_count} external IRQ requests at idle; spacing at least {probe_idle_irq_spacing} guest instructions, not calibrated hardware time; no automatic timer modeled')
     if probe_idle_irq_source is not None:
-        report['assumptions'].append(f'Explicit experimental PIC source {probe_idle_irq_source}; enable masks respected using 25/26 bank split; low-six-bit source response and zero representative for discarded post-ack read; physical source timing and multi-source arbitration unknown')
+        report['assumptions'].append(f'Explicit experimental PIC source {probe_idle_irq_source}; enable masks respected using 25/26 bank split; low-six-bit source response and guest-recognized no-vector 0x3F after acknowledgement; physical source timing and multi-source arbitration unknown')
 
     def instruction(engine, address, size, _):
         nonlocal last_instruction, resume_exception, next_idle_irq_at
@@ -429,6 +495,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                     and irq.single_pending.pending is None and irq.single_pending.active is None):
                 irq.single_pending.request(probe_idle_irq_source)
             deliver = probe_idle_irq_source is None or (irq.single_pending.active is None and irq.single_pending.asserted())
+            if deliver and not engine.reg_read(UC_ARM_REG_CPSR) & 0x80:
+                kernel_snapshot('before_irq')
             event = enter_irq(engine) if deliver else None
             if event is not None:
                 event.update(instruction_count=report['instructions'],
@@ -440,6 +508,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 engine.emu_stop()
                 return
         report['instructions'] += 1
+        if address == 0xF0008060 and probe_idle_irq_source == 28:
+            kernel_snapshot('after_kernel_clock_update')
         if address in entries and address not in seen_entries:
             seen_entries.add(address)
             report['executed_entries'].append(dict(pc=address, instruction_count=report['instructions'],
@@ -493,6 +563,14 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['fault_registers'] = dict(status=cp(5), address=cp(6))
         if exceptions:
             try:
+                if number == 2:
+                    call = dict(pc=engine.reg_read(UC_ARM_REG_PC),
+                                instruction_pc=last_instruction.address if last_instruction else None,
+                                instruction_count=report['instructions'],
+                                registers={f'r{i}': engine.reg_read(UC_ARM_REG_R0+i) for i in range(13)},
+                                sp=engine.reg_read(UC_ARM_REG_SP), lr=engine.reg_read(UC_ARM_REG_LR))
+                    rex_wait_snapshot(call)
+                    svc_tail.append(call)
                 event = enter_exception(engine, number, last_instruction)
                 exception_counts[number] += 1
                 exception_tail.append(event)
@@ -542,8 +620,17 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                                      requested_count=probe_idle_irq_count, spacing_instructions=probe_idle_irq_spacing)
     report['exception_counts'] = dict(exception_counts)
     report['exception_tail'] = list(exception_tail)
+    report['svc_tail'] = list(svc_tail)
+    if probe_idle_irq:
+        kernel_snapshot('stop')
+        report['kernel_scheduler_trace'] = dict(samples=kernel_samples, dropped_samples=kernel_samples_dropped, observation_only=True,
+                                               time_units_verified=False)
     if irq:
         report['interrupt_device'] = irq.state()
+        if irq.single_pending.empty_stack_reads:
+            report['assumptions'].append('Single-source PIC stack modeled empty (zero) only after its acknowledged request was retired by next-vector read; guarded AMSS dispatcher check, nested hardware stack encoding unknown')
+        if irq.single_pending.diagnostic_reads:
+            report['assumptions'].append('Zero representatives for unknown PIC InStack/InService diagnostic words 0x800004A8/4A4 only at guarded HAL getter PCs and tramp trace-buffer callers; stored as diagnostic data, hardware values remain unknown')
         if irq.pause_writes:
             report['assumptions'].append('Hardware clock-pause requests recorded; CPU stall and elapsed hardware time not modeled')
     if secondary_gpio:

@@ -1140,7 +1140,8 @@ class PICSinglePendingSource:
         self.enable = enable
         self.pending = self.active = None
         self.acknowledged = False
-        self.requests = self.source_reads = self.completion_reads = 0
+        self.requests = self.source_reads = self.completion_reads = self.diagnostic_reads = 0
+        self.empty_stack_reads = 0
         self.history = []
 
     def request(self, source):
@@ -1174,18 +1175,34 @@ class PICSinglePendingSource:
             if len(self.history) < 64:
                 self.history.append(dict(source=self.active, bank=bank, mask=mask))
 
-    def complete(self, size):
+    def read_diagnostic_word(self, size):
+        if size != 4 or not self.requests or (self.active is None and self.completion_reads < self.requests):
+            raise UnsupportedRegister('Unknown PIC diagnostic word without an active or drained known request')
+        self.diagnostic_reads += 1
+        return 0  # representative only for guarded tramp trace-buffer stores
+
+    def read_empty_stack(self, size):
+        if (size != 4 or not self.requests or self.active is not None or self.pending is not None
+                or self.completion_reads != self.requests):
+            raise UnsupportedRegister('PIC stack is not a known drained single-source stack')
+        self.empty_stack_reads += 1
+        return 0
+
+    def read_next_pending(self, size):
         if size != 4 or self.active is None or not self.acknowledged:
-            raise UnsupportedRegister('Unknown PIC completion read without acknowledged source')
+            raise UnsupportedRegister('Unknown PIC next-pending read without acknowledged source')
         self.active = None
         self.acknowledged = False
         self.completion_reads += 1
-        return 0  # discarded load at verified 0xF0013160; physical value unknown
+        return 0x3F  # HAL_pic_VectorToInterrupt explicitly handles this no-vector sentinel
 
     def state(self):
         return dict(pending_source=self.pending, active_source=self.active,
                     requests=self.requests, source_reads=self.source_reads,
-                    completion_reads=self.completion_reads, acknowledgements=self.history,
+                    completion_reads=self.completion_reads, next_pending_reads=self.completion_reads,
+                    empty_vector=0x3F, acknowledgements=self.history,
+                    diagnostic_reads=self.diagnostic_reads, diagnostic_values_known=False,
+                    empty_stack_reads=self.empty_stack_reads, nested_stack_encoding_known=False,
                     bank_source_counts=[25, 26], physical_timer_modeled=False,
                     multiple_source_arbitration_modeled=False, upper_source_bits_known=False)
 
@@ -1308,11 +1325,15 @@ class EarlyInterruptRegisters:
         else:
             raise UnsupportedRegister(f'Unknown interrupt write {offset:#x}')
 
-    def read(self, offset, size, discarded_adie=False):
+    def read(self, offset, size, discarded_adie=False, empty_pic_stack=False):
+        if offset == 0x4A8 and empty_pic_stack:
+            return self.single_pending.read_empty_stack(size)
+        if offset in (0x4A4, 0x4A8):
+            return self.single_pending.read_diagnostic_word(size)
         if offset == 0x49C:
             return self.single_pending.read_source(size)
         if offset == 0x4A0:
-            return self.single_pending.complete(size)
+            return self.single_pending.read_next_pending(size)
         if offset == 8:
             return self.clock_reset.read(size)
         if (offset, size) == (0x494, 4) and self.sbi_completion is not None:

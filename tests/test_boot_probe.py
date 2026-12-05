@@ -1551,6 +1551,85 @@ class BootProbeTests(unittest.TestCase):
             second = (first & 5) + 2
             self.assertEqual(device.pic_control.history, [first, second, 7])
 
+    def test_original_hal_vector_conversion_recognizes_empty_and_timer_vectors(self):
+        def image(address, size):
+            segment = next(s for s in self.firmware.segments if s.virtual <= address < s.virtual+s.file_size)
+            return self.firmware.data[segment.offset+address-segment.virtual:
+                                      segment.offset+address-segment.virtual+size]
+        for vector, expected_irq, pending in ((0x3F, 0, False), (27, 34, True)):
+            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+            for page, size in ((0xE82000, 0x1000), (0x030CD000, 0x2000)):
+                uc.mem_map(page, size)
+                uc.mem_write(page, image(page, size))
+            uc.mem_map(0x04633000, 0x1000)
+            uc.mem_write(0x046331B0+0x14, struct.pack('<II', 51, 0x030CDDA0))
+            uc.mem_map(0x70000000, 0x2000)
+            uc.mem_write(0x70000000, struct.pack('<I', 0xDEADBEEF))
+            uc.reg_write(UC_ARM_REG_R0, vector)
+            uc.reg_write(UC_ARM_REG_R0+1, 0x70000000)
+            uc.reg_write(UC_ARM_REG_SP, 0x70000FF0)
+            uc.reg_write(UC_ARM_REG_LR, 0x70001001)
+            uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+            uc.emu_start(0xE826E5, 0x70001000, count=30)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x70001000)
+            self.assertEqual(struct.unpack('<I', uc.mem_read(0x70000000, 4))[0], expected_irq)
+            self.assertEqual(bool(uc.reg_read(UC_ARM_REG_R0)), pending)
+
+    def test_original_hal_enables_amss_timer_logical_34_as_physical_irq_27(self):
+        def image(address, size):
+            segment = next(s for s in self.firmware.segments if s.virtual <= address < s.virtual+s.file_size)
+            return self.firmware.data[segment.offset+address-segment.virtual:
+                                      segment.offset+address-segment.virtual+size]
+        # Original board descriptors: logical source 34 is entry 27, bank 1, bit 2.
+        descriptor = struct.unpack('<6I', image(0x030CDDA0 + 27*24, 24))
+        self.assertEqual((descriptor[0], descriptor[3], descriptor[4]), (34, 1, 4))
+        device = EarlyInterruptRegisters()
+        uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+        uc.mem_map(0xE82000, 0x1000)
+        uc.mem_write(0xE82000, image(0xE82000, 0x1000))
+        uc.mem_map(0x030CD000, 0x2000)
+        uc.mem_write(0x030CD000, image(0x030CD000, 0x2000))
+        uc.mem_map(0x04633000, 0x1000)
+        context = 0x046331B0
+        uc.mem_write(context+0x18, struct.pack('<I', 0x030CDDA0))
+        uc.mem_write(context+0x20, struct.pack('<I', 0x030CDD30))
+        uc.mem_write(context+0x40+34*16+8, struct.pack('<II', 1, 27))
+        uc.mem_map(0x70000000, 0x2000)
+        uc.reg_write(UC_ARM_REG_SP, 0x70000FF0)
+        uc.reg_write(UC_ARM_REG_LR, 0x70001001)
+        uc.reg_write(UC_ARM_REG_R0, 34)
+        def read(engine, offset, size, user):
+            return device.read(offset, size)
+        def write(engine, offset, size, value, user):
+            device.write(offset, size, value)
+        uc.mmio_map(0xFAD00000, 0x1000, read, None, write, None)
+        uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+        uc.emu_start(0xE8277B, 0x70001000, count=100)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x70001000)
+        self.assertEqual(device.enable, [0, 4])
+
+    def test_original_kernel_clock_update_adds_tick_with_64_bit_carry(self):
+        page = 0xF0008000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        for old, step in ((0, 5000), ((7 << 32) | 0xFFFFFFFC, 5000), (0xFFFFFFFFFFFFFFFE, 5000)):
+            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+            uc.mem_map(0xF0000000, 0x40000)
+            uc.mem_write(page, code)
+            uc.mem_write(0xF0000008, struct.pack('<I', 0xF0030000))
+            uc.mem_write(0xF0030008, struct.pack('<I', 0xF0031000))
+            uc.mem_write(0xF001E56C, struct.pack('<Q', old))
+            uc.mem_write(0xF001E664, struct.pack('<I', step))
+            uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+            uc.emu_start(0xF0008030, 0xF0008060, count=20)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0xF0008060)
+            self.assertEqual(struct.unpack('<Q', uc.mem_read(0xF001E56C, 8))[0],
+                             (old + step) & 0xFFFFFFFFFFFFFFFF)
+
     def test_original_kernel_pic_bank_mapping_and_acknowledgement(self):
         for source in (0, 24, 25, 28, 50):
             device = EarlyInterruptRegisters()
@@ -1702,6 +1781,42 @@ class BootProbeTests(unittest.TestCase):
             self.assertEqual((device.clock_reset.reads, device.clock_reset.writes), (2, 2))
 
     @slow
+    def test_source27_reaches_amss_and_drains_single_timer_irq(self):
+        result = probe(self.firmware, 6000000, 600, [(0x100000, 0x100000)],
+                       early_irq=True, timer_setup=True, exceptions=True,
+                       slow_counter=True, bootinfo_ram=True, watchdog=True,
+                       diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+                       gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF,
+                       clock_boot_bits=0, pll_initial_mode=0, mclk_initial_word=0,
+                       mclk_divider_bits=0, aux_clock94_bits=0, aux_clock90_bits=0,
+                       clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0,
+                       clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0, mao_irq_word=0,
+                       dmov_clock_bits=0, dmov_bus_bits=0, dmov_debug_bit0=0,
+                       dmov_start_status_bits=0, timer_write_status_bit0=1, hw_misc_word=0,
+                       ssbi_busy_bit0=0, pmic_registers={0x02: 0xB0}, pmic_fill=0, adie_a04_bits=0,
+                       bbrx_registers={0x01: 0}, clock_reset_word=0, i2c_control_words={8: 0, 0xA: 0}, probe_idle_irq=True, probe_idle_irq_source=27)
+        self.assertEqual(result['stop'], 'unmapped_memory')
+        self.assertEqual(result['unmapped']['address'], 0x38000004)
+        self.assertEqual(result['registers']['pc'], 0x27E16CA)
+        self.assertEqual(result['instructions'], 4286940)
+        events = result['idle_irq_probe']['events']
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]['pic_source_hypothesis'], 27)
+        pending = result['interrupt_device']['single_pending_source']
+        self.assertEqual((pending['requests'], pending['source_reads'], pending['next_pending_reads']), (1, 1, 1))
+        self.assertIsNone(pending['pending_source'])
+        self.assertIsNone(pending['active_source'])
+        self.assertEqual(pending['acknowledgements'], [dict(source=27, bank=1, mask=4)])
+        self.assertGreaterEqual(pending['diagnostic_reads'], 8)
+        self.assertFalse(pending['diagnostic_values_known'])
+        self.assertGreaterEqual(pending['empty_stack_reads'], 1)
+        self.assertTrue(any(e['pc'] == 0xE82722 and e.get('value') == 0x3F
+                            for e in result['pic_trace']['events']))
+        self.assertGreater(result['exception_counts'][2], 1080)
+        self.assertTrue(any('Zero representatives for unknown PIC' in a for a in result['assumptions']))
+        self.assertTrue(result['payload_verified'])
+
+    @slow
     def test_repeated_source28_uses_second_bank_and_completes_guest_irq_path(self):
         result = probe(self.firmware, 4300000, 240, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
@@ -1734,6 +1849,15 @@ class BootProbeTests(unittest.TestCase):
         for pc, value in ((0xF00131E8, 8), (0xE82F2E, 0), (0xE827DE, 8)):
             self.assertTrue(any(e['operation'] == 'write' and e['address'] == 0x80000434
                                 and e['pc'] == pc and e['value'] == value for e in trace))
+        samples = result['kernel_scheduler_trace']['samples']
+        self.assertEqual(samples[0]['clock'], 0)
+        self.assertEqual(samples[-1]['clock'], 10000)
+        self.assertTrue(all(sample['tick_step'] == 5000 and not sample['errors'] for sample in samples))
+        waits = [call['rex_wait'] for call in result['svc_tail'] if 'rex_wait' in call]
+        self.assertEqual(len(waits), 5)
+        self.assertTrue(all(wait['name'] and 'error' not in wait for wait in waits))
+        self.assertTrue(all(wait['requested_mask'] == wait['wait_mask'] for wait in waits))
+        self.assertTrue(all(not wait['signals'] & wait['wait_mask'] for wait in waits))
         self.assertTrue(result['payload_verified'])
         self.assertEqual(result['display_trace']['events'], [])
 

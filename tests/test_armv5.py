@@ -1012,6 +1012,43 @@ class RegisterTests(unittest.TestCase):
         self.assertEqual(state['registers'][0x40], 0x5A)
         self.assertEqual([e['address'] for e in state['read_log']], [0x02, 0x40])
 
+    def test_pic_empty_stack_requires_completed_single_request(self):
+        device = EarlyInterruptRegisters()
+        for phase in ('initial', 'active', 'acknowledged'):
+            if phase == 'active':
+                device.write(0x434, 4, 4)
+                device.single_pending.request(27)
+                device.read(0x49C, 4)
+            if phase == 'acknowledged':
+                device.write(0x404, 4, 4)
+            with self.assertRaises(UnsupportedRegister):
+                device.read(0x4A8, 4, empty_pic_stack=True)
+        device.read(0x4A0, 4)
+        self.assertEqual(device.read(0x4A8, 4, empty_pic_stack=True), 0)
+        self.assertEqual(device.single_pending.state()['empty_stack_reads'], 1)
+
+    def test_pic_diagnostic_representatives_require_active_request_and_do_not_ack(self):
+        device = EarlyInterruptRegisters()
+        for offset in (0x4A4, 0x4A8):
+            with self.assertRaises(UnsupportedRegister):
+                device.read(offset, 4)
+        device.write(0x434, 4, 4)
+        device.single_pending.request(27)
+        device.read(0x49C, 4)
+        self.assertEqual(device.read(0x4A4, 4), 0)
+        self.assertEqual(device.read(0x4A8, 4), 0)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x4A8, 2)
+        state = device.single_pending.state()
+        self.assertEqual(state['diagnostic_reads'], 2)
+        self.assertEqual((state['pending_source'], state['active_source']), (27, 27))
+        self.assertFalse(state['diagnostic_values_known'])
+        self.assertEqual(state['acknowledgements'], [])
+        device.write(0x404, 4, 4)
+        self.assertEqual(device.read(0x4A0, 4), 0x3F)
+        self.assertEqual(device.read(0x4A8, 4), 0)  # diagnostic log after retiring this IRQ
+        self.assertEqual(device.read(0x4A4, 4), 0)
+
     def test_pic_single_pending_source_respects_25_26_banks_and_acknowledgement(self):
         device = EarlyInterruptRegisters()
         pending = device.single_pending
@@ -1036,11 +1073,11 @@ class RegisterTests(unittest.TestCase):
             device.read(0x4A0, 4)
         device.write(0x404, 4, 8)
         self.assertFalse(pending.asserted())
-        self.assertEqual(device.read(0x4A0, 4), 0)
+        self.assertEqual(device.read(0x4A0, 4), 0x3F)
         with self.assertRaises(UnsupportedRegister):
             device.read(0x4A0, 4)
         with self.assertRaises(UnsupportedRegister):
-            device.read(0x49C, 4)  # no invented no-pending sentinel
+            device.read(0x49C, 4)  # current-source read stays unknown after this request is consumed
         self.assertEqual(pending.state()['acknowledgements'], [dict(source=28, bank=1, mask=8)])
         for bad in (-1, 51):
             with self.assertRaises(ValueError):
