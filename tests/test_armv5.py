@@ -23,6 +23,89 @@ class ExceptionTests(unittest.TestCase):
         self.uc.mem_map(0, 0x10000)
         cp_write(self.uc, 1, cp_read(self.uc, 1) & ~((1 << 13) | 1))
 
+    def test_permission_matrix_for_sections_and_small_page_subpages(self):
+        uc = self.uc
+        cp_write(uc, 2, 0x4000)
+        cp_write(uc, 3, 1 << 24)
+        cp_write(uc, 1, cp_read(uc, 1) | 1)
+        for section in (False, True):
+            for ap in (1, 2, 3):
+                for user in (False, True):
+                    for access in ('read', 'write'):
+                        uc.reg_write(UC_ARM_REG_CPSR, 0x10 if user else 0x13)
+                        address = 0xE0000184
+                        if section:
+                            uc.mem_write(0x7800, struct.pack('<I', 2 | (12 << 5) | (ap << 10)))
+                        else:
+                            uc.mem_write(0x7800, struct.pack('<I', 0x8001 | (12 << 5)))
+                            # Only first 1-KiB subpage uses AP under test; others use AP=3.
+                            uc.mem_write(0x8000, struct.pack('<I', 0xAFC2 | (ap << 4)))
+                        denied = user and (ap == 1 or ap == 2 and access == 'write')
+                        with self.subTest(section=section, ap=ap, user=user, access=access):
+                            if denied:
+                                event = classify_fault(uc, address, access)
+                                self.assertEqual(event['status'], 0xCD if section else 0xCF)
+                                self.assertEqual(event['ap'], ap)
+                            else:
+                                with self.assertRaises(ValueError):
+                                    classify_fault(uc, address, access)
+                        if not section:
+                            with self.assertRaises(ValueError):
+                                classify_fault(uc, address+0x400, access)
+
+    def test_permission_rejects_manager_ap_zero_and_honors_user_override(self):
+        uc = self.uc
+        cp_write(uc, 2, 0x4000)
+        cp_write(uc, 1, cp_read(uc, 1) | 1)
+        uc.mem_write(0x7800, struct.pack('<I', 2 | (12 << 5) | (2 << 10)))
+        uc.reg_write(UC_ARM_REG_CPSR, 0x13)
+        cp_write(uc, 3, 1 << 24)
+        self.assertEqual(classify_fault(uc, 0xE0000184, 'write', force_user=True)['status'], 0xCD)
+        cp_write(uc, 3, 3 << 24)
+        with self.assertRaises(ValueError):
+            classify_fault(uc, 0xE0000184, 'write', force_user=True)
+        cp_write(uc, 3, 1 << 24)
+        uc.mem_write(0x7800, struct.pack('<I', 2 | (12 << 5)))
+        with self.assertRaises(ValueError):
+            classify_fault(uc, 0xE0000184, 'write', force_user=True)
+
+    def test_real_thumb_permission_abort_preserves_store_until_guest_changes_rights(self):
+        uc = self.uc
+        uc.mem_write(0x4000, struct.pack('<I', 0xC02))
+        uc.mem_write(0x7800, struct.pack('<I', 0x8001 | (12 << 5)))
+        uc.mem_write(0x8000, struct.pack('<I', 0xAAAA))  # physical A000, all AP=2
+        cp_write(uc, 2, 0x4000)
+        cp_write(uc, 3, 1 | (1 << 24))
+        cp_write(uc, 1, cp_read(uc, 1) | 1)
+        uc.reg_write(UC_ARM_REG_R0, 0xE0000000)
+        uc.reg_write(UC_ARM_REG_R0+1, 0x184)
+        uc.reg_write(UC_ARM_REG_R0+2, 0x12345678)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x30)
+        uc.mem_write(0x1000, bytes.fromhex('4250'))
+        faults = []
+        def capture(engine, number, data):
+            faults.append(number)
+            engine.emu_stop()
+        hook = uc.hook_add(UC_HOOK_INTR, capture)
+        uc.emu_start(0x1001, 0x1002)
+        uc.hook_del(hook)
+        self.assertEqual(faults, [4])
+        decoder = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
+        decoder.detail = True
+        instruction = next(decoder.disasm(bytes.fromhex('4250'), 0x1000))
+        event = enter_exception(uc, 4, instruction)
+        self.assertEqual((event['status'], cp_read(uc, 5), cp_read(uc, 6)),
+                         (0xCF, 0xCF, 0xE0000184))
+        self.assertEqual(bytes(uc.mem_read(0xA184, 4)), b'\0'*4)
+        self.assertEqual(cp_read(uc, 3), 1 | (1 << 24))
+        # Simulated guest handler explicitly changes domain rights, then returns.
+        cp_write(uc, 3, 1 | (3 << 24))
+        uc.mem_write(0x10, struct.pack('<I', 0xE25EF008))
+        uc.emu_start(0x10, 0xFFFF, count=1)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_CPSR), 0x30)
+        uc.emu_start(0x1001, 0x1002)
+        self.assertEqual(bytes(uc.mem_read(0xA184, 4)), struct.pack('<I', 0x12345678))
+
     def test_memory_clear_call_snapshot_preserves_guest_and_records_bad_stack(self):
         uc = self.uc
         uc.reg_write(UC_ARM_REG_SP, 0x3000)

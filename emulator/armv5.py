@@ -5,6 +5,8 @@ exception entry or populate ARM926 fault registers for the guest handler.
 """
 import struct
 from capstone.arm import ARM_OP_MEM, ARM_OP_REG, ARM_OP_IMM, ARM_INS_LDM, ARM_INS_STM, ARM_INS_POP, ARM_INS_PUSH
+from capstone.arm import (ARM_INS_LDRT, ARM_INS_LDRBT, ARM_INS_LDRHT, ARM_INS_LDRSBT,
+                          ARM_INS_LDRSHT, ARM_INS_STRT, ARM_INS_STRBT, ARM_INS_STRHT)
 from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_PC, UC_ARM_REG_SP,
                                UC_ARM_REG_LR, UC_ARM_REG_CPSR, UC_ARM_REG_SPSR)
 
@@ -84,8 +86,8 @@ def effective_address(uc, insn):
     return (base + mem.disp + index) & 0xFFFFFFFF
 
 
-def classify_fault(uc, address):
-    """Classify translation/domain faults from guest descriptors and DACR."""
+def classify_fault(uc, address, access=None, force_user=False):
+    """Prove translation/domain or AP=1..3 section/small-page permission faults."""
     if not cp_read(uc, 1) & 1:
         raise ValueError('Cannot classify an abort with MMU disabled')
     l1 = (cp_read(uc, 2) & 0xFFFFC000) + (address >> 20)*4
@@ -103,11 +105,44 @@ def classify_fault(uc, address):
         leaf = struct.unpack('<I', uc.mem_read(l2, 4))[0]
         if leaf & 3 == 0:
             return dict(status=7 | ((desc >> 1) & 0xF0), descriptor_address=l2, descriptor=leaf)
-    raise ValueError('Abort is not a supported translation/domain fault')
+        if leaf & 3 != 2:
+            raise ValueError('Permission classification requires a small page or section')
+        ap = (leaf >> (4+2*((address >> 10) & 3))) & 3
+        descriptor_address, descriptor, code = l2, leaf, 15
+    elif desc & 3 == 2:
+        ap = (desc >> 10) & 3
+        descriptor_address, descriptor, code = l1, desc, 13
+    else:
+        raise ValueError('Unsupported first-level descriptor')
+    # Manager domains bypass AP; AP=0 depends on SCTLR S/R and is deliberately
+    # left unsupported. Never manufacture a permission abort for an allowed access.
+    if domain_access != 1 or access not in ('read', 'write') or ap == 0:
+        raise ValueError('Abort is not a supported translation/domain/permission fault')
+    user = force_user or uc.reg_read(UC_ARM_REG_CPSR) & 31 == 0x10
+    denied = user and (ap == 1 or ap == 2 and access == 'write')
+    if not denied:
+        raise ValueError('Page permissions allow the reported access')
+    return dict(status=code | (domain << 4), descriptor_address=descriptor_address,
+                descriptor=descriptor, domain=domain, domain_access=domain_access,
+                access=access, user_access=user, ap=ap, permission_fault=True)
+
+
+def fault_access(instruction):
+    """Direction and privilege override of supported faulting memory operations."""
+    if instruction.id in (ARM_INS_STM, ARM_INS_PUSH) or instruction.mnemonic.startswith('str'):
+        access = 'write'
+    elif instruction.id in (ARM_INS_LDM, ARM_INS_POP) or instruction.mnemonic.startswith('ldr'):
+        access = 'read'
+    else:
+        raise ValueError('Unsupported permission-fault access type')
+    force_user = instruction.id in (ARM_INS_LDRT, ARM_INS_LDRBT, ARM_INS_LDRHT,
+                                   ARM_INS_LDRSBT, ARM_INS_LDRSHT, ARM_INS_STRT,
+                                   ARM_INS_STRBT, ARM_INS_STRHT)
+    return access, force_user
 
 
 def enter_exception(uc, number, instruction=None):
-    """Route UDF / SVC / proven translation or domain aborts to original guest vectors."""
+    """Route UDF / SVC / proven MMU aborts to original guest vectors."""
     pc = uc.reg_read(UC_ARM_REG_PC)
     old = uc.reg_read(UC_ARM_REG_CPSR)
     control = cp_read(uc, 1)
@@ -122,7 +157,8 @@ def enter_exception(uc, number, instruction=None):
         if number == 4 and instruction is None:
             raise ValueError('Data abort requires the decoded faulting instruction')
         address = pc if number == 3 else effective_address(uc, instruction)
-        fault = classify_fault(uc, address)
+        access, force_user = ('read', False) if number == 3 else fault_access(instruction)
+        fault = classify_fault(uc, address, access, force_user)
         event.update(fault, fault_address=address)
         if number == 4:
             cp_write(uc, 5, fault['status'])
