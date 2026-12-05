@@ -672,6 +672,88 @@ class BootProbeTests(unittest.TestCase):
                     self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
                     self.assertEqual(device.read(offset, 4), (old & mask) | (bit if enable else 0))
 
+    def test_original_dmov_device_configuration_pair_uses_software_parameters(self):
+        page = 0x1E41000
+        segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+        code = self.firmware.data[segment.offset+page-segment.virtual:
+                                  segment.offset+page-segment.virtual+0x1000]
+        for flags in (0, 0xFFFFFFFF, 0x12345678):
+            device = DMOVBusControl()
+            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+            uc.mem_map(page, 0x1000)
+            uc.mem_write(page, code)
+            uc.mem_map(0x70000000, 0x1000)
+            uc.mem_write(0x70000008, struct.pack('<I', 8))
+            uc.mem_write(0x70000024, struct.pack('<I', 0xFBC003D0))
+            uc.mem_write(0x70000258, struct.pack('<I', flags))
+            def read(engine, offset, size, user):
+                return device.read(offset, size)
+            def write(engine, offset, size, value, user):
+                device.write(offset, size, value)
+            uc.mmio_map(0xFBC00000, 0x1000, read, None, write, None)
+            uc.reg_write(UC_ARM_REG_R0+4, 0x70000000)
+            uc.reg_write(UC_ARM_REG_R0+7, 0x70000200)
+            uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+            uc.emu_start(0x1E41795, 0x1E417AE, count=20)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x1E417AE)
+            self.assertEqual(device.device_init_commands, [0xFFFFFFFF, flags & 0xFFFFFE00])
+
+    def test_original_dmov_ci_packing_validation_and_ignored_readback(self):
+        def image(address, size):
+            segment = next(s for s in self.firmware.segments if s.virtual <= address < s.virtual+s.file_size)
+            return self.firmware.data[segment.offset+address-segment.virtual:
+                                      segment.offset+address-segment.virtual+size]
+        context = struct.unpack('<I', image(0x1E41B9C, 4))[0]
+        cases = ((1,0,0xD0000000,8,0xCF000008),
+                 (1,0x1000000,0x3000000,1,0x02010001),
+                 (1,0x2000000,0x4000000,2,0x03020002),
+                 (1,0xFE000000,0xFF000000,4,0xFEFE0004),
+                 (0,3,2,0,0), (1,1,0xD0000000,8,None),
+                 (1,0,0xD0000001,8,None), (1,0x2000000,0x1000000,8,None),
+                 (1,0x1000000,0x1000000,8,None), (1,0,0xD0000000,3,None),
+                 (1,0,0,8,None))
+        for readback in (0, 0xFFFFFFFF):
+            for case_index, (enabled, start, end, permission, expected) in enumerate(cases):
+                index = case_index % 5
+                device = DMOVBusControl()
+                uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+                uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+                for page in (0x1E41000, 0xED9000):
+                    uc.mem_map(page, 0x1000)
+                    uc.mem_write(page, image(page, 0x1000))
+                uc.mem_map(context & ~0xFFF, 0x1000)
+                uc.mem_map(0x70000000, 0x3000)
+                uc.reg_write(UC_ARM_REG_R0, 0)
+                uc.reg_write(UC_ARM_REG_R0+1, index)
+                uc.reg_write(UC_ARM_REG_LR, 0x70002001)
+                uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                uc.emu_start(0xED9EC7, 0x70002000, count=20)
+                address = uc.reg_read(UC_ARM_REG_R0)
+                self.assertEqual(address, 0xFBC00390+4*index)
+                uc.mem_write(context+0x3C+4*index, struct.pack('<I', address))
+                uc.mem_write(0x70000000, struct.pack('<4I', enabled, start, end, permission))
+                def read(engine, offset, size, user):
+                    device.read(offset, size, discarded_ci_read=True)
+                    return readback
+                def write(engine, offset, size, value, user):
+                    device.write(offset, size, value)
+                uc.mmio_map(0xFBC00000, 0x1000, read, None, write, None)
+                uc.reg_write(UC_ARM_REG_R0, 0)
+                uc.reg_write(UC_ARM_REG_R0+1, index)
+                uc.reg_write(UC_ARM_REG_R0+2, 0x70000000)
+                uc.reg_write(UC_ARM_REG_SP, 0x70001FF0)
+                uc.reg_write(UC_ARM_REG_LR, 0x70002001)
+                uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                uc.emu_start(0x1E41B35, 0x70002000, count=100)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x70002000)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_R0), int(expected is not None))
+                if expected is None:
+                    self.assertEqual(device.ci_writes, 0)
+                else:
+                    self.assertEqual(device.ci_configuration, {0x390+4*index:expected})
+                    self.assertEqual(device.ci_reads, int(expected != 0))
+
     def test_original_dmov_channel_address_helpers_and_initialization_loop(self):
         def image(address, size):
             segment = next(s for s in self.firmware.segments if s.virtual <= address < s.virtual+s.file_size)
@@ -1052,7 +1134,7 @@ class BootProbeTests(unittest.TestCase):
             self.assertEqual(device.pic_control.history, [first, second, 7])
 
     @slow
-    def test_dmov_profiles_program_eight_channels_before_next_configuration_word(self):
+    def test_dmov_initialization_passes_ci_and_reaches_channel_configuration(self):
         result = probe(self.firmware, 4000000, 180, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
                        slow_counter=True, bootinfo_ram=True, watchdog=True,
@@ -1064,18 +1146,24 @@ class BootProbeTests(unittest.TestCase):
                        clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0, mao_irq_word=0,
                        dmov_clock_bits=0, dmov_bus_bits=0)
         self.assertEqual(result['stop'], 'unsupported_register')
-        self.assertEqual(result['unsupported_register']['operation'], 'write')
-        self.assertEqual(result['unsupported_register']['address'], 0x90400390)
-        self.assertEqual(result['unsupported_register']['value'], 0xCF000008)
-        self.assertEqual(result['registers']['pc'], 0x1E41B94)
-        self.assertEqual(result['instructions'], 3733416)
+        self.assertEqual(result['unsupported_register']['operation'], 'read')
+        self.assertEqual(result['unsupported_register']['address'], 0x90400200)
+        self.assertEqual(result['registers']['pc'], 0x14EAD7E)
+        self.assertEqual(result['instructions'], 3734267)
         self.assertEqual(result['auxiliary_clock_init']['programmed_registers'][0x838], 3)
         bus = result['dmov_bus_control']
         self.assertEqual(bus['value'], 0xC0)
-        self.assertEqual((bus['reads'], bus['writes'], bus['channel_initialization_writes']), (1,17,16))
+        self.assertEqual((bus['reads'], bus['writes'], bus['channel_initialization_writes']), (6,24,16))
         expected = {**{0x280+4*n:2 for n in range(8)}, **{0x240+4*n:0x8F for n in range(8)}}
         self.assertEqual(bus['channel_initialization'], expected)
         self.assertFalse(bus['transfers_modeled'])
+        self.assertEqual(bus['ci_programming']['configuration'],
+                         {0x390:0xCF000008, 0x394:0xD3D00008, 0x398:0x91910001,
+                          0x39C:0x92920008, 0x3A0:0x93930008})
+        self.assertEqual((bus['ci_programming']['writes'], bus['ci_programming']['discarded_reads']), (5,5))
+        self.assertEqual(bus['device_initialization']['commands'], [0xFFFFFFFF,0])
+        self.assertEqual(bus['device_initialization']['phase'], 0)
+        self.assertTrue(any('discarded DMOV CI read' in a for a in result['assumptions']))
         self.assertTrue(any('Unverified initial DMOV bus bits' in a for a in result['assumptions']))
         self.assertFalse(result['display_trace']['events'])
         self.assertFalse(result['guest_diagnostics'])

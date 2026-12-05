@@ -190,7 +190,9 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                     raise UnsupportedRegister('Clock-gate read outside verified discarded-load site')
                 if device is irq and offset == 0xA00 and (event['pc'] != 0x18105CC or firmware.sha256 != S0189128_SHA):
                     raise UnsupportedRegister('Clock status 0x80000A00 read outside verified bit-0 test site')
-                if (device is auxiliary_clock and event['pc'] in (0x56DD56, 0x56DD68)
+                if (device is dmov_bus and event['pc'] == 0x1E41B98 and firmware.sha256 == S0189128_SHA):
+                    value = device.read(offset, size, discarded_ci_read=True)
+                elif (device is auxiliary_clock and event['pc'] in (0x56DD56, 0x56DD68)
                         and firmware.sha256 == S0189128_SHA):
                     value = device.read(offset, size, discarded_pulse=True)
                 elif (device is auxiliary_clock and event['pc'] == 0x56C72A
@@ -218,6 +220,12 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 if device is auxiliary_clock and offset == 0xC and (
                         event['pc'] not in (0x56DD5A, 0x56DD6A) or firmware.sha256 != S0189128_SHA):
                     raise UnsupportedRegister('Clock pulse write outside verified sites')
+                if device is dmov_bus and offset in device.ci_offsets and (
+                        event['pc'] not in (0x1E41B94, 0x1E41B4E) or firmware.sha256 != S0189128_SHA):
+                    raise UnsupportedRegister('DMOV CI write outside verified sites')
+                if device is dmov_bus and offset == 0x3D0 and (
+                        event['pc'] not in (0x1E4179A, 0x1E417AC) or firmware.sha256 != S0189128_SHA):
+                    raise UnsupportedRegister('DMOV device initialization write outside verified sites')
                 device.write(offset, size, value)
             except UnsupportedRegister as error:
                 event['error'] = str(error)
@@ -419,6 +427,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['assumptions'].append(f'Unverified initial CGC words {cgc_initial_word:#x} shared by eight observed registers; gate effects not modeled')
     if dmov_bus:
         report['dmov_bus_control'] = dmov_bus.state()
+        if dmov_bus.ci_reads:
+            report['assumptions'].append('Zero representative for discarded DMOV CI read at verified S0189128 PC 0x1E41B98; original code returns constant 1; hardware programming acceptance and access-control effects not modeled')
     if memory_refresh:
         report['memory_refresh'] = memory_refresh.state()
         if memory_refresh.writes:

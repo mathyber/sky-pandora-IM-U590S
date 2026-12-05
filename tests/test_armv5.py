@@ -139,6 +139,35 @@ class ExceptionTests(unittest.TestCase):
 
 
 class RegisterTests(unittest.TestCase):
+    def test_dmov_device_initialization_is_write_only_and_ordered(self):
+        device = DMOVBusControl()
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0x3D0, 4, 0)
+        device.write(0x3D0, 4, 0xFFFFFFFF)
+        with self.assertRaises(UnsupportedRegister):
+            device.write(0x3D0, 4, 0xFFFFFFFF)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x3D0, 4)
+        device.write(0x3D0, 4, 0)
+        self.assertEqual(device.state()['device_initialization']['commands'], [0xFFFFFFFF,0])
+        self.assertFalse(device.state()['device_initialization']['hardware_effects_modeled'])
+
+    def test_dmov_ci_writes_validate_format_and_discarded_reads_are_explicit(self):
+        device = DMOVBusControl()
+        for value in (0xCF000003, 0xCF000018, 0x00010001, 0xFF000008):
+            with self.assertRaises(UnsupportedRegister):
+                device.write(0x390, 4, value)
+        device.write(0x390, 4, 0xCF000008)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x390, 4)
+        self.assertEqual(device.read(0x390, 4, discarded_ci_read=True), 0)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x390, 4, discarded_ci_read=True)
+        device.write(0x394, 4, 0)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x394, 4, discarded_ci_read=True)
+        self.assertFalse(device.state()['ci_programming']['access_control_effects_modeled'])
+
     def test_dmov_initial_words_require_explicit_preserved_bits(self):
         strict = AuxiliaryClockInit()
         with self.assertRaises(UnsupportedRegister):

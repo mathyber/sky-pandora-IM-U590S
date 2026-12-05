@@ -350,6 +350,7 @@ class DMOVBusControl:
     size = 0x1000
     channel_constants = {**{offset: 2 for offset in range(0x280, 0x2A0, 4)},
                          **{offset: 0x8F for offset in range(0x240, 0x260, 4)}}
+    ci_offsets = tuple(range(0x390, 0x3A4, 4))
 
     def __init__(self, preserved_bits=None):
         if preserved_bits is not None and (preserved_bits < 0 or preserved_bits & ~0xFFFFFC00):
@@ -359,14 +360,47 @@ class DMOVBusControl:
         self.reads = self.writes = 0
         self.channel_initialization = {}
         self.channel_initialization_writes = 0
+        self.ci_configuration = {}
+        self.ci_writes = self.ci_reads = 0
+        self.ci_read_pending = None
+        self.device_init_commands = []
+        self.device_init_writes = 0
+        self.device_init_phase = 0
 
-    def read(self, offset, size):
+    def read(self, offset, size, discarded_ci_read=False):
+        if discarded_ci_read:
+            if size != 4 or offset not in self.ci_offsets or self.ci_read_pending != offset:
+                raise UnsupportedRegister('Unknown discarded DMOV CI read')
+            self.ci_read_pending = None
+            self.ci_reads += 1
+            self.reads += 1
+            return 0  # immediately overwritten by MOVS r0,#1 in original code
         if (offset, size) != (0x3D8, 4) or self.value is None:
             raise UnsupportedRegister('Unknown DMOV bus control initial value')
         self.reads += 1
         return self.value
 
     def write(self, offset, size, value):
+        if offset == 0x3D0:
+            valid = value == 0xFFFFFFFF if self.device_init_phase == 0 else (value & 0x1FF) == 0
+            if size != 4 or not 0 <= value <= 0xFFFFFFFF or not valid:
+                raise UnsupportedRegister('Unknown DMOV device initialization command')
+            self.device_init_phase ^= 1
+            self.device_init_writes += 1
+            self.writes += 1
+            if len(self.device_init_commands) < 64:
+                self.device_init_commands.append(value)
+            return
+        if offset in self.ci_offsets:
+            valid = (value == 0 or ((value & 0xFFF0) == 0 and (value & 15) in (1,2,4,8)
+                                   and ((value >> 16) & 255) <= ((value >> 24) & 255) < 255))
+            if size != 4 or not 0 <= value <= 0xFFFFFFFF or not valid:
+                raise UnsupportedRegister('Unknown DMOV CI configuration')
+            self.ci_configuration[offset] = value
+            self.ci_read_pending = offset if value else None
+            self.ci_writes += 1
+            self.writes += 1
+            return
         expected = self.channel_constants.get(offset)
         if size == 4 and expected is not None and value == expected:
             self.channel_initialization[offset] = value
@@ -383,6 +417,11 @@ class DMOVBusControl:
                     value=self.value, reads=self.reads, writes=self.writes,
                     channel_initialization=self.channel_initialization,
                     channel_initialization_writes=self.channel_initialization_writes,
+                    ci_programming=dict(configuration=self.ci_configuration, writes=self.ci_writes,
+                                        discarded_reads=self.ci_reads, discarded_read_representative=0,
+                                        access_control_effects_modeled=False),
+                    device_initialization=dict(commands=self.device_init_commands, writes=self.device_init_writes,
+                                               phase=self.device_init_phase, hardware_effects_modeled=False),
                     transfers_modeled=False, hardware_effects_modeled=False)
 
 
