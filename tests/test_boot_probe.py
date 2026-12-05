@@ -11,7 +11,7 @@ from emulator.display import DisplayTrace, DISPLAY_SITES
 from emulator.bootinfo import BootInfo
 from emulator.devices import (EarlyInterruptRegisters, SecondaryGPIORegisters, SecondaryPICRegisters, AuxiliaryClockInit, SlowCounter,
                               MemoryRefreshRegisters, ClockCGCRegisters, UnsupportedRegister, DMOVBusControl,
-                              SSBIChannels, I2CControllerRegisters)
+                              SSBIChannels, I2CControllerRegisters, UIMInitializationRegisters)
 from emulator.bootstrap import configuration_table, progressive_boot_table, reset_boot_table, section_directory
 import hashlib
 import struct
@@ -34,6 +34,17 @@ class BootProbeTests(unittest.TestCase):
         cls.firmware = Firmware(paths[0])
         if cls.firmware.sha256 != '9175746281764279dbcebf778cdc296c3b30716c0c4682eb0a579c6fe97107a2':
             raise unittest.SkipTest('Different firmware revision')
+
+    def test_instruction_budget_reports_bounded_read_only_code_context(self):
+        result = probe(self.firmware, 24, 5)
+        self.assertEqual(result['stop'], 'instruction_budget')
+        self.assertEqual(result['instructions'], 24)
+        raw = result['stop_code_bytes']
+        self.assertEqual(len(bytes.fromhex(raw['bytes'])), 192)
+        self.assertEqual(raw['thumb'], bool(result['registers']['cpsr'] & 0x20))
+        context = result['stop_code_context']
+        self.assertTrue(any(i['pc'] == result['registers']['pc'] for i in context))
+        self.assertLessEqual(sum(len(bytes.fromhex(i['bytes'])) for i in context), 192)
 
     def test_guest_enables_mmu_before_missing_ram(self):
         result = probe(self.firmware, 100000, 30)
@@ -1513,6 +1524,42 @@ class BootProbeTests(unittest.TestCase):
             second = (first & 5) + 2
             self.assertEqual(device.pic_control.history, [first, second, 7])
 
+    def test_original_uim_shadow_updates_and_command_sequence(self):
+        for old in (0, 0xFFFFFFFF, 0xA5A51234):
+            device = UIMInitializationRegisters()
+            uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+            uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+            for page in (0xC2E000, 0xC2C000):
+                segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
+                code = self.firmware.data[segment.offset+page-segment.virtual:
+                                          segment.offset+page-segment.virtual+0x1000]
+                uc.mem_map(page, 0x1000)
+                uc.mem_write(page, code)
+            uc.mem_map(0x70000000, 0x1000)
+            uc.mem_write(0x70000000, struct.pack('<I', old))
+            def read(engine, offset, size, user):
+                return device.read(offset, size)
+            def write(engine, offset, size, value, user):
+                device.write(offset, size, value)
+            uc.mmio_map(0xFAD04000, 0x1000, read, None, write, None)
+            uc.reg_write(UC_ARM_REG_R0+5, 0x70000000)
+            uc.reg_write(UC_ARM_REG_R0+7, 0xFAD04100)
+            uc.reg_write(UC_ARM_REG_R0+6, 0xEF)
+            for begin, end in ((0xC2E4B8, 0xC2E4C2), (0xC2E4CE, 0xC2E4D8),
+                               (0xC2E4E4, 0xC2E4F6), (0xC2C19E, 0xC2C1C0)):
+                uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+                uc.emu_start(begin | 1, end, count=32)
+                self.assertEqual(uc.reg_read(UC_ARM_REG_PC), end)
+            first = old & ~0xEF
+            second = first + 1
+            third = (second & ~0xFF00) + 0x200
+            self.assertEqual(device.history[:3], [dict(offset=0x13C, value=v)
+                                                  for v in (first, second, third)])
+            self.assertEqual(struct.unpack('<I', uc.mem_read(0x70000000, 4))[0], third)
+            self.assertEqual(device.history[3:], [dict(offset=0x110, value=v)
+                                                  for v in (2, 8, 0x30, 0x40, 0x80,
+                                                            0x10, 0x10, 0x20, 0x20)])
+
     def test_original_i2c_init_and_control_bit_set_clear(self):
         page = 0x1831000
         segment = next(s for s in self.firmware.segments if s.virtual <= page < s.virtual+s.file_size)
@@ -1596,7 +1643,7 @@ class BootProbeTests(unittest.TestCase):
             self.assertEqual((device.clock_reset.reads, device.clock_reset.writes), (2, 2))
 
     @slow
-    def test_i2c_control_profile_reaches_uim_init(self):
+    def test_i2c_control_profile_records_uim_initialization_writes(self):
         result = probe(self.firmware, 4200000, 240, [(0x100000, 0x100000)],
                        early_irq=True, timer_setup=True, exceptions=True,
                        slow_counter=True, bootinfo_ram=True, watchdog=True,
@@ -1610,17 +1657,21 @@ class BootProbeTests(unittest.TestCase):
                        dmov_start_status_bits=0, timer_write_status_bit0=1, hw_misc_word=0,
                        ssbi_busy_bit0=0, pmic_registers={0x02: 0xB0}, pmic_fill=0, adie_a04_bits=0,
                        bbrx_registers={0x01: 0}, clock_reset_word=0, i2c_control_words={8: 0, 0xA: 0})
-        self.assertEqual(result['stop'], 'unmapped_memory')
-        self.assertEqual(result['unmapped']['address'], 0x8000413C)
-        self.assertEqual(result['unmapped']['access'], 20)  # Unicorn write-unmapped
-        self.assertEqual(result['registers']['pc'], 0xC2E4C0)
-        self.assertEqual(result['instructions'], 4021261)
+        self.assertEqual(result['stop'], 'instruction_budget')
+        self.assertEqual(result['instructions'], 4200000)
+        uim = result['uim_initialization']
+        self.assertEqual(uim['writes'], 26)
+        self.assertEqual(uim['last_writes'][0x13C], 0x241)
+        self.assertEqual([e['value'] for e in uim['write_history'] if e['offset'] == 0x110],
+                         [2, 8, 0x30, 0x40, 0x80, 0x10, 0x10, 0x20, 0x20, 0x50, 4])
+        self.assertFalse(uim['card_presence_known'])
+        self.assertTrue(any('UIM initialization full writes recorded' in a for a in result['assumptions']))
         control = result['i2c_control']
         self.assertEqual(control['registers'], {8: 0x8000, 0xA: 0x8000})
-        self.assertEqual((control['reads'], control['writes']), (2, 2))
+        self.assertEqual((control['reads'], control['writes']), (4, 4))
         self.assertEqual(control['write_history'], [dict(offset=0xA, value=0x8000),
-                                                    dict(offset=8, value=0x8000)])
-        self.assertEqual(result['interrupt_device']['i2c_clock_control']['write_history'], [0x730])
+                                                    dict(offset=8, value=0x8000)] * 2)
+        self.assertEqual(result['interrupt_device']['i2c_clock_control']['write_history'], [0x730, 0x730])
         self.assertTrue(any('Unverified initial 16-bit I2C control words' in a for a in result['assumptions']))
         self.assertTrue(result['payload_verified'])
         self.assertEqual(result['display_trace']['events'], [])

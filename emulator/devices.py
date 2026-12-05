@@ -1036,6 +1036,34 @@ class AdieControl:
                     analog_effects_modeled=False)
 
 
+class UIMInitializationRegisters:
+    """Finite full writes from uim_dev_init/helpers; no card, status or command effects."""
+    base, size = 0x80004000, 0x1000
+    offsets = (0x100, 0x104, 0x108, 0x110, 0x114, 0x118, 0x11C,
+               0x128, 0x12C, 0x130, 0x134, 0x138, 0x13C)
+
+    def __init__(self):
+        self.last_writes = {}
+        self.writes = 0
+        self.history = []
+
+    def read(self, offset, size):
+        raise UnsupportedRegister(f'Unknown UIM read {offset:#x}/{size}; no status or readback modeled')
+
+    def write(self, offset, size, value):
+        if size != 4 or offset not in self.offsets or not 0 <= value <= 0xFFFFFFFF:
+            raise UnsupportedRegister(f'Unknown UIM initialization write {offset:#x}/{size}')
+        self.last_writes[offset] = value
+        self.writes += 1
+        if len(self.history) < 128:
+            self.history.append(dict(offset=offset, value=value))
+
+    def state(self):
+        return dict(last_writes=self.last_writes, writes=self.writes, write_history=self.history,
+                    readback_modeled=False, command_effects_modeled=False,
+                    card_presence_known=False, card_responses_modeled=False, irq_delivery_modeled=False)
+
+
 class I2CControllerRegisters:
     """Two halfword control latches observed in i2c_init; no bus traffic or status."""
     base, size = 0x30030000, 0x1000

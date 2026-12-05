@@ -12,7 +12,7 @@ from emulator.devices import (EarlyInterruptRegisters, SlowCounter, UnsupportedR
                               ClockBootControl, AuxiliaryClockInit, PLLRegisters, MCLKRegisters,
                               MemoryRefreshRegisters, ClockInversionRegisters, ClockGateInit, ClockCGCRegisters, DMOVBusControl,
                               HwMiscControl, SSBIChannels, AuxSSBIChannels,
-                              PMICRegisters, AdieControl, AdieRegisters, BbrxRegisters, I2CControllerRegisters)
+                              PMICRegisters, AdieControl, AdieRegisters, BbrxRegisters, I2CControllerRegisters, UIMInitializationRegisters)
 
 
 class ExceptionTests(unittest.TestCase):
@@ -974,6 +974,24 @@ class RegisterTests(unittest.TestCase):
         state = pmic.state()
         self.assertEqual(state['registers'][0x40], 0x5A)
         self.assertEqual([e['address'] for e in state['read_log']], [0x02, 0x40])
+
+    def test_uim_initialization_records_only_known_full_writes(self):
+        device = UIMInitializationRegisters()
+        for value in (0x50, 4, 0xFFFFFFFF):
+            device.write(0x110, 4, value)
+        state = device.state()
+        self.assertEqual(state['write_history'], [dict(offset=0x110, value=v)
+                                                  for v in (0x50, 4, 0xFFFFFFFF)])
+        self.assertFalse(state['command_effects_modeled'])
+        self.assertFalse(state['card_presence_known'])
+        for offset in (0x110, 0x13C, 0x120):
+            with self.assertRaises(UnsupportedRegister):
+                device.read(offset, 4)
+        for offset, size, value in ((0x120, 4, 0), (0x110, 2, 0),
+                                    (0x13C, 4, -1), (0x13C, 4, 0x100000000)):
+            with self.assertRaises(UnsupportedRegister):
+                device.write(offset, size, value)
+        self.assertEqual(device.writes, 3)
 
     def test_i2c_control_halfwords_require_explicit_initial_values(self):
         device = I2CControllerRegisters({0xA: 0x1234})

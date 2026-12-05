@@ -17,7 +17,7 @@ from unicorn import (Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM,
 from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_PC,
                                UC_ARM_REG_CPSR, UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR)
 from .firmware import Firmware
-from .devices import (I2CControllerRegisters, PMICRegisters, BbrxRegisters, EarlyInterruptRegisters, SlowCounter, SecondaryGPIORegisters, SecondaryPICRegisters,
+from .devices import (UIMInitializationRegisters, I2CControllerRegisters, PMICRegisters, BbrxRegisters, EarlyInterruptRegisters, SlowCounter, SecondaryGPIORegisters, SecondaryPICRegisters,
                       AuxiliaryClockInit, ClockGateInit, ClockCGCRegisters, DMOVBusControl, MemoryRefreshRegisters, UnsupportedRegister)
 from .armv5 import enter_exception, effective_address
 from .bootinfo import BootInfo
@@ -154,6 +154,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     secondary_pic = SecondaryPICRegisters(pic_trigger_word) if pic_trigger_word is not None else None
     auxiliary_clock = AuxiliaryClockInit(aux_clock94_bits, aux_clock90_bits, aux_clock04_bits, dmov_clock_bits, hw_misc_word, ssbi_busy_bit0, BbrxRegisters(bbrx_registers) if bbrx_registers is not None else None) if clock_boot_bits is not None else None
     dmov_bus = DMOVBusControl(dmov_bus_bits, dmov_debug_bit0, dmov_start_status_bits) if dmov_bus_bits is not None else None
+    uim = UIMInitializationRegisters() if early_irq else None
     i2c_control = I2CControllerRegisters(i2c_control_words) if i2c_control_words is not None else None
     clock_gate = ClockGateInit() if clock_boot_bits is not None and firmware.sha256 == S0189128_SHA else None
     cgc_banks = [ClockCGCRegisters(base, cgc_initial_word) for base in (0x90000000, 0x90001000, 0x90002000, 0x90003000, 0x90006000)] if cgc_initial_word is not None else []
@@ -325,7 +326,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
 
         uc.mmio_map(device.base, device.size, io_read, None, io_write, None)
 
-    for device in (irq, counter, secondary_gpio, secondary_pic, auxiliary_clock, clock_gate, memory_refresh, dmov_bus, i2c_control, *cgc_banks):
+    for device in (irq, counter, secondary_gpio, secondary_pic, auxiliary_clock, clock_gate, memory_refresh, dmov_bus, i2c_control, uim, *cgc_banks):
         if device:
             attach_device(device)
     trace = deque(maxlen=64)
@@ -527,6 +528,10 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['clock_gate_init'] = clock_gate.state()
         if clock_gate.reads:
             report['assumptions'].append('Zero representative for discarded 0x90004D08 read at verified S0189128 PC 0x180F29A; hardware gate effects not modeled')
+    if uim:
+        report['uim_initialization'] = uim.state()
+        if uim.writes:
+            report['assumptions'].append('UIM initialization full writes recorded; no register readback, command effects, card presence, card responses or IRQ delivery modeled')
     if i2c_control:
         report['i2c_control'] = i2c_control.state()
     if counter:
@@ -540,6 +545,21 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     report['registers'] = {f'r{i}': uc.reg_read(UC_ARM_REG_R0+i) for i in range(13)}
     report['registers'].update(pc=uc.reg_read(UC_ARM_REG_PC), cpsr=uc.reg_read(UC_ARM_REG_CPSR),
                                sp=uc.reg_read(UC_ARM_REG_SP), lr=uc.reg_read(UC_ARM_REG_LR))
+    if report['stop'] in ('instruction_budget', 'time_budget'):
+        # Read-only context distinguishes a local spin from the surrounding wait.
+        pc = report['registers']['pc']
+        thumb = bool(report['registers']['cpsr'] & 0x20)
+        start = max(0, pc - 64) & ~(1 if thumb else 3)
+        try:
+            raw = guest_bytes(start, 192)
+            report['stop_code_bytes'] = dict(pc=start, thumb=thumb, bytes=raw.hex())
+            context_decoder = Cs(CS_ARCH_ARM, CS_MODE_THUMB if thumb else CS_MODE_ARM)
+            context_decoder.skipdata = True  # a preceding literal must not hide the live PC
+            report['stop_code_context'] = [dict(pc=i.address, bytes=i.bytes.hex(),
+                                                instruction=f'{i.mnemonic} {i.op_str}'.strip())
+                                           for i in context_decoder.disasm(raw, start)]
+        except (UcError, ValueError) as error:
+            report['stop_code_context_error'] = str(error)
     return report
 
 
