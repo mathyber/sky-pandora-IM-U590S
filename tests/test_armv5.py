@@ -246,6 +246,50 @@ class ExceptionTests(unittest.TestCase):
         self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 0x10003000)
         self.assertEqual(uc.reg_read(UC_ARM_REG_R0+1), 0x10004000)
 
+    def test_thumb_register_offset_abort_uses_sum_without_register_changes(self):
+        uc = self.uc
+        uc.reg_write(UC_ARM_REG_CPSR, 0x30)
+        uc.reg_write(UC_ARM_REG_R0, 0)
+        uc.reg_write(UC_ARM_REG_R0+1, 0x184)
+        thumb = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
+        thumb.detail = True
+        insn = next(thumb.disasm(bytes.fromhex('4250'), 0x1B0870C))
+        self.assertEqual(effective_address(uc, insn), 0x184)
+        uc.reg_write(UC_ARM_REG_R0, 0xFFFFFF00)
+        self.assertEqual(effective_address(uc, insn), 0x84)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 0xFFFFFF00)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_R0+1), 0x184)
+        arm = Cs(CS_ARCH_ARM, CS_MODE_ARM)
+        arm.detail = True
+        shifted = next(arm.disasm(bytes.fromhex('012180e7'), 0x1000))
+        with self.assertRaises(ValueError):
+            effective_address(uc, shifted)
+
+    def test_thumb_register_offset_abort_routes_to_guest_vector(self):
+        uc = self.uc
+        uc.mem_write(0x4000, struct.pack('<I', 0xC02))
+        cp_write(uc, 2, 0x4000)
+        cp_write(uc, 3, 1)
+        cp_write(uc, 1, cp_read(uc, 1) | 1)
+        uc.reg_write(UC_ARM_REG_PC, 0x1000)
+        uc.reg_write(UC_ARM_REG_CPSR, 0x30)
+        uc.reg_write(UC_ARM_REG_R0, 0xE0000000)
+        uc.reg_write(UC_ARM_REG_R0+1, 0x184)
+        decoder = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
+        decoder.detail = True
+        insn = next(decoder.disasm(bytes.fromhex('4250'), 0x1000))
+        event = enter_exception(uc, 4, insn)
+        self.assertEqual(event['fault_address'], 0xE0000184)
+        self.assertEqual(cp_read(uc, 5), 5)
+        self.assertEqual(cp_read(uc, 6), 0xE0000184)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x10)
+        uc.mem_write(0x10, struct.pack('<I', 0xE25EF008))
+        uc.emu_start(0x10, 0xFFFF, count=1)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x1000)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_CPSR), 0x30)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 0xE0000000)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_R0+1), 0x184)
+
 
 class RegisterTests(unittest.TestCase):
     def test_timer_compare_writes_do_not_create_implicit_status_or_interrupts(self):

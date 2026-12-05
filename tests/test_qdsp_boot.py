@@ -7,6 +7,22 @@ from emulator.firmware import Firmware
 
 
 class QDSPBootTests(unittest.TestCase):
+    def test_arm_shadow_writes_are_passive_and_site_restricted(self):
+        device = QDSPControl(boot_handshake=True)
+        device.write_arm_control(0xA38, 4, 0x1001, 0xC030EA)
+        device.write_arm_control(0xA3C, 4, 0, 0xC0310C)
+        self.assertEqual([x['value'] for x in device.arm_control_writes], [0x1001, 0])
+        self.assertFalse(device.boot_pending)
+        self.assertFalse(device.state()['arm_control_effects_modeled'])
+        for offset, size, pc in ((0xA38, 2, 0xC030EA), (0xA40, 4, 0xC030EA),
+                                  (0xA38, 4, 0xC0310C)):
+            with self.assertRaises(UnsupportedRegister):
+                device.write_arm_control(offset, size, 0, pc)
+        with self.assertRaises(UnsupportedRegister):
+            QDSPControl().write_arm_control(0xA38, 4, 0x1001, 0xC030EA)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0xA38, 4)
+
     def device(self, value=0xFFFF, image=0, physical=None):
         memory = bytearray(struct.pack('<HH', value, 0xCAFE))
         device = QDSPControl(boot_handshake=True)
@@ -87,3 +103,40 @@ class QDSPBootTests(unittest.TestCase):
         uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
         uc.emu_start(0x12340C9, 0x123411A, count=10000)
         self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0x123411A)
+
+    def test_original_arm_control_helper_preserves_shadow_bits(self):
+        from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_MEM_WRITE
+        from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_CPSR, UC_ARM_REG_PC,
+                                       UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR)
+        paths = list(Path('sky-pandora-sources').rglob('IM-U590S_S0189128.pdl'))
+        if not paths:
+            self.skipTest('Local S0189128 PDL required')
+        firmware = Firmware(paths[0])
+        if firmware.sha256 != '9175746281764279dbcebf778cdc296c3b30716c0c4682eb0a579c6fe97107a2':
+            self.skipTest('Different firmware')
+        uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        uc.ctl_set_cpu_model(UC_CPU_ARM_926)
+        for base in (0xC03000, 0xCAE000, 0x05F13000, 0x05997000, 0xFAD00000, 0x2000, 0x4000):
+            uc.mem_map(base, 0x1000)
+        segment = next(s for s in firmware.segments if s.virtual <= 0xC03000 < s.virtual+s.file_size)
+        offset = segment.offset+0xC03000-segment.virtual
+        uc.mem_write(0xC03000, firmware.data[offset:offset+0x1000])
+        # Only IRQ critical-section veneers are stubbed; register logic is original.
+        for address in (0xCAE344, 0xCAE354):
+            uc.mem_write(address, struct.pack('<II', 0xE3A00000, 0xE12FFF1E))
+        uc.mem_write(0x05997CB0, struct.pack('<I', 0x2000))
+        uc.mem_write(0x22BC, struct.pack('<II', 0x20, 0xF))
+        device = QDSPControl(boot_handshake=True)
+        def capture(engine, access, address, size, value, data):
+            if 0xFAD00A38 <= address <= 0xFAD00A3C:
+                device.write_arm_control(address-0xFAD00000, size, value,
+                                         engine.reg_read(UC_ARM_REG_PC))
+        uc.hook_add(UC_HOOK_MEM_WRITE, capture)
+        uc.reg_write(UC_ARM_REG_CPSR, 0xD3)
+        uc.reg_write(UC_ARM_REG_SP, 0x4FF0)
+        uc.reg_write(UC_ARM_REG_LR, 0xC03119)
+        uc.reg_write(UC_ARM_REG_R0, 1)
+        uc.emu_start(0xC030C5, 0xC03118, count=1000)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_PC), 0xC03118)
+        self.assertEqual([x['value'] for x in device.arm_control_writes], [0x1021, 0xB])
+        self.assertEqual(bytes(uc.mem_read(0x22BC, 8)), struct.pack('<II', 0x1021, 0xB))

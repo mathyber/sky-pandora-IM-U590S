@@ -1,5 +1,6 @@
 # Новые результаты исследования IM-U590S
 
+- [ARM-записи после запуска DSP](QDSP_ARM_CONTROL_RU.md).
 - [QDSP: подтверждение запуска образа](QDSP_BOOT_HANDSHAKE_RU.md).
 
 - [Инициализация контроллера SDCC](SDCC_INIT_RU.md).

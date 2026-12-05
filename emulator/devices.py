@@ -1726,6 +1726,17 @@ class QDSPControl:
         self.boot_memory = None
         self.boot_profile = None
         self.boot_events = []
+        self.arm_control_writes = []
+
+    def write_arm_control(self, offset, size, value, pc):
+        # Original 0x00C030C4 helper copies RAM shadows to these ARM-side words.
+        # Register identity and hardware side effects remain unknown.
+        sites = {0xA38: 0x00C030EA, 0xA3C: 0x00C0310C}
+        if (not self.boot_handshake or size != 4 or offset not in sites
+                or pc != sites[offset] or not 0 <= value <= 0xFFFFFFFF):
+            raise UnsupportedRegister(f'Unsupported QDSP ARM control write {offset:#x}/{size} at {pc:#x}')
+        if len(self.arm_control_writes) < 64:
+            self.arm_control_writes.append(dict(offset=offset, value=value, pc=pc))
 
     def write(self, offset, size, value):
         if size != 4 or offset not in self.offsets:
@@ -1781,7 +1792,9 @@ class QDSPControl:
         return dict(words=self.words, writes=self.writes, write_count=self.write_count,
                     dsp_execution_modeled=False, boot_handshake_modeled=self.boot_handshake,
                     boot_pending=self.boot_pending, boot_events=self.boot_events,
-                    module_commands_modeled=False, boot_completion_immediate_assumed=self.boot_handshake)
+                    module_commands_modeled=False, boot_completion_immediate_assumed=self.boot_handshake,
+                    **(dict(arm_control_writes=self.arm_control_writes,
+                            arm_control_effects_modeled=False) if self.boot_handshake else {}))
 
 
 class I2CMasterWrites:

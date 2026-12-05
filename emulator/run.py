@@ -371,7 +371,9 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 if device is dmov_bus and offset == 0x3D0 and (
                         event['pc'] not in (0x1E4179A, 0x1E417AC) or firmware.sha256 != S0189128_SHA):
                     raise UnsupportedRegister('DMOV device initialization write outside verified sites')
-                if device is dmov_bus and event["pc"] in (0x1E41922, 0x1E4196C):
+                if device is irq and qdsp_boot_handshake and offset in (0xA38, 0xA3C):
+                    qdsp.write_arm_control(offset, size, value, event['pc'])
+                elif device is dmov_bus and event["pc"] in (0x1E41922, 0x1E4196C):
                     if firmware.sha256 != S0189128_SHA:
                         raise UnsupportedRegister("DMOV debug command requires verified firmware")
                     device.write(offset, size, value, debug_control=True)
@@ -812,6 +814,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['assumptions'].append(f'Unverified MDSP clocks-off bit 14 = {mdsp_clocks_off} in 0x9000509C (rflib_msm_mdsp_clocks_running); other bits read as zero')
     if qdsp_boot_handshake:
         report['assumptions'].append('Experimental abstract QDSP boot completion: after reset/config/release, verified image 0 and shared word 0x7020402C, request 0xFFFF changes to 0 immediately; no DSP instructions, module commands or DSP interrupts executed')
+        report['assumptions'].append('ARM-side control writes 0x80000A38/0x80000A3C from verified helper 0x00C030C4 are logged only; no readback or hardware effects modeled; register identity unknown')
     if qdsp_control:
         report['assumptions'].append('QDSP control window 0x70C00000: only word writes to +0/+0x10 accepted and logged; meaning unverified; DSP not executed')
     if i2c_status_word is not None:

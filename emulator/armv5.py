@@ -18,7 +18,7 @@ def cp_write(uc, crn, value, opc2=0):
 
 
 def effective_address(uc, insn):
-    """Immediate loads/stores and stack lists contained in one permission subpage."""
+    """Immediate/Thumb register-offset loads/stores and bounded stack lists."""
     # ARM single-register POP aliases a post-indexed LDR. Unicorn reports the
     # fault before writeback; retry must see the original SP.
     if insn.id in (ARM_INS_POP, ARM_INS_PUSH) and insn.operands and all(op.type == ARM_OP_REG for op in insn.operands):
@@ -52,10 +52,22 @@ def effective_address(uc, insn):
     if insn.writeback and not (insn.post_index and len(insn.operands) == 3
                               and insn.operands[-1].type == ARM_OP_IMM):
         raise ValueError('Only immediate post-indexed writeback is supported')
-    memory = [op.mem for op in insn.operands if op.type == ARM_OP_MEM]
-    if len(memory) != 1 or memory[0].index:
+    memory = [op for op in insn.operands if op.type == ARM_OP_MEM]
+    if len(memory) != 1:
         raise ValueError('Unsupported fault address operand')
-    mem = memory[0]
+    operand = memory[0]
+    mem = operand.mem
+    index = 0
+    if mem.index:
+        # ARMv5 Thumb format 7/8: unsigned, unshifted low-register offset.
+        # ARM shifted/subtracted offsets and writeback remain unsupported.
+        name = insn.reg_name(mem.index)
+        if (not uc.reg_read(UC_ARM_REG_CPSR) & 32 or insn.size != 2
+                or insn.writeback or operand.shift.type or operand.subtracted
+                or mem.scale != 1 or mem.lshift or mem.disp
+                or name not in tuple(f'r{i}' for i in range(8))):
+            raise ValueError('Unsupported register-offset fault address')
+        index = uc.reg_read(UC_ARM_REG_R0+int(name[1:]))
     name = insn.reg_name(mem.base)
     special = {'sp': UC_ARM_REG_SP, 'lr': UC_ARM_REG_LR, 'pc': UC_ARM_REG_PC,
                'sb': UC_ARM_REG_R0+9, 'sl': UC_ARM_REG_R0+10,
@@ -69,7 +81,7 @@ def effective_address(uc, insn):
     base = uc.reg_read(reg)
     if reg == UC_ARM_REG_PC:
         base = (insn.address + (4 if uc.reg_read(UC_ARM_REG_CPSR) & 32 else 8)) & ~3
-    return (base + mem.disp) & 0xFFFFFFFF
+    return (base + mem.disp + index) & 0xFFFFFFFF
 
 
 def classify_fault(uc, address):
