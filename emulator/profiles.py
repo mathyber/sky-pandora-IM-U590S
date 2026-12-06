@@ -4,7 +4,7 @@ Every value here is an explicit hypothesis documented in docs/*_RU.md and repeat
 report['assumptions'] at run time; a profile only bundles them for convenient reuse.
 """
 
-# Latest full-boot profile (docs/RTR6285_GSM_CLOCKS_RU.md): RF init done, GSM L1 clocks on, stops in GSM core reset.
+# Latest full-boot profile (docs/GSM_L1_HW_INIT_RU.md): GSM L1 hardware init done, stops at mDSP image download.
 FULL_BOOT = dict(
     limit=400_000_000,
     seconds=3000,
@@ -39,6 +39,7 @@ FULL_BOOT = dict(
         usb_phy_interface_control=0, usb_lpm_command_bits=True,
         uim_no_card=True, uim_status_word=0x0C, i2c_tsc2007_result=0,
         rf_pdm_control_word=0, rtr6285_registers={0x0E: 0x10, 0xE7: 0},
+        sleepctl_status=1,
         usb2_capability={0x100: 0x40, 0x102: 0x0100, 0x104: 0x00010011, 0x108: 0x6},
         usb2_controller_reset=True, usb2_host_operational=True, usb2_portsc_status=0,
     ),

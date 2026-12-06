@@ -63,3 +63,42 @@ class GSMClockResourceTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class GSMHardwareInitTests(unittest.TestCase):
+    def test_gsm_core_reset_and_gstmr_constants(self):
+        bank = ClockCGCRegisters(0x90006000, 0)
+        bank.write(0x30, 4, 0x7F)
+        bank.write(0x1C, 4, 0xF)
+        bank.write(0x1C, 4, 0)
+        bank.write(0x04, 4, 0x180000)
+        for offset, value in ((0x1C, 1), (0x04, 0x80000), (0x30, 0x180000)):
+            with self.assertRaises(UnsupportedRegister):
+                bank.write(offset, 4, value)
+
+    def test_tx_pc_dac_sleep_word(self):
+        from emulator.devices import HwMiscControl
+        misc = HwMiscControl(0)
+        misc.write(0x814, 4, 1)
+        misc.write(0x814, 4, 0)
+        with self.assertRaises(UnsupportedRegister):
+            misc.write(0x814, 4, 2)
+
+    def test_sleep_controller_sync_and_status(self):
+        from emulator.devices import SleepControllers
+        sleep = SleepControllers(1)
+        for n in (0, 1):
+            base = 0x200 + n * 0x44
+            self.assertEqual(sleep.read(base + 0x24, 4), 1)
+            with self.assertRaises(UnsupportedRegister):
+                sleep.read(base + 0x18, 4)  # no ack before the guest write
+            sleep.write(base + 0x14, 4, 0xFFFFFF00)
+            self.assertEqual(sleep.read(base + 0x18, 4) & 1, 1)
+            sleep.write(base + 0x0C, 4, 0xFFFFFFF0)
+            self.assertEqual(sleep.read(base + 0x10, 4) & 1, 1)
+            sleep.write(base + 0x08, 4, 0xFFF)
+        with self.assertRaises(UnsupportedRegister):
+            sleep.write(0x200 + 0x30, 4, 0)  # force-wakeup path not modeled
+        self.assertFalse(sleep.owns(0x288))
+        with self.assertRaises(UnsupportedRegister):
+            AuxiliaryClockInit().read(0x224, 4)

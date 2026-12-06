@@ -264,7 +264,9 @@ class MemoryRefreshRegisters:
 class HwMiscControl:
     """hw_misc_ctl_init words 0x90005808/80C/830; initial preserved bits are a hypothesis."""
     preserved = {0x808: 0x00FFCD87, 0x80C: 0x30000000}
-    offsets = (0x808, 0x80C, 0x830)
+    offsets = (0x808, 0x80C, 0x830, 0x814)
+    # hw_tx_pc_dac_sleep (0x02DE7224): +0x814 receives only constant 0/1 stores.
+    constant_words = {0x814: (0, 1)}
 
     def __init__(self, initial_word=None):
         if initial_word is not None and not 0 <= initial_word <= 0xFFFFFFFF:
@@ -292,6 +294,8 @@ class HwMiscControl:
     def write(self, offset, size, value):
         if size != 4 or offset not in self.offsets or self.initial_word is None or not 0 <= value <= 0xFFFFFFFF:
             raise UnsupportedRegister(f'Unknown hw_misc write {offset:#x}/{size}')
+        if offset in self.constant_words and value not in self.constant_words[offset]:
+            raise UnsupportedRegister(f'Unobserved hw_misc value {offset:#x}={value:#x}')
         self.values[offset] = value
         self.writes += 1
 
@@ -405,6 +409,68 @@ class AuxSSBIChannels:
                     transfers_complete_immediately=self.bbrx is not None, irq_delivery_modeled=False)
 
 
+class SleepControllers:
+    """Two sleep controllers at 0x90005200 + n*0x44 (sleepctl_*), seen from the ARM side.
+
+    +0x24 status is an explicit seed; writes to +0x0C/+0x14 are acknowledged at once in
+    bit 0 of +0x10/+0x18 (the guest waits for that sync bit). Timers, sleep entry and
+    interrupts are not modeled.
+    """
+    BASE, STRIDE, COUNT = 0x200, 0x44, 2
+    STATUS = 0x24
+    ACKED = {0x0C: 0x10, 0x14: 0x18}
+    PLAIN_WRITES = (0x08,)
+
+    def __init__(self, status):
+        if not 0 <= status <= 0xFFFFFFFF:
+            raise ValueError('sleep controller status seed must fit 32 bits')
+        self.status = status
+        self.values = [{} for _ in range(self.COUNT)]
+        self.acked = [set() for _ in range(self.COUNT)]
+        self.reads = self.writes = 0
+        self.history = []
+
+    def split(self, offset):
+        rel = offset - self.BASE
+        if not 0 <= rel < self.STRIDE * self.COUNT:
+            return None
+        return rel // self.STRIDE, rel % self.STRIDE
+
+    def owns(self, offset):
+        return self.split(offset) is not None
+
+    def read(self, offset, size):
+        n, field = self.split(offset)
+        if size == 4 and field == self.STATUS:
+            self.reads += 1
+            return self.status
+        if size == 4 and field in self.ACKED.values():
+            source = next(k for k, v in self.ACKED.items() if v == field)
+            if source in self.acked[n]:
+                self.reads += 1
+                return 1
+        if size == 4 and field in self.values[n] and field not in self.ACKED.values():
+            self.reads += 1
+            return self.values[n][field]
+        raise UnsupportedRegister(f'Unknown sleep controller {n} read +{field:#x}')
+
+    def write(self, offset, size, value):
+        n, field = self.split(offset)
+        if size != 4 or not 0 <= value <= 0xFFFFFFFF or field not in tuple(self.ACKED) + self.PLAIN_WRITES:
+            raise UnsupportedRegister(f'Unknown sleep controller {n} write +{field:#x}={value:#x}')
+        self.values[n][field] = value
+        if field in self.ACKED:
+            self.acked[n].add(field)
+        self.writes += 1
+        if len(self.history) < 64:
+            self.history.append(dict(controller=n, field=field, value=value))
+
+    def state(self):
+        return dict(status_hypothesis=self.status, registers=self.values, reads=self.reads,
+                    writes=self.writes, history=self.history, write_sync_immediate_assumed=True,
+                    sleep_timers_modeled=False, interrupts_modeled=False)
+
+
 class AuxiliaryClockInit:
     """Observed init sequence and explicitly programmed clock parameter words."""
     base = 0x90005000
@@ -422,7 +488,8 @@ class AuxiliaryClockInit:
     # 0x9000509C bit 14: rflib_msm_mdsp_clocks_running (0x0220EA38) returns 1 when it is clear.
     MDSP_CLOCK_STATUS, MDSP_CLOCK_OFF_BIT = 0x9C, 0x4000
 
-    def __init__(self, control94_bits=None, control90_bits=None, control04_bits=None, dmov_clock_bits=None, hw_misc_word=None, ssbi_busy_bit0=None, bbrx=None, mdsp_clocks_off=None, pdm_writes=False, rtr=None):
+    def __init__(self, control94_bits=None, control90_bits=None, control04_bits=None, dmov_clock_bits=None, hw_misc_word=None, ssbi_busy_bit0=None, bbrx=None, mdsp_clocks_off=None, pdm_writes=False, rtr=None, sleepctl_status=None):
+        self.sleepctl = SleepControllers(sleepctl_status) if sleepctl_status is not None else None
         self.pdm_writes = pdm_writes
         self.pdm_values = {}
         if mdsp_clocks_off not in (None, 0, 1):
@@ -462,6 +529,8 @@ class AuxiliaryClockInit:
         self.pulse_commands = []
 
     def read(self, offset, size, discarded_clear=False, discarded_pulse=False, discarded_hw_misc=False, busy_poll=False):
+        if self.sleepctl and self.sleepctl.owns(offset) and not busy_poll:
+            return self.sleepctl.read(offset, size)
         if self.pdm_writes and size == 4 and offset in self.pdm_values and not (discarded_clear or discarded_pulse or discarded_hw_misc or busy_poll):
             return self.pdm_values[offset]  # last guest write (clkrgm_rm_handler_tcxo_pdm RMW of +0x86C)
         if busy_poll or self.ssbi_channels.owns(offset):
@@ -500,6 +569,8 @@ class AuxiliaryClockInit:
         return 0  # immediately discarded by original ASR, not hardware status
 
     def write(self, offset, size, value):
+        if self.sleepctl and self.sleepctl.owns(offset):
+            return self.sleepctl.write(offset, size, value)
         if self.pdm_writes and size == 4 and offset in (0x868, 0x86C) and 0 <= value <= 0xFFFFFFFF:
             self.pdm_values[offset] = value  # rfagc_init_pdm second PDM pair; output not modeled
             self.writes += 1
@@ -564,6 +635,7 @@ class AuxiliaryClockInit:
 
     def state(self):
         return dict(pdm_pair_writes=self.pdm_values if self.pdm_writes else None,
+                    sleep_controllers=self.sleepctl.state() if self.sleepctl else None,
                     discarded_initial_read_representative=0, reset_value_known=False,
                     discarded_clear_read_representative=0, clear_read=self.clear_read,
                     clear_written=self.clear_written,
@@ -834,7 +906,7 @@ class ClockCGCRegisters:
                  0x90002000: (0x42C, 0x430, 0x52C, 0x530)}
     full_writes = {0x90001000: (0x03C, 0x040, 0x910, 0x918),
                    0x90002000: (0x008, 0x00C),
-                   0x90003000: (0x0A8, 0x0AC), 0x90006000: (0x030,)}
+                   0x90003000: (0x0A8, 0x0AC), 0x90006000: (0x030, 0x01C, 0x004)}
 
     # Full-store constants seen per word of bank 0x90001000: clock init (0 / 2) and the
     # clkrgm_rm_handler_wcdma_demod enable path (0x01E3C532..0x01E3C544).
@@ -881,7 +953,13 @@ class ClockCGCRegisters:
             raise UnsupportedRegister(f'Unknown CGC write {self.base+offset:#x}/{size}')
         if self.base == 0x90003000 and value != 0:
             raise UnsupportedRegister('Only observed CGC zero writes are supported')
-        if self.base == 0x90006000 and value & ~0xFF:
+        if self.base == 0x90006000 and offset == 0x004 and value != 0x180000:
+            # gstmr_init (0x00585A68): single constant store 3 << 19; timer effects not modeled.
+            raise UnsupportedRegister(f'GSTMR control word {value:#x} not observed')
+        if self.base == 0x90006000 and offset == 0x01C and value not in (0xF, 0):
+            # gstmr_gsm_core_reset (0x00585AB4): reset pulse 0xF then 0; effects not modeled.
+            raise UnsupportedRegister(f'GSM core reset word {value:#x} not observed')
+        if self.base == 0x90006000 and offset == 0x030 and value & ~0xFF:
             # clkrgm_rm_handler_gsm_tx (0x01E3C676) RMWs bits 2/3 of +0x30; other GSM handlers
             # are expected in the same byte. Gate effects are not modeled.
             raise UnsupportedRegister(f'CGC 0x90006030 write {value:#x} outside the observed low byte')
