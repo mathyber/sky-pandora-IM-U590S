@@ -2,3 +2,5 @@
 /analysis/
 /.venv/
 __pycache__/
+/phone-fs/
+/phone-fs.log
