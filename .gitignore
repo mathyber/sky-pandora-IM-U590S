@@ -4,3 +4,5 @@
 __pycache__/
 /phone-fs/
 /phone-fs.log
+/nv_dump*.json
+/nv_dump*.json.tmp

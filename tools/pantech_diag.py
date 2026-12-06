@@ -114,8 +114,9 @@ class Diag:
             if frame == b"\x7e":
                 continue
             reply = hdlc_decode(frame)
-            # 0x13 bad cmd, 0x14 bad params, 0x15 bad len, 0x18 bad mode
-            if reply[0] == payload[0] or reply[0] in (0x13, 0x14, 0x15, 0x18):
+            # 0x13 bad cmd, 0x14 bad params, 0x15 bad len, 0x18 bad mode,
+            # 0x42 bad SPC mode, 0x47 security locked
+            if reply[0] == payload[0] or reply[0] in (0x13, 0x14, 0x15, 0x18, 0x42, 0x47):
                 return reply
             if time.time() > deadline:
                 raise TimeoutError(f"no matching reply, last {reply.hex(' ')}")
