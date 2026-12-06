@@ -23,6 +23,13 @@ class QDSPBootTests(unittest.TestCase):
         with self.assertRaises(UnsupportedRegister):
             device.read(0xA38, 4)
 
+    def test_vocoder_clock_disable_site_shares_the_a38_shadow(self):
+        device = QDSPControl(boot_handshake=True)
+        device.write_arm_control(0xA38, 4, 0x1001, 0x8E503E)  # voc_state_disable_clocks
+        self.assertEqual(device.arm_control_writes[-1]['pc'], 0x8E503E)
+        with self.assertRaises(UnsupportedRegister):
+            device.write_arm_control(0xA3C, 4, 0, 0x8E503E)
+
     def device(self, value=0xFFFF, image=0, physical=None):
         memory = bytearray(struct.pack('<HH', value, 0xCAFE))
         device = QDSPControl(boot_handshake=True)

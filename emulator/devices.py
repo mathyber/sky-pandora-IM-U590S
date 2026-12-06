@@ -2103,9 +2103,10 @@ class QDSPControl:
     def write_arm_control(self, offset, size, value, pc):
         # Original 0x00C030C4 helper copies RAM shadows to these ARM-side words.
         # Register identity and hardware side effects remain unknown.
-        sites = {0xA38: 0x00C030EA, 0xA3C: 0x00C0310C}
+        # voc_state_disable_clocks (0x008E501C) ORs 0x1001 into the same context+0x2BC shadow.
+        sites = {0xA38: (0x00C030EA, 0x008E503E), 0xA3C: (0x00C0310C,)}
         if (not self.boot_handshake or size != 4 or offset not in sites
-                or pc != sites[offset] or not 0 <= value <= 0xFFFFFFFF):
+                or pc not in sites[offset] or not 0 <= value <= 0xFFFFFFFF):
             raise UnsupportedRegister(f'Unsupported QDSP ARM control write {offset:#x}/{size} at {pc:#x}')
         if len(self.arm_control_writes) < 64:
             self.arm_control_writes.append(dict(offset=offset, value=value, pc=pc))

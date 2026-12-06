@@ -81,3 +81,5 @@ voc_task → voc_state_control → voc_state_error_recovery
 **Предположение:** причина — DSP-образ не исполняется (QDSP не эмулируется),
 и вокодер не дождался ответа. Следующий шаг — найти, какую проверку
 `voc_state_control` считает ошибкой.
+
+Продолжение: [вокодер без DSP](VOCODER_NO_DSP_RU.md).
