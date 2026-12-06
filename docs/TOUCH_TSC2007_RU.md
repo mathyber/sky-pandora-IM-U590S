@@ -74,3 +74,5 @@ tsc2007 это «перо поднято».
 
 - TI, TSC2007 datasheet (SBAS405) и TSC2007-Q1 (SBAS545): setup-команда `1011`,
   подтяжка PENIRQ. https://www.ti.com/lit/gpn/tsc2007
+
+Продолжение: [RF: тестовый разъём и PDM](RF_INIT_PDM_RU.md).

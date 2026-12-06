@@ -420,7 +420,9 @@ class AuxiliaryClockInit:
     # 0x9000509C bit 14: rflib_msm_mdsp_clocks_running (0x0220EA38) returns 1 when it is clear.
     MDSP_CLOCK_STATUS, MDSP_CLOCK_OFF_BIT = 0x9C, 0x4000
 
-    def __init__(self, control94_bits=None, control90_bits=None, control04_bits=None, dmov_clock_bits=None, hw_misc_word=None, ssbi_busy_bit0=None, bbrx=None, mdsp_clocks_off=None):
+    def __init__(self, control94_bits=None, control90_bits=None, control04_bits=None, dmov_clock_bits=None, hw_misc_word=None, ssbi_busy_bit0=None, bbrx=None, mdsp_clocks_off=None, pdm_writes=False):
+        self.pdm_writes = pdm_writes
+        self.pdm_values = {}
         if mdsp_clocks_off not in (None, 0, 1):
             raise ValueError('MDSP clocks-off hypothesis must be 0 or 1')
         self.mdsp_clocks_off = mdsp_clocks_off
@@ -494,6 +496,10 @@ class AuxiliaryClockInit:
         return 0  # immediately discarded by original ASR, not hardware status
 
     def write(self, offset, size, value):
+        if self.pdm_writes and size == 4 and offset in (0x868, 0x86C) and 0 <= value <= 0xFFFFFFFF:
+            self.pdm_values[offset] = value  # rfagc_init_pdm second PDM pair; output not modeled
+            self.writes += 1
+            return
         if self.ssbi_channels.owns(offset):
             return self.ssbi_channels.write(offset, size, value)
         if offset in self.hw_misc.offsets:
@@ -553,7 +559,8 @@ class AuxiliaryClockInit:
         self.writes += 1
 
     def state(self):
-        return dict(discarded_initial_read_representative=0, reset_value_known=False,
+        return dict(pdm_pair_writes=self.pdm_values if self.pdm_writes else None,
+                    discarded_initial_read_representative=0, reset_value_known=False,
                     discarded_clear_read_representative=0, clear_read=self.clear_read,
                     clear_written=self.clear_written,
                     control_readback_modeled=self.clear_written,
@@ -808,15 +815,25 @@ class ClockCGCRegisters:
                    0x90002000: (0x008, 0x00C),
                    0x90003000: (0x0A8, 0x0AC), 0x90006000: (0x030,)}
 
-    def __init__(self, base, initial_word=None):
+    # rfagc_init_pdm (0x0123A0B4): PDM block 0x90001400 and a second pair at 0x90005868.
+    PDM_CONTROL = 0x400
+    pdm_full_writes = {0x90001000: (0x428, 0x42C, 0x434)}  # 0x90005868/586C: AuxiliaryClockInit
+
+    def __init__(self, base, initial_word=None, pdm_control_word=None):
         if base not in self.preserved and base not in self.full_writes:
             raise ValueError('Unknown CGC bank')
+        if pdm_control_word is not None and not 0 <= pdm_control_word <= 0xFFFFFFFF:
+            raise ValueError('PDM control seed must fit 32 bits')
+        self.pdm = pdm_control_word is not None
+        self.pdm_history = []
         if initial_word is not None and not 0 <= initial_word <= 0xFFFFFFFF:
             raise ValueError('CGC initial word must fit 32 bits')
         self.base = base
         self.initial_word = initial_word
         self.values = {} if initial_word is None else dict.fromkeys(self.preserved.get(base, ()), initial_word)
         self.reads = self.writes = 0
+        if self.pdm and base == 0x90001000:
+            self.values[self.PDM_CONTROL] = pdm_control_word
 
     def read(self, offset, size):
         if size != 4 or offset not in self.values:
@@ -825,6 +842,15 @@ class ClockCGCRegisters:
         return self.values[offset]
 
     def write(self, offset, size, value):
+        if self.pdm and size == 4 and 0 <= value <= 0xFFFFFFFF and (
+                offset in self.pdm_full_writes.get(self.base, ())
+                or self.base == 0x90001000 and offset == self.PDM_CONTROL
+                and value & ~self.values[offset] == 0):  # observed: AND-mask only, no bit set
+            if len(self.pdm_history) < 64:
+                self.pdm_history.append(dict(offset=offset, value=value))
+            self.values[offset] = value
+            self.writes += 1
+            return
         allowed = self.preserved.get(self.base, ()) + self.full_writes.get(self.base, ())
         if size != 4 or offset not in allowed or not 0 <= value <= 0xFFFFFFFF:
             raise UnsupportedRegister(f'Unknown CGC write {self.base+offset:#x}/{size}')
@@ -837,7 +863,8 @@ class ClockCGCRegisters:
 
     def state(self):
         return dict(initial_word_hypothesis=self.initial_word, registers=self.values,
-                    reads=self.reads, writes=self.writes, gate_effects_modeled=False)
+                    reads=self.reads, writes=self.writes, gate_effects_modeled=False,
+                    pdm_modeled=self.pdm, pdm_history=self.pdm_history, pdm_output_effects_modeled=False)
 
 
 class GPIOConfigPort:

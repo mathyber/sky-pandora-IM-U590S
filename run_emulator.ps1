@@ -39,6 +39,7 @@ param(
     [switch]$UimNoCard,
     [Nullable[int]]$UimStatusWord = $null,
     [Nullable[int]]$I2cTsc2007Result = $null,
+    [Nullable[long]]$RfPdmControlWord = $null,
     [switch]$UsbPhyVendorWrites,
     [switch]$SdccController,
     [switch]$SdccNoCard,
@@ -236,6 +237,9 @@ try {
     }
     if ($UsbPortscControls) {
         $clockArgs += "--usb-portsc-controls"
+    }
+    if ($null -ne $RfPdmControlWord) {
+        $clockArgs += @("--rf-pdm-control-word", "$RfPdmControlWord")
     }
     if ($null -ne $I2cTsc2007Result) {
         $clockArgs += @("--i2c-tsc2007-result", "$I2cTsc2007Result")
