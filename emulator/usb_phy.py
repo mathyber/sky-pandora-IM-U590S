@@ -2,6 +2,50 @@
 from .devices import UnsupportedRegister
 
 
+class USBOTGStatus:
+    """Explicit static OTG inputs plus digital control/W1C/enable fields."""
+    CONTROL_MASK = 0xFF
+    INPUT_MASK = 0x7F00
+    STATUS_MASK = 0x7F0000
+    ENABLE_MASK = 0x7F000000
+    MASK = CONTROL_MASK | INPUT_MASK | STATUS_MASK | ENABLE_MASK
+
+    def __init__(self, word):
+        if not isinstance(word, int) or not 0 <= word <= 0xFFFFFFFF or word & ~self.MASK:
+            raise ValueError('USB OTGSC seed contains unsupported/reserved bits')
+        self.initial_word = word
+        self.inputs = word & self.INPUT_MASK
+        self.controls = word & self.CONTROL_MASK
+        self.status = word & self.STATUS_MASK
+        self.enable = word & self.ENABLE_MASK
+        self.reads = 0
+        self.writes = []
+
+    def word(self):
+        return self.inputs | self.controls | self.status | self.enable
+
+    def read(self):
+        self.reads += 1
+        return self.word()
+
+    def write(self, value):
+        if not 0 <= value <= 0xFFFFFFFF or value & ~self.MASK:
+            raise UnsupportedRegister(f'Unsupported USB OTGSC write {value:#x}')
+        before = self.word()
+        self.controls = value & self.CONTROL_MASK
+        self.enable = value & self.ENABLE_MASK
+        self.status &= ~(value & self.STATUS_MASK)
+        if len(self.writes) < 64:
+            self.writes.append(dict(value=value, before=before, after=self.word()))
+
+    def state(self):
+        return dict(initial_word_hypothesis=self.initial_word, word=self.word(),
+                    inputs=self.inputs, controls=self.controls, interrupt_status=self.status,
+                    interrupt_enable=self.enable, reads=self.reads, writes=self.writes,
+                    inputs_static_assumed=True, irq_delivery_modeled=False,
+                    timer_toggle_modeled=False, physical_control_effects_modeled=False)
+
+
 class ULPIFunctionControl:
     addresses = (0x04, 0x05, 0x06)
 

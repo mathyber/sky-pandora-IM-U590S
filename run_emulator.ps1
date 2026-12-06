@@ -17,6 +17,7 @@ param(
     [Nullable[int]]$UsbPhyFunctionControl = $null,
     [switch]$UsbControllerReset,
     [Nullable[uint32]]$UsbSecondaryCommandWord = $null,
+    [Nullable[uint32]]$UsbOtgscWord = $null,
     [switch]$SdccController,
     [switch]$TimerIrq,
     [string]$Out = "analysis/early-boot.json",
@@ -188,6 +189,9 @@ try {
     }
     if ($null -ne $UsbSecondaryCommandWord) {
         $clockArgs += @("--usb-secondary-command-word", "$UsbSecondaryCommandWord")
+    }
+    if ($null -ne $UsbOtgscWord) {
+        $clockArgs += @("--usb-otgsc-word", "$UsbOtgscWord")
     }
     if ($SdccController) {
         $clockArgs += "--sdcc-controller"

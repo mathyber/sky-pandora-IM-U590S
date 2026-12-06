@@ -1,5 +1,6 @@
 # Новые результаты исследования IM-U590S
 
+- [USB: OTG status/control и профиль без подключённого host](USB_OTGSC_RU.md).
 - [Второй USB-контроллер: слово 0x80003140](USB_SECONDARY_COMMAND_RU.md).
 - [USB: подтверждение сброса контроллера](USB_CONTROLLER_RESET_RU.md).
 - [ULPI Function Control: чтение и запись через адреса 4/5/6](ULPI_FUNCTION_CONTROL_RU.md).

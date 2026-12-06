@@ -51,7 +51,7 @@ class USBPHYReadTests(unittest.TestCase):
         device = USBStartupControl(controller_reset=True, phy_function_control=0x41)
         values = []
         def read(engine, offset, size, user):
-            self.assertEqual(engine.reg_read(UC_ARM_REG_PC), 0x1B0871E)
+            self.assertIn(engine.reg_read(UC_ARM_REG_PC), (0x1B0871E, 0x1B086D6))
             value = device.read(offset, size)
             values.append(value)
             return value
@@ -66,6 +66,20 @@ class USBPHYReadTests(unittest.TestCase):
         self.assertEqual(values, [2, 0])
         self.assertEqual(device.reset_write_count, 1)
         self.assertEqual(device.function_control.value, 0x41)
+        # A later library uses the ordinary HAL reader for the same reset word.
+        from unicorn.arm_const import UC_ARM_REG_R0
+        uc.reg_write(UC_ARM_REG_LR, 0x4001)
+        for index, value in enumerate((0, 0x140, 2)):
+            uc.reg_write(UC_ARM_REG_R0+index, value)
+        uc.emu_start(0x1B086FF, 0x4000, count=100)
+        for expected in (2, 0):
+            uc.reg_write(UC_ARM_REG_LR, 0x4001)
+            uc.reg_write(UC_ARM_REG_R0, 0)
+            uc.reg_write(UC_ARM_REG_R0+1, 0x140)
+            uc.emu_start(0x1B086CB, 0x4000, count=100)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_R0), expected)
+        self.assertEqual(device.reset_write_count, 2)
+        self.assertEqual(values, [2, 0, 2, 0])
 
     def test_function_control_aliases_share_state_and_apply_write_set_clear(self):
         device = USBStartupControl(phy_function_control=0x41)
