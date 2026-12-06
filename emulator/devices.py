@@ -1887,8 +1887,9 @@ class USBStartupControl:
     # +0x90 AhbBurstMode[2:0], +0x98 XtorBypass(0)/GrantStolen(1)/HprotMode[3:2], +0x9C TxBufCollision(5).
     AHB_FIELDS = {0x90: 0x7, 0x98: 0xF, 0x9C: 0x20}
     RMW_READ_PCS = (0x01B0873A, 0x01B08760, 0x01B08788)
+    LPM_COMMAND_MASK = 0x60000000
 
-    def __init__(self, phy_a68_bits=None, phy_registers=None, phy_function_control=None, controller_reset=False, otgsc_word=None, mode_register=False, portsc_controls=False, phy_vendor_writes=False, interrupt_mask=False, caplength_byte=None, hciversion_halfword=None, hcsparams_word=None, hwdevice_word=None, portsc_status=None, ahb_config=None):
+    def __init__(self, phy_a68_bits=None, phy_registers=None, phy_function_control=None, controller_reset=False, otgsc_word=None, mode_register=False, portsc_controls=False, phy_vendor_writes=False, interrupt_mask=False, caplength_byte=None, hciversion_halfword=None, hcsparams_word=None, hwdevice_word=None, portsc_status=None, ahb_config=None, phy_interface_control=None, lpm_command_bits=False):
         if phy_a68_bits is not None and not 0 <= phy_a68_bits <= 0x1F:
             raise ValueError('USB PHY A68 preserved bits must fit 0x1F')
         self.write_count = 0
@@ -1946,8 +1947,13 @@ class USBStartupControl:
                                  if phy_function_control is not None else None)
         if self.function_control and phy_registers is not None and any(a in phy_registers for a in (4, 5, 6)):
             raise ValueError('ULPI Function Control aliases conflict with explicit PHY register seeds')
+        from .usb_phy import ULPIInterfaceControl
+        self.interface_control = (ULPIInterfaceControl(phy_interface_control)
+                                  if phy_interface_control is not None else None)
+        if self.interface_control and phy_registers is not None and any(a in phy_registers for a in (7, 8, 9)):
+            raise ValueError('ULPI Interface Control aliases conflict with explicit PHY register seeds')
         self.phy_registers = (None if phy_registers is None and self.function_control is None
-                              else dict(phy_registers or {}))
+                              and self.interface_control is None else dict(phy_registers or {}))
         self.phy_register_seeds = None if self.phy_registers is None else dict(self.phy_registers)
         self.viewport_word = None
         self.viewport_reads = 0
@@ -1955,6 +1961,11 @@ class USBStartupControl:
         self.controller_reset = controller_reset
         self.reset_requested = False
         self.reset_busy_reads_left = 0
+        if lpm_command_bits and not controller_reset:
+            raise ValueError('USBCMD LPM bits need the controller reset model (known post-reset word)')
+        self.lpm_command_bits = lpm_command_bits
+        self.command_vendor_bits = 0
+        self.command_setbits = []
         self.reset_write_count = 0
         self.reset_poll_reads = 0
 
@@ -1996,6 +2007,14 @@ class USBStartupControl:
             self.reset_requested = True
             self.reset_busy_reads_left = 1
             self.reset_write_count += 1
+            self.command_vendor_bits = 0
+        elif ((offset, size) == (0x140, 4) and self.lpm_command_bits and self.reset_requested
+              and not self.reset_busy_reads_left and value & ~self.LPM_COMMAND_MASK == 0
+              and value & self.command_vendor_bits == self.command_vendor_bits):
+            # SetBits(1<<30 / 1<<29) from hsu_os_bus_enter_lpm (msm_otg: ULPI_STP_CTRL, ASYNC_INTR_CTRL).
+            if len(self.command_setbits) < 64:
+                self.command_setbits.append(dict(before=self.command_vendor_bits, after=value))
+            self.command_vendor_bits = value
         elif offset == 0x170 and size == 4 and self.phy_registers is not None:
             if not 0 <= value <= 0xFFFFFFFF:
                 raise UnsupportedRegister(f'Unsupported USB PHY command {value:#x}')
@@ -2004,6 +2023,8 @@ class USBStartupControl:
                 operation = 'read'
                 if self.function_control and address in self.function_control.addresses:
                     data = self.function_control.read(address)
+                elif self.interface_control and address in self.interface_control.addresses:
+                    data = self.interface_control.read(address)
                 elif address in self.phy_registers:
                     data = self.phy_registers[address]
                 else:
@@ -2013,6 +2034,8 @@ class USBStartupControl:
                 operation, data = 'write', value & 0xFF
                 if self.function_control and address in self.function_control.addresses:
                     self.function_control.write(address, data)
+                elif self.interface_control and address in self.interface_control.addresses:
+                    self.interface_control.write(address, data)
                 elif self.phy_vendor_writes and 0x30 <= address <= 0x3F and address in self.phy_registers:
                     if len(self.phy_vendor_history) < 64:
                         self.phy_vendor_history.append(dict(address=address, before=self.phy_registers[address], after=data))
@@ -2026,6 +2049,11 @@ class USBStartupControl:
             if len(self.viewport_events) < 64:
                 self.viewport_events.append(dict(command=value, address=address, data=data,
                                                  response=self.viewport_word, operation=operation))
+        elif ((offset, size) == (0x184, 4) and self.portsc_status is not None
+              and self.portsc_control_word is not None
+              and value == self.portsc_control_word | self.portsc_status | (1 << 23)):
+            # SetBits(PHCD) from hsu_os_bus_enter_phy_into_lpm; PHY suspend itself is not modeled.
+            self.portsc_control_word |= 1 << 23
         elif (offset, size, value) == (0x184, 4, 0x80000000):
             if self.portsc_controls:
                 self.portsc_control_word = value & self.PORTSC_CONTROL_MASK
@@ -2037,12 +2065,14 @@ class USBStartupControl:
 
     def read_portsc_masked(self, mask):
         """PORTSC via the masked HAL reader: only retained control fields may be observed."""
+        visible = self.PORTSC_CONTROL_MASK if self.portsc_status is None else 0xFFFFFFFF
         if (not self.portsc_controls or self.portsc_control_word is None
-                or not mask or mask & ~self.PORTSC_CONTROL_MASK):
+                or not mask or mask & ~visible):
             raise UnsupportedRegister(f'PORTSC masked read {mask:#x} outside written control fields')
+        word = self.portsc_control_word | (self.portsc_status or 0)
         if len(self.portsc_masked_reads) < 64:
-            self.portsc_masked_reads.append(dict(mask=mask, value=self.portsc_control_word & mask))
-        return self.portsc_control_word
+            self.portsc_masked_reads.append(dict(mask=mask, value=word & mask))
+        return word
 
     def read(self, offset, size):
         if size == 4 and offset in self.ahb_words:
@@ -2075,7 +2105,7 @@ class USBStartupControl:
             if self.reset_busy_reads_left:
                 self.reset_busy_reads_left -= 1
                 return 2
-            return 0
+            return self.command_vendor_bits
         if offset == 0x170 and size == 4 and self.phy_registers is not None and self.viewport_word is not None:
             self.viewport_reads += 1
             return self.viewport_word
@@ -2095,6 +2125,8 @@ class USBStartupControl:
                     phy_command_completion_immediate_assumed=self.phy_registers is not None,
                     phy_register_writes_modeled=self.function_control is not None or self.phy_vendor_writes,
                     phy_function_control=self.function_control.state() if self.function_control else None,
+                    phy_interface_control=self.interface_control.state() if self.interface_control else None,
+                    lpm_command=dict(enabled=self.lpm_command_bits, vendor_bits=self.command_vendor_bits, setbits=self.command_setbits, stp_or_async_interrupt_effects_modeled=False),
                     phy_register_write_scope='Function Control aliases 0x04..0x06' + (', seeded vendor 0x30..0x3F plain writes' if self.phy_vendor_writes else ' only'),
                     phy_vendor_writes=self.phy_vendor_history,
                     otgsc=self.otgsc.state() if self.otgsc else None,

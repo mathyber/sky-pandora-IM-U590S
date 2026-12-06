@@ -34,6 +34,8 @@ param(
     [switch]$Usb2HostOperational,
     [Nullable[uint32]]$Usb2PortscStatus = $null,
     [string[]]$UsbAhbConfig = @(),
+    [Nullable[int]]$UsbPhyInterfaceControl = $null,
+    [switch]$UsbLpmCommandBits,
     [switch]$UsbPhyVendorWrites,
     [switch]$SdccController,
     [switch]$SdccNoCard,
@@ -231,6 +233,12 @@ try {
     }
     if ($UsbPortscControls) {
         $clockArgs += "--usb-portsc-controls"
+    }
+    if ($UsbLpmCommandBits) {
+        $clockArgs += @("--usb-lpm-command-bits")
+    }
+    if ($null -ne $UsbPhyInterfaceControl) {
+        $clockArgs += @("--usb-phy-interface-control", "$UsbPhyInterfaceControl")
     }
     foreach ($item in $UsbAhbConfig) {
         $clockArgs += @("--usb-ahb-config", $item)

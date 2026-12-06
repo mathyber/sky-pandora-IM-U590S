@@ -136,3 +136,31 @@ class ULPIFunctionControl:
     def state(self):
         return dict(initial_value_hypothesis=self.initial_value, value=self.value,
                     writes=self.writes, analog_effects_modeled=False, reset_effects_modeled=False)
+
+
+class ULPIInterfaceControl:
+    """ULPI Interface Control (0x07 write, 0x08 set, 0x09 clear); digital value only."""
+    addresses = (0x07, 0x08, 0x09)
+
+    def __init__(self, value):
+        if not 0 <= value <= 0xFF:
+            raise ValueError('ULPI Interface Control seed must be a byte')
+        self.initial_value = self.value = value
+        self.writes = []
+
+    def read(self, address):
+        if address not in self.addresses:
+            raise UnsupportedRegister(f'Unknown ULPI Interface Control address {address:#x}')
+        return self.value
+
+    def write(self, address, data):
+        if address not in self.addresses or not 0 <= data <= 0xFF:
+            raise UnsupportedRegister(f'Unknown ULPI Interface Control write {address:#x}={data:#x}')
+        before = self.value
+        self.value = data if address == 7 else (before | data) if address == 8 else (before & ~data)
+        if len(self.writes) < 64:
+            self.writes.append(dict(address=address, data=data, before=before, after=self.value))
+
+    def state(self):
+        return dict(initial_value_hypothesis=self.initial_value, value=self.value, writes=self.writes,
+                    serial_mode_or_clock_suspend_effects_modeled=False)

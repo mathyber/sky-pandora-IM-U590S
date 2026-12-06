@@ -4,7 +4,7 @@ Every value here is an explicit hypothesis documented in docs/*_RU.md and repeat
 report['assumptions'] at run time; a profile only bundles them for convenient reuse.
 """
 
-# Latest full-boot profile (docs/USB_AHB_PERF_RU.md): USB perf boost applied, stops in USB LPM entry.
+# Latest full-boot profile (docs/USB_LPM_RU.md): USB enters low-power mode, stops in UIM (SIM) init.
 FULL_BOOT = dict(
     limit=400_000_000,
     seconds=3000,
@@ -30,12 +30,13 @@ FULL_BOOT = dict(
         i2c_status_word=0, qdsp_control=True, mdsp_clocks_off=1, clock_reset_c_word=0,
         timer_irq=True, trace_every=1024, sdcc_controller=True, sdcc_no_card=True,
         qdsp_boot_handshake=True,
-        usb_controller=True, usb_phy_a68_bits=0, usb_phy_registers={0x15: 0, 0x31: 0},
+        usb_controller=True, usb_phy_a68_bits=0, usb_phy_registers={0x15: 0, 0x31: 0, 0x14: 0, 0x30: 0},
         usb_phy_function_control=0x41, usb_controller_reset=True, usb_secondary_command_word=0,
         usb_otgsc_word=0x1120, usb_mode_register=True, usb_portsc_controls=True,
         usb_portsc_status=0, usb_phy_vendor_writes=True, usb_interrupt_mask=True,
         usb_caplength_byte=0x40, usb_hciversion_halfword=0x0100, usb_hcsparams_word=0x00010011,
         usb_hwdevice_word=0x21, usb_ahb_config={0x90: 0, 0x98: 0, 0x9C: 0},
+        usb_phy_interface_control=0, usb_lpm_command_bits=True,
         usb2_capability={0x100: 0x40, 0x102: 0x0100, 0x104: 0x00010011, 0x108: 0x6},
         usb2_controller_reset=True, usb2_host_operational=True, usb2_portsc_status=0,
     ),

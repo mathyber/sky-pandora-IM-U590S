@@ -49,3 +49,5 @@ USB-задача `hsu_al_task_main` по таймеру `hsu_os_bus_lpm_entry_ti
 биты 11:10, поле LS (линейное состояние D+/D−) в раскладке ChipIdea.
 Модель [PORTSC](USB_PORTSC_STATUS_RU.md) пока отдаёт через этот reader
 только управляющие поля.
+
+Продолжение: [вход в LPM](USB_LPM_RU.md).

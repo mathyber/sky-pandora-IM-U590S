@@ -147,3 +147,49 @@ class USBAhbConfigTests(unittest.TestCase):
             USBStartupControl(ahb_config={0x94: 0})
         with self.assertRaises(UnsupportedRegister):
             USBStartupControl().read(0x98, 4)
+
+
+class USBPortscMaskedStatusTests(unittest.TestCase):
+    def test_masked_reader_sees_static_line_state_only_with_status_seed(self):
+        controller = USBStartupControl(portsc_controls=True, portsc_status=0)
+        controller.write(0x184, 4, 0x80000000)
+        self.assertEqual(controller.read_portsc_masked(0xC00) & 0xC00, 0)  # LS = SE0
+        bare = USBStartupControl(portsc_controls=True)
+        bare.write(0x184, 4, 0x80000000)
+        with self.assertRaises(UnsupportedRegister):
+            bare.read_portsc_masked(0xC00)
+
+
+class USBLowPowerEntryTests(unittest.TestCase):
+    def test_interface_control_write_set_clear_aliases(self):
+        controller = USBStartupControl(phy_registers={0x14: 0}, phy_interface_control=0x08)
+        controller.write(0x170, 4, 0x40140000)
+        controller.write(0x170, 4, 0x60090008)  # clear ClockSuspendM
+        self.assertEqual(controller.interface_control.value, 0)
+        controller.write(0x170, 4, 0x60080004)
+        controller.write(0x170, 4, 0x40070000)
+        self.assertEqual(controller.viewport_events[-1]['data'], 0x04)
+        with self.assertRaises(ValueError):
+            USBStartupControl(phy_registers={0x07: 0}, phy_interface_control=0)
+
+    def test_portsc_phcd_setbits_only_with_status_seed(self):
+        controller = USBStartupControl(portsc_controls=True, portsc_status=0)
+        controller.write(0x184, 4, 0x80000000)
+        controller.write(0x184, 4, 0x80000000 | 1 << 23)
+        self.assertEqual(controller.read_portsc_masked(1 << 23) & 1 << 23, 1 << 23)
+        with self.assertRaises(UnsupportedRegister):
+            controller.write(0x184, 4, 0x80800000 | 1 << 7)  # SUSP still not modeled
+
+    def test_usbcmd_vendor_bits_after_reset(self):
+        controller = USBStartupControl(controller_reset=True, lpm_command_bits=True)
+        controller.write(0x140, 4, 2)
+        self.assertEqual(controller.read(0x140, 4), 2)
+        self.assertEqual(controller.read(0x140, 4), 0)
+        controller.write(0x140, 4, 1 << 30)
+        controller.write(0x140, 4, 1 << 30 | 1 << 29)
+        self.assertEqual(controller.read(0x140, 4), 0x60000000)
+        for bad in (1, 1 << 29):  # run bit, or dropping an already-set vendor bit
+            with self.assertRaises(UnsupportedRegister):
+                controller.write(0x140, 4, bad)
+        with self.assertRaises(ValueError):
+            USBStartupControl(lpm_command_bits=True)
