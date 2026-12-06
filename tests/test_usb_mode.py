@@ -131,3 +131,19 @@ class USBPortscStatusTests(unittest.TestCase):
         controller.write(0x184, 4, 0x80000000)
         with self.assertRaises(UnsupportedRegister):
             controller.read(0x184, 4)
+
+
+class USBAhbConfigTests(unittest.TestCase):
+    def test_perf_boost_fields_only(self):
+        controller = USBStartupControl(ahb_config={0x90: 0, 0x98: 0, 0x9C: 0})
+        self.assertEqual(controller.read(0x98, 4), 0)
+        controller.write(0x98, 4, 0x8)       # HprotMode = 2 (bits 3:2)
+        controller.write(0x90, 4, 0x0)       # AhbBurstMode = 0
+        controller.write(0x9C, 4, 0x20)      # TxBufCollision
+        self.assertEqual(controller.state()['ahb_config']['words'], {'0x90': 0, '0x98': 8, '0x9c': 0x20})
+        with self.assertRaises(UnsupportedRegister):
+            controller.write(0x98, 4, 0x18)  # bit 4 is outside the known perf-boost fields
+        with self.assertRaises(ValueError):
+            USBStartupControl(ahb_config={0x94: 0})
+        with self.assertRaises(UnsupportedRegister):
+            USBStartupControl().read(0x98, 4)

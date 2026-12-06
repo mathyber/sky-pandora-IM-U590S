@@ -33,6 +33,7 @@ param(
     [switch]$Usb2ControllerReset,
     [switch]$Usb2HostOperational,
     [Nullable[uint32]]$Usb2PortscStatus = $null,
+    [string[]]$UsbAhbConfig = @(),
     [switch]$UsbPhyVendorWrites,
     [switch]$SdccController,
     [switch]$SdccNoCard,
@@ -230,6 +231,9 @@ try {
     }
     if ($UsbPortscControls) {
         $clockArgs += "--usb-portsc-controls"
+    }
+    foreach ($item in $UsbAhbConfig) {
+        $clockArgs += @("--usb-ahb-config", $item)
     }
     if ($null -ne $Usb2PortscStatus) {
         $clockArgs += @("--usb2-portsc-status", "$Usb2PortscStatus")

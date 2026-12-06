@@ -1883,8 +1883,12 @@ class USBStartupControl:
     base = 0x80002000
     size = 0x1000
     PORTSC_CONTROL_MASK = 0xC1800000  # PTS[31:30], PFSC 24, PHCD 23: software-written fields.
+    # AHB vendor words changed by hsu_conf_sel_stack_utils_enable_perf_boost through HAL RMW helpers:
+    # +0x90 AhbBurstMode[2:0], +0x98 XtorBypass(0)/GrantStolen(1)/HprotMode[3:2], +0x9C TxBufCollision(5).
+    AHB_FIELDS = {0x90: 0x7, 0x98: 0xF, 0x9C: 0x20}
+    RMW_READ_PCS = (0x01B0873A, 0x01B08760, 0x01B08788)
 
-    def __init__(self, phy_a68_bits=None, phy_registers=None, phy_function_control=None, controller_reset=False, otgsc_word=None, mode_register=False, portsc_controls=False, phy_vendor_writes=False, interrupt_mask=False, caplength_byte=None, hciversion_halfword=None, hcsparams_word=None, hwdevice_word=None, portsc_status=None):
+    def __init__(self, phy_a68_bits=None, phy_registers=None, phy_function_control=None, controller_reset=False, otgsc_word=None, mode_register=False, portsc_controls=False, phy_vendor_writes=False, interrupt_mask=False, caplength_byte=None, hciversion_halfword=None, hcsparams_word=None, hwdevice_word=None, portsc_status=None, ahb_config=None):
         if phy_a68_bits is not None and not 0 <= phy_a68_bits <= 0x1F:
             raise ValueError('USB PHY A68 preserved bits must fit 0x1F')
         self.write_count = 0
@@ -1920,6 +1924,12 @@ class USBStartupControl:
         self.hwdevice_word = hwdevice_word
         self.hwdevice_reads = 0
         self.portsc_controls = portsc_controls
+        ahb_config = dict(ahb_config or {})
+        if any(o not in self.AHB_FIELDS or not 0 <= v <= 0xFFFFFFFF for o, v in ahb_config.items()):
+            raise ValueError('USB AHB config seeds only for +0x90/+0x98/+0x9C 32-bit words')
+        self.ahb_initial = dict(ahb_config)
+        self.ahb_words = dict(ahb_config)
+        self.ahb_writes = []
         if portsc_status is not None and (not portsc_controls or not isinstance(portsc_status, int)
                                           or not 0 <= portsc_status <= 0xFFFFFFFF
                                           or portsc_status & self.PORTSC_CONTROL_MASK):
@@ -1963,6 +1973,15 @@ class USBStartupControl:
             self.phy_a68_writes.append(value)
 
     def write(self, offset, size, value):
+        if size == 4 and offset in self.ahb_words:
+            changed = value ^ self.ahb_words[offset]
+            if changed & ~self.AHB_FIELDS[offset] or not 0 <= value <= 0xFFFFFFFF:
+                raise UnsupportedRegister(f'USB AHB word {offset:#x} write {value:#x} changes bits outside known fields')
+            if len(self.ahb_writes) < 64:
+                self.ahb_writes.append(dict(offset=offset, before=self.ahb_words[offset], after=value))
+            self.ahb_words[offset] = value
+            self.write_count += 1
+            return
         if (offset, size) == (0x148, 4) and self.interrupt_mask is not None:
             self.interrupt_mask.write(value)
         elif (offset, size) == (0x1A4, 4) and self.otgsc is not None:
@@ -2026,6 +2045,8 @@ class USBStartupControl:
         return self.portsc_control_word
 
     def read(self, offset, size):
+        if size == 4 and offset in self.ahb_words:
+            return self.ahb_words[offset]
         if (offset, size) == (0x184, 4) and self.portsc_status is not None:
             if self.portsc_control_word is None:
                 raise UnsupportedRegister('PORTSC full read before control fields were written')
@@ -2088,6 +2109,9 @@ class USBStartupControl:
                                   device_capable=None if self.hwdevice_word is None else bool(self.hwdevice_word & 1),
                                   device_endpoints=None if self.hwdevice_word is None else self.hwdevice_word >> 1),
                     mode_register=self.mode.state() if self.mode else None,
+                    ahb_config=dict(initial_hypothesis={f'{k:#x}': v for k, v in self.ahb_initial.items()},
+                                    words={f'{k:#x}': v for k, v in self.ahb_words.items()},
+                                    writes=self.ahb_writes, bus_effects_modeled=False),
                     portsc=dict(control_fields_modeled=self.portsc_controls,
                                 control_word=self.portsc_control_word,
                                 masked_reads=self.portsc_masked_reads,

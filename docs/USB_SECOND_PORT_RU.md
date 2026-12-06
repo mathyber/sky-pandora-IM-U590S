@@ -44,3 +44,5 @@ Feature. Он читает PORTSC, снимает W1C-биты изменени�
 Цепочка: `hsu_conf_sel_stack_utils_setup_stack → …_enable_perf_boost
 → HAL_hsusb_SetXtorBypass`. Это RMW vendor-регистра ядра, а не стандартного
 поля EHCI.
+
+Продолжение: [настройки AHB](USB_AHB_PERF_RU.md).

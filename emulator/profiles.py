@@ -4,7 +4,7 @@ Every value here is an explicit hypothesis documented in docs/*_RU.md and repeat
 report['assumptions'] at run time; a profile only bundles them for convenient reuse.
 """
 
-# Latest full-boot profile (docs/USB_SECOND_PORT_RU.md): empty host port, stops in USB perf boost.
+# Latest full-boot profile (docs/USB_AHB_PERF_RU.md): USB perf boost applied, stops in USB LPM entry.
 FULL_BOOT = dict(
     limit=400_000_000,
     seconds=3000,
@@ -35,7 +35,7 @@ FULL_BOOT = dict(
         usb_otgsc_word=0x1120, usb_mode_register=True, usb_portsc_controls=True,
         usb_portsc_status=0, usb_phy_vendor_writes=True, usb_interrupt_mask=True,
         usb_caplength_byte=0x40, usb_hciversion_halfword=0x0100, usb_hcsparams_word=0x00010011,
-        usb_hwdevice_word=0x21,
+        usb_hwdevice_word=0x21, usb_ahb_config={0x90: 0, 0x98: 0, 0x9C: 0},
         usb2_capability={0x100: 0x40, 0x102: 0x0100, 0x104: 0x00010011, 0x108: 0x6},
         usb2_controller_reset=True, usb2_host_operational=True, usb2_portsc_status=0,
     ),
