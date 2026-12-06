@@ -1,0 +1,42 @@
+"""Named experiment profiles for probe().
+
+Every value here is an explicit hypothesis documented in docs/*_RU.md and repeated in
+report['assumptions'] at run time; a profile only bundles them for convenient reuse.
+"""
+
+# Latest full-boot profile (docs/USB_PORTSC_STATUS_RU.md): reaches the second USB core.
+FULL_BOOT = dict(
+    limit=400_000_000,
+    seconds=3000,
+    ram_regions=[(0x00100000, 0x00100000), (0x70000000, 0x00C00000)],
+    options=dict(
+        early_irq=True, timer_setup=True, exceptions=True, slow_counter=True, bootinfo_ram=True,
+        watchdog=True, diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
+        gpio_setup=True, gpio_drive_reset=0, clock_misc_reset=0x1FF, clock_boot_bits=0,
+        pll_initial_mode=0, mclk_initial_word=0, mclk_divider_bits=0, aux_clock94_bits=0,
+        aux_clock90_bits=0, clock_inversion_word=0, cgc_initial_word=0, aux_clock04_bits=0,
+        clock_a00_bit0=0, pic_control_bits=0, pic_trigger_word=0, mao_irq_word=0,
+        dmov_clock_bits=0, dmov_bus_bits=0, dmov_debug_bit0=0, dmov_start_status_bits=0,
+        timer_write_status_bit0=1, hw_misc_word=0, ssbi_busy_bit0=0,
+        pmic_registers={0x02: 0x30}, pmic_fill=0, adie_a04_bits=0, bbrx_registers={0x01: 0},
+        clock_reset_word=0, i2c_control_words={0x8: 0, 0xA: 0}, co_registers={7: 0},
+        hw_revision_word=0x101C00E1,
+        mddi_registers={0x68: 0, 0x8C: 0x10, 0x30: 0, 0x58: 0}, mddi_client_registers={0xBB: 0},
+        gpio_input_bits={5: 0, 2: 0}, mdp_registers={0x00: 0, 0x20: 0, 0x1C: 0},
+        mdp_debug_bus={0x2C0: 0x31000000}, flash_type_bit0=1,
+        nand_controller=True, nand_select_word=2,
+        nand_registers={0x31C: 0, 0x328: 0, 0x330: 0, 0x320: 0xADBC},
+        nand_mibib_from_pdl=True, nand_pdl_payloads=True,
+        i2c_status_word=0, qdsp_control=True, mdsp_clocks_off=1, clock_reset_c_word=0,
+        timer_irq=True, trace_every=1024, sdcc_controller=True, sdcc_no_card=True,
+        qdsp_boot_handshake=True,
+        usb_controller=True, usb_phy_a68_bits=0, usb_phy_registers={0x15: 0, 0x31: 0},
+        usb_phy_function_control=0x41, usb_controller_reset=True, usb_secondary_command_word=0,
+        usb_otgsc_word=0x1120, usb_mode_register=True, usb_portsc_controls=True,
+        usb_portsc_status=0, usb_phy_vendor_writes=True, usb_interrupt_mask=True,
+        usb_caplength_byte=0x40, usb_hciversion_halfword=0x0100, usb_hcsparams_word=0x00010011,
+        usb_hwdevice_word=0x21,
+    ),
+)
+
+PROFILES = {'full-boot': FULL_BOOT}

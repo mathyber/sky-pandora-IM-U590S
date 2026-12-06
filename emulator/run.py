@@ -32,7 +32,7 @@ DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
                     0x02DE71BC: 'AMSS terminal routine (inferred)'}
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None, observer=None, observer_every=1_000_000):
     if usb_portsc_status is not None and not usb_portsc_controls:
         raise ValueError('USB PORTSC status requires --usb-portsc-controls')
     if usb_hwdevice_word is not None and not usb_controller:
@@ -634,6 +634,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     if probe_idle_irq_source is not None:
         report['assumptions'].append(f'Explicit experimental PIC source {probe_idle_irq_source}; enable masks respected using 25/26 bank split; low-six-bit source response and guest-recognized no-vector 0x3F after acknowledgement; physical source timing and multi-source arbitration unknown')
 
+    observer_next = [observer_every]
+
     def instruction(engine, address, size, _):
         nonlocal last_instruction, resume_exception, next_idle_irq_at, probe_requests
         if qdsp and qdsp.boot_pending:
@@ -696,6 +698,13 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 engine.emu_stop()
                 return
         report['instructions'] += 1
+        if observer is not None and report['instructions'] >= observer_next[0]:
+            observer_next[0] = report['instructions'] + observer_every
+            host = irq.mddi_host if irq else None
+            observer('tick', dict(instructions=report['instructions'], pc=address,
+                                  lr=engine.reg_read(UC_ARM_REG_LR), cpsr=engine.reg_read(UC_ARM_REG_CPSR),
+                                  video_packets=host.video_packets if host else (),
+                                  video_packet_count=host.video_packet_count if host else 0))
         if diagnostics and address in USB_TRACE_SITES and firmware.sha256 == S0189128_SHA and len(usb_context_trace) < 32:
             usb_context_trace.append(usb_context_snapshot(engine, address, report['instructions'], guest_bytes))
         if diagnostics and address == MEMFILL_ENTRY and firmware.sha256 == S0189128_SHA:
@@ -1043,6 +1052,15 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                                            for i in context_decoder.disasm(raw, start)]
         except (UcError, ValueError) as error:
             report['stop_code_context_error'] = str(error)
+    if observer is not None:
+        # Passive read of the final stack for a human-facing call-chain view; guest state is unchanged.
+        try:
+            stack_words = list(struct.unpack('<64I', guest_bytes(report['registers']['sp'], 256)))
+        except (UcError, ValueError):
+            stack_words = []
+        host = irq.mddi_host if irq else None
+        observer('stop', dict(report=report, stack_words=stack_words,
+                              video_packets=host.video_packets if host else ()))
     return report
 
 
