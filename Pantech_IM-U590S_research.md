@@ -208,6 +208,10 @@
 3. На `MI_03` вручную ставится **WinUsb Device** (`winusb.inf`).
 4. В `HKLM\SYSTEM\CurrentControlSet\Enum\<ID MI_03>\Device Parameters` добавляется `DeviceInterfaceGUIDs` (REG_MULTI_SZ, произвольный GUID), затем `pnputil /restart-device`. Без этого значения libusb не открывает интерфейс (`Entity not found`).
 
+**Наблюдение:** ручная привязка не переживает переподключение. После повторного подключения в тот же порт устройство вернулось к коду 28 (`ConfigFlags = 0x40`, `CONFIGFLAG_FAILEDINSTALL`), без службы и драйвера; новой установки в `setupapi.dev.log` нет.
+
+**Постоянное решение — `drivers/pantech-usb/`.** Два INF без своих бинарных файлов: `pantech_composite.inf` (`USB\VID_10A9&PID_1103` → `usbccgp` из `usb.inf`) и `pantech_diag_winusb.inf` (`USB\VID_10A9&PID_1103&MI_03` → WinUSB из `winusb.inf`, `DeviceInterfaceGUIDs` = `{b8da36ef-514f-4ea3-9294-10517f86e407}`). На x64 даже такой пакет нужно подписать, поэтому `install.bat` / `install.ps1` делает следующее: собирает каталог через `makecat` из Windows SDK, подписывает его новым самоподписанным сертификатом, добавляет сертификат в `LocalMachine\Root` и `TrustedPublisher`, удаляет закрытый ключ и ставит пакеты через `pnputil`. Это совместимо с HVCI, потому что работают только драйверы Microsoft. Откат — `install.bat -Uninstall`. Проверено 6 декабря 2026 года: пакеты встали на устройство, MTC отвечает.
+
 **Дескрипторы** (прочитаны через libusb). Строки: производитель `SKY`, продукт `IM-U590S`, серийного номера нет. Одна конфигурация, 6 интерфейсов, `wTotalLength` 163, self-powered, remote wakeup, 100 мА:
 
 | № | Класс | Назначение | Endpoint'ы |

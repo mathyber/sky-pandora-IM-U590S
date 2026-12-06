@@ -1,0 +1,43 @@
+; Pantech SKY IM-U590S, interface MI_03 (Qualcomm DIAG, vendor class FF/FF/FF):
+; in-box WinUSB driver with a fixed device interface GUID, so libusb can open it.
+; No binaries: everything comes from winusb.inf.
+; Install with install.ps1 in this folder.
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = USBDevice
+ClassGuid   = {88BAE032-5A81-49f0-BC3D-A4FF138216D6}
+Provider    = %Provider%
+CatalogFile = pantech_usb.cat
+DriverVer   = 12/06/2026,1.0.0.0
+PnpLockdown = 1
+
+[Manufacturer]
+%Provider% = Pantech, NTamd64, NTx86, NTarm64
+
+[Pantech.NTamd64]
+%Diag.Desc% = Diag_Install, USB\VID_10A9&PID_1103&MI_03
+
+[Pantech.NTx86]
+%Diag.Desc% = Diag_Install, USB\VID_10A9&PID_1103&MI_03
+
+[Pantech.NTarm64]
+%Diag.Desc% = Diag_Install, USB\VID_10A9&PID_1103&MI_03
+
+[Diag_Install.NT]
+Include = winusb.inf
+Needs   = WINUSB.NT
+
+[Diag_Install.NT.Services]
+Include = winusb.inf
+Needs   = WINUSB.NT.Services
+
+[Diag_Install.NT.HW]
+AddReg = Diag_AddReg
+
+[Diag_AddReg]
+HKR,,DeviceInterfaceGUIDs,0x10000,"{b8da36ef-514f-4ea3-9294-10517f86e407}"
+
+[Strings]
+Provider  = "sky-pantech"
+Diag.Desc = "Pantech IM-U590S DIAG (WinUSB)"
