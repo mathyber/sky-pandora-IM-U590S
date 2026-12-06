@@ -1702,28 +1702,77 @@ class UIMInitializationRegisters:
 
 
 class USBStartupControl:
-    """Only the captured first hsu_api_init_phy word write; no USB/PHY execution."""
+    """Captured USB startup, guarded A68 update and optional seeded PHY byte reads."""
     base = 0x80002000
     size = 0x1000
 
-    def __init__(self):
+    def __init__(self, phy_a68_bits=None, phy_registers=None):
+        if phy_a68_bits is not None and not 0 <= phy_a68_bits <= 0x1F:
+            raise ValueError('USB PHY A68 preserved bits must fit 0x1F')
         self.write_count = 0
         self.writes = []
+        self.phy_a68_bits = phy_a68_bits
+        self.phy_a68_word = phy_a68_bits
+        self.phy_a68_reads = 0
+        self.phy_a68_writes = []
+        if phy_registers is not None and any(not 0 <= a <= 0xFF or not 0 <= v <= 0xFF
+                                             for a, v in phy_registers.items()):
+            raise ValueError('USB PHY register hypotheses require byte addresses/values')
+        self.phy_registers = None if phy_registers is None else dict(phy_registers)
+        self.viewport_word = None
+        self.viewport_reads = 0
+        self.viewport_events = []
+
+    def read_phy_control(self, offset, size, pc):
+        if self.phy_a68_bits is None or (offset, size, pc) != (0xA68, 4, 0x0183071E):
+            raise UnsupportedRegister(f'Unknown USB PHY control read {offset:#x}/{size} at {pc:#x}')
+        self.phy_a68_reads += 1
+        return self.phy_a68_word
+
+    def write_phy_control(self, offset, size, value, pc):
+        if (self.phy_a68_bits is None or (offset, size, pc) != (0xA68, 4, 0x01830724)
+                or not 0 <= value <= 0x1F):
+            raise UnsupportedRegister(f'Unknown USB PHY control write {offset:#x}/{size}={value:#x} at {pc:#x}')
+        self.phy_a68_word = value
+        if len(self.phy_a68_writes) < 64:
+            self.phy_a68_writes.append(value)
 
     def write(self, offset, size, value):
-        if (offset, size, value) != (0x184, 4, 0x80000000):
+        if offset == 0x170 and size == 4 and self.phy_registers is not None:
+            if not 0 <= value <= 0xFFFFFFFF or value & 0xFF00FFFF != 0x40000000:
+                raise UnsupportedRegister(f'Unsupported USB PHY command {value:#x}; only port-0 byte reads modeled')
+            address = (value >> 16) & 0xFF
+            if address not in self.phy_registers:
+                raise UnsupportedRegister(f'Unknown USB PHY register {address:#x}; seed explicitly with --usb-phy-reg')
+            data = self.phy_registers[address]
+            self.viewport_word = (value & ~0x40000000) | (data << 8)
+            if len(self.viewport_events) < 64:
+                self.viewport_events.append(dict(command=value, address=address, data=data,
+                                                 response=self.viewport_word))
+        elif (offset, size, value) != (0x184, 4, 0x80000000):
             raise UnsupportedRegister(f'Unknown USB startup write {offset:#x}/{size}={value:#x}')
         self.write_count += 1
         if len(self.writes) < 64:
             self.writes.append(dict(offset=offset, value=value))
 
     def read(self, offset, size):
+        if offset == 0x170 and size == 4 and self.phy_registers is not None and self.viewport_word is not None:
+            self.viewport_reads += 1
+            return self.viewport_word
         raise UnsupportedRegister(f'Unknown USB startup read {offset:#x}/{size}')
 
     def state(self):
         return dict(write_count=self.write_count, writes=self.writes,
                     usb_execution_modeled=False, phy_effects_modeled=False,
-                    readback_modeled=False)
+                    readback_modeled=False,
+                    phy_a68=dict(preserved_bits_hypothesis=self.phy_a68_bits,
+                                 word=self.phy_a68_word, reads=self.phy_a68_reads,
+                                 writes=self.phy_a68_writes, upper_bits_discarded=True,
+                                 control_word_readback_modeled=self.phy_a68_bits is not None),
+                    phy_registers_hypothesis=self.phy_registers,
+                    viewport_events=self.viewport_events, viewport_reads=self.viewport_reads,
+                    phy_command_completion_immediate_assumed=self.phy_registers is not None,
+                    phy_register_writes_modeled=False)
 
 
 class QDSPControl:

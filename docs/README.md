@@ -1,5 +1,6 @@
 # Новые результаты исследования IM-U590S
 
+- [USB: сохраняемые биты слова 0x80000A68](USB_PHY_A68_RU.md).
 - [USB: код чипа и исправление гипотезы ревизии](USB_CHIP_DISPATCH_RU.md).
 - [ARMv5: permission abort и гостевой обработчик](MMU_PERMISSION_ABORT_RU.md).
 - [ARM-записи после запуска DSP](QDSP_ARM_CONTROL_RU.md).

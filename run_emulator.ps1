@@ -10,6 +10,9 @@ param(
     [Nullable[long]]$ClockResetCWord = $null,
     [switch]$QdspBootHandshake,
     [switch]$UsbController,
+    [ValidateRange(0, 31)]
+    [Nullable[int]]$UsbPhyA68Bits = $null,
+    [string[]]$UsbPhyReg = @(),
     [switch]$SdccController,
     [switch]$TimerIrq,
     [string]$Out = "analysis/early-boot.json",
@@ -166,6 +169,12 @@ try {
     }
     if ($UsbController) {
         $clockArgs += "--usb-controller"
+    }
+    if ($null -ne $UsbPhyA68Bits) {
+        $clockArgs += @("--usb-phy-a68-bits", "$UsbPhyA68Bits")
+    }
+    foreach ($reg in $UsbPhyReg) {
+        $clockArgs += @("--usb-phy-reg", "$reg")
     }
     if ($SdccController) {
         $clockArgs += "--sdcc-controller"
