@@ -29,6 +29,9 @@ param(
     [switch]$UsbModeRegister,
     [switch]$UsbPortscControls,
     [Nullable[uint32]]$UsbPortscStatus = $null,
+    [string[]]$Usb2Cap = @(),
+    [switch]$Usb2ControllerReset,
+    [switch]$Usb2HostOperational,
     [switch]$UsbPhyVendorWrites,
     [switch]$SdccController,
     [switch]$SdccNoCard,
@@ -226,6 +229,15 @@ try {
     }
     if ($UsbPortscControls) {
         $clockArgs += "--usb-portsc-controls"
+    }
+    if ($Usb2HostOperational) {
+        $clockArgs += "--usb2-host-operational"
+    }
+    if ($Usb2ControllerReset) {
+        $clockArgs += "--usb2-controller-reset"
+    }
+    foreach ($item in $Usb2Cap) {
+        $clockArgs += @("--usb2-cap", $item)
     }
     if ($null -ne $UsbPortscStatus) {
         $clockArgs += @("--usb-portsc-status", "$UsbPortscStatus")

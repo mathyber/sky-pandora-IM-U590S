@@ -1724,24 +1724,103 @@ class USBSecondaryCommand:
     base = 0x80003000
     size = 0x1000
 
-    def __init__(self, initial_word):
+    # Capability fields: offset -> (size, verified HAL reader PC).
+    CAPABILITY_FIELDS = {0x100: (1, 0x01B086B6), 0x102: (2, 0x01B086C6), 0x104: (4, 0x01B086D6),
+                         0x108: (4, 0x01B086D6)}
+    HAL_READ32, HAL_WRITE32 = 0x01B086D6, 0x01B0870C
+    # Retained operational registers: offset -> allowed bits (alignment of list bases enforced by mask).
+    HOST_RETAINED = {0x148: 0x3F, 0x180: 0x1}
+    # List base registers: reserved low bits are ignored by EHCI hardware, so they are not stored.
+    HOST_LIST_BASES = {0x154: 0xFFFFF000, 0x158: 0xFFFFFFE0}
+
+    def __init__(self, initial_word, capability=None, controller_reset=False, host_operational=False):
         if not isinstance(initial_word, int) or not 0 <= initial_word <= 0xFFFFFFFF:
             raise ValueError('Secondary USB command seed must be an explicit 32-bit word')
+        capability = dict(capability or {})
+        for offset, value in capability.items():
+            if offset not in self.CAPABILITY_FIELDS or not 0 <= value < 1 << (8*self.CAPABILITY_FIELDS[offset][0]):
+                raise ValueError(f'Unsupported second-core capability seed {offset:#x}={value:#x}')
+        self.capability = capability
+        self.capability_reads = {offset: 0 for offset in capability}
         self.initial_word = self.word = initial_word
+        self.controller_reset = controller_reset
+        if host_operational and not controller_reset:
+            raise ValueError('Second-core host registers require the reset acknowledgement model')
+        self.host_operational = host_operational
+        from .usb_phy import USBModeRegister
+        self.mode = USBModeRegister() if host_operational else None
+        self.host_registers = {}
+        self.host_writes = []
+        self.status_reads = 0
+        self.reset_busy_reads_left = 0
+        self.reset_requests = 0
+        self.reset_poll_reads = 0
+        self.command_writes = []
         self.reads = 0
         self.writes = []
         self.port_setup_writes = []
 
     def read(self, offset, size, pc):
-        if (offset, size, pc) != (0x140, 4, 0x01B0873A):
+        if offset in self.capability and (size, pc) == self.CAPABILITY_FIELDS[offset]:
+            self.capability_reads[offset] += 1
+            return self.capability[offset]
+        if self.host_operational and size == 4 and pc == self.HAL_READ32:
+            if offset == 0x144:
+                # USBSTS: only HCHalted, derived from Run/Stop; no schedule, port or interrupt events.
+                self.status_reads += 1
+                return 0 if self.word & 1 else 0x1000
+            if offset == 0x1A8:
+                return self.mode.read()
+            if offset in self.host_registers:
+                return self.host_registers[offset]
+        ehci_path = bool(self.capability) or self.controller_reset
+        if (offset, size) != (0x140, 4) or pc not in ((0x01B0873A, 0x01B086D6) if ehci_path else (0x01B0873A,)):
             raise UnsupportedRegister(f'Unknown secondary USB read {offset:#x}/{size} at {pc:#x}')
         self.reads += 1
+        if self.reset_busy_reads_left:
+            self.reset_busy_reads_left -= 1
+            self.reset_poll_reads += 1
+            return self.word | 2
         return self.word
 
     def write(self, offset, size, value, pc):
         if (offset, size, value, pc) == (0x184, 4, 0xC1000000, 0x01B0870C):
             if len(self.port_setup_writes) < 64:
                 self.port_setup_writes.append(value)
+            return
+        if self.host_operational and size == 4 and pc == self.HAL_WRITE32 and offset != 0x140:
+            if offset == 0x1A8:
+                self.mode.write(value)
+            elif offset in self.HOST_LIST_BASES:
+                self.host_registers[offset] = value & self.HOST_LIST_BASES[offset]
+            elif offset in self.HOST_RETAINED and not value & ~self.HOST_RETAINED[offset]:
+                self.host_registers[offset] = value
+            elif offset == 0x144 and not value & ~0x3F:
+                pass  # W1C acknowledgements; no status events are ever raised by this model.
+            else:
+                raise UnsupportedRegister(f'Unknown secondary USB write {offset:#x}/{size}={value:#x} at {pc:#x}')
+            if len(self.host_writes) < 64:
+                self.host_writes.append(dict(offset=offset, value=value))
+            return
+        if (self.host_operational and (offset, size, pc) == (0x140, 4, self.HAL_WRITE32)
+                and value not in (0, 2) and not value & 2 and not value & ~0x08FF0B3D):
+            # Run/Stop, schedule enables, frame list size, ITC and the firmware's bit 27; no schedule execution.
+            if self.reset_busy_reads_left:
+                raise UnsupportedRegister('Second USB core command write while reset is pending')
+            self.word = value
+            if len(self.command_writes) < 64:
+                self.command_writes.append(value)
+            return
+        if self.controller_reset and (offset, size, pc) == (0x140, 4, 0x01B0870C) and value in (0, 2):
+            # ehci_reset: stop (0), then HCRESET (2) acknowledged after one busy poll; word clears.
+            if self.reset_busy_reads_left:
+                raise UnsupportedRegister('Second USB core command write while reset is pending')
+            if value == 2:
+                self.reset_requests += 1
+                self.reset_busy_reads_left = 1
+            self.word = 0
+            if len(self.command_writes) < 64:
+                self.command_writes.append(value)
             return
         if ((offset, size, pc) != (0x140, 4, 0x01B0873E)
                 or value != self.word | 0x08000000):
@@ -1753,7 +1832,20 @@ class USBSecondaryCommand:
     def state(self):
         return dict(initial_word_hypothesis=self.initial_word, word=self.word,
                     reads=self.reads, writes=self.writes, hardware_effects_modeled=False,
-                    port_setup_writes=self.port_setup_writes, port_setup_readback_modeled=False)
+                    port_setup_writes=self.port_setup_writes, port_setup_readback_modeled=False,
+                    capability_hypothesis={f'{k:#x}': v for k, v in self.capability.items()},
+                    capability_reads={f'{k:#x}': v for k, v in self.capability_reads.items()},
+                    controller_reset=dict(ack_modeled=self.controller_reset, command_writes=self.command_writes,
+                                          requests=self.reset_requests, busy_polls=self.reset_poll_reads,
+                                          timing_hypothesis='one busy poll then completion',
+                                          register_reset_effects_modeled=False),
+                    host_operational=dict(enabled=self.host_operational,
+                                          registers={f'{k:#x}': v for k, v in self.host_registers.items()},
+                                          mode_register=self.mode.state() if self.mode else None,
+                                          writes=self.host_writes, status_reads=self.status_reads,
+                                          hchalted_from_run_stop=self.host_operational,
+                                          schedule_execution_modeled=False, port_events_modeled=False,
+                                          irq_delivery_modeled=False))
 
 
 class USBStartupControl:

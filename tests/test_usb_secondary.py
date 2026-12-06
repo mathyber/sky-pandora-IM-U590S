@@ -79,3 +79,43 @@ class USBSecondaryTests(unittest.TestCase):
                 self.assertEqual(device.port_setup_writes, [0xC1000000])
                 self.assertEqual(device.word, seed | 0x08000000)
                 self.assertEqual(bytes(uc.mem_read(0xFAD02140, 4)), struct.pack('<I', 0x12345678))
+
+
+class USBSecondHostCoreTests(unittest.TestCase):
+    CAP = {0x100: 0x40, 0x102: 0x0100, 0x104: 0x00010011, 0x108: 0x6}
+
+    def test_capability_seeds_only_through_verified_readers(self):
+        device = USBSecondaryCommand(0, self.CAP)
+        self.assertEqual(device.read(0x100, 1, 0x1B086B6), 0x40)
+        self.assertEqual(device.read(0x102, 2, 0x1B086C6), 0x0100)
+        self.assertEqual(device.read(0x108, 4, 0x1B086D6), 0x6)
+        with self.assertRaises(UnsupportedRegister):
+            device.read(0x100, 4, 0x1B086D6)
+        for bad in ({0x10C: 0}, {0x100: 0x100}):
+            with self.assertRaises(ValueError):
+                USBSecondaryCommand(0, bad)
+
+    def test_ehci_reset_then_enable_sequence(self):
+        device = USBSecondaryCommand(0, self.CAP, controller_reset=True, host_operational=True)
+        device.write(0x140, 4, 0x08000000, 0x1B0873E)  # Captured early SetBits.
+        device.write(0x140, 4, 0, 0x1B0870C)            # ehci_reset: stop
+        self.assertEqual(device.read(0x144, 4, 0x1B086D6), 0x1000)  # halted
+        device.write(0x140, 4, 2, 0x1B0870C)            # HCRESET
+        self.assertEqual([device.read(0x140, 4, 0x1B086D6) & 2 for _ in range(2)], [2, 0])
+        device.write(0x1A8, 4, 0x13, 0x1B0870C)          # USBMODE host + SDIS
+        device.write(0x158, 4, 0x0A8C7E42, 0x1B0870C)    # QH link with type bits
+        self.assertEqual(device.read(0x158, 4, 0x1B086D6), 0x0A8C7E40)
+        device.write(0x140, 4, 0x20031, 0x1B0870C)       # Run, schedules, ITC=2
+        device.write(0x180, 4, 1, 0x1B0870C)
+        self.assertEqual(device.read(0x144, 4, 0x1B086D6), 0)  # running: HCHalted clear
+        device.write(0x148, 4, 0x3F, 0x1B0870C)
+        state = device.state()['host_operational']
+        self.assertEqual(state['registers'], {'0x158': 0x0A8C7E40, '0x180': 1, '0x148': 0x3F})
+        self.assertEqual(state['mode_register']['controller_mode'], 'host')
+        for offset, value in ((0x140, 0x40), (0x148, 0x40), (0x180, 2), (0x160, 0)):
+            with self.assertRaises(UnsupportedRegister):
+                device.write(offset, 4, value, 0x1B0870C)
+
+    def test_host_registers_require_reset_model(self):
+        with self.assertRaises(ValueError):
+            USBSecondaryCommand(0, host_operational=True)
