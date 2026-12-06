@@ -1,5 +1,6 @@
 # Новые результаты исследования IM-U590S
 
+- [SDCC: пустой слот, команды завершаются timeout](SDCC_NO_CARD_RU.md).
 - [USB: HCSPARAMS и структурные параметры портов](USB_HCSPARAMS_RU.md).
 - [USB: половина слова HCIVERSION и версия ядра](USB_HCIVERSION_RU.md).
 - [USB: байт CAPLENGTH и capability-заголовок](USB_CAPABILITY_HEADER_RU.md).

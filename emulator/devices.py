@@ -18,11 +18,18 @@ class SDCCController:
     DATA_TIMER, DATA_LENGTH, DATA_CONTROL = 0x24, 0x28, 0x2C
     STATUS, CLEAR, MASK0, MASK1 = 0x34, 0x38, 0x3C, 0x40
 
-    def __init__(self):
+    # PL180/MMCI-compatible bits, confirmed by HAL_sdcc_StatusCheckFlag/StatusClear tables.
+    CMD_INDEX, CMD_RESPONSE, CMD_LONG, CMD_ENABLE = 0x3F, 0x40, 0x80, 0x400
+    CMD_TIMEOUT, CMD_SENT = 0x04, 0x80
+
+    def __init__(self, no_card=False):
         self.values = {offset: 0 for offset in (self.POWER, self.CLOCK, self.ARGUMENT,
             self.COMMAND, self.DATA_TIMER, self.DATA_LENGTH, self.DATA_CONTROL, self.MASK0, self.MASK1)}
         self.status = 0
         self.writes = []
+        self.no_card = no_card
+        self.commands = []
+        self.command_count = 0
 
     def read(self, offset, size):
         if size != 4:
@@ -41,8 +48,17 @@ class SDCCController:
         if offset == self.CLEAR:
             self.status &= ~value
             return
-        if offset == self.COMMAND and value & 0x400:
-            raise UnsupportedRegister(f'SDCC active command {value:#x}, argument {self.values[self.ARGUMENT]:#x}')
+        if offset == self.COMMAND and value & self.CMD_ENABLE:
+            if not self.no_card or value & ~0x7FF or value & 0x300:
+                raise UnsupportedRegister(f'SDCC active command {value:#x}, argument {self.values[self.ARGUMENT]:#x}')
+            # Empty slot: commands expecting a response time out, others complete as sent.
+            result = self.CMD_TIMEOUT if value & self.CMD_RESPONSE else self.CMD_SENT
+            self.status |= result
+            self.command_count += 1
+            if len(self.commands) < 128:
+                self.commands.append(dict(index=value & self.CMD_INDEX, command=value,
+                                          argument=self.values[self.ARGUMENT],
+                                          result='timeout' if result == self.CMD_TIMEOUT else 'sent'))
         if offset == self.DATA_CONTROL and value & 1:
             raise UnsupportedRegister('SDCC data transfer is not modeled')
         self.values[offset] = value
@@ -50,7 +66,9 @@ class SDCCController:
     def state(self):
         return dict(registers=self.values, status=self.status, first_writes=self.writes,
                     reset_control_words_assumed_zero=True, idle_status_assumed_zero=True,
-                    card_modeled=False, commands_modeled=False, data_transfers_modeled=False)
+                    card_modeled=False, commands_modeled=self.no_card,
+                    no_card_hypothesis=self.no_card, command_count=self.command_count,
+                    commands=self.commands, data_transfers_modeled=False)
 
 
 class MiscClockControl:

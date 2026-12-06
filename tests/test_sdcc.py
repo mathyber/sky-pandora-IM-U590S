@@ -64,3 +64,28 @@ class SDCCTests(unittest.TestCase):
         self.assertEqual([(x['offset'], x['value']) for x in device.writes],
                          [(0x0C, 0), (0x2C, 0), (0x38, 0x18007FF), (4, 0),
                           (0x38, 0x400000), (0x3C, 0), (0x40, 0)])
+
+
+class SDCCNoCardTests(unittest.TestCase):
+    def test_response_command_times_out_and_clear_acknowledges(self):
+        from emulator.devices import SDCCController
+        sdcc = SDCCController(no_card=True)
+        sdcc.write(0x08, 4, 0x80000C08)
+        sdcc.write(0x0C, 4, 0x474)  # Captured CMD52 I/O abort reset with short response.
+        self.assertEqual(sdcc.read(0x34, 4), 0x04)
+        sdcc.write(0x38, 4, 0x04)
+        self.assertEqual(sdcc.read(0x34, 4), 0)
+        sdcc.write(0x0C, 4, 0x400)  # CMD0, no response: command sent.
+        self.assertEqual(sdcc.read(0x34, 4), 0x80)
+        self.assertEqual([c['result'] for c in sdcc.state()['commands']], ['timeout', 'sent'])
+        self.assertEqual(sdcc.state()['commands'][0]['index'], 52)
+
+    def test_unmodeled_command_modes_still_stop(self):
+        from emulator.devices import SDCCController, UnsupportedRegister
+        with self.assertRaises(UnsupportedRegister):
+            SDCCController().write(0x0C, 4, 0x474)
+        sdcc = SDCCController(no_card=True)
+        for value in (0x574, 0x674, 0x1474):  # Interrupt/pending modes and unknown bits.
+            with self.assertRaises(UnsupportedRegister):
+                sdcc.write(0x0C, 4, value)
+        self.assertEqual(sdcc.status, 0)

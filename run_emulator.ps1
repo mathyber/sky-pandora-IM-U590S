@@ -28,6 +28,7 @@ param(
     [switch]$UsbPortscControls,
     [switch]$UsbPhyVendorWrites,
     [switch]$SdccController,
+    [switch]$SdccNoCard,
     [switch]$TimerIrq,
     [string]$Out = "analysis/early-boot.json",
     [ValidateRange(0, 7)]
@@ -225,6 +226,9 @@ try {
     }
     if ($SdccController) {
         $clockArgs += "--sdcc-controller"
+    }
+    if ($SdccNoCard) {
+        $clockArgs += "--sdcc-no-card"
     }
     if ($TimerIrq) {
         $clockArgs += "--timer-irq"
