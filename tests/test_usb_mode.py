@@ -38,3 +38,26 @@ class USBModeTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class USBPortscControlTests(unittest.TestCase):
+    def test_masked_read_sees_only_written_control_fields(self):
+        controller = USBStartupControl(controller_reset=True, portsc_controls=True)
+        with self.assertRaises(UnsupportedRegister):
+            controller.read_portsc_masked(1 << 23)  # Nothing written yet.
+        controller.write(0x184, 4, 0x80000000)
+        self.assertEqual(controller.read_portsc_masked(1 << 23) & (1 << 23), 0)
+        self.assertEqual(controller.read_portsc_masked(0xC0000000) & 0xC0000000, 0x80000000)
+        for mask in (0, 1, 0x00000004, 0xFFFFFFFF):  # Port status bits are not modeled.
+            with self.assertRaises(UnsupportedRegister):
+                controller.read_portsc_masked(mask)
+        state = controller.state()['portsc']
+        self.assertEqual(state['control_word'], 0x80000000)
+        self.assertEqual([r['mask'] for r in state['masked_reads']], [1 << 23, 0xC0000000])
+        self.assertFalse(state['port_status_bits_modeled'])
+
+    def test_disabled_by_default(self):
+        controller = USBStartupControl()
+        controller.write(0x184, 4, 0x80000000)
+        with self.assertRaises(UnsupportedRegister):
+            controller.read_portsc_masked(1 << 23)

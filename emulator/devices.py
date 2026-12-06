@@ -1742,8 +1742,9 @@ class USBStartupControl:
     """Captured USB startup, guarded A68 update and optional seeded PHY byte reads."""
     base = 0x80002000
     size = 0x1000
+    PORTSC_CONTROL_MASK = 0xC1800000  # PTS[31:30], PFSC 24, PHCD 23: software-written fields.
 
-    def __init__(self, phy_a68_bits=None, phy_registers=None, phy_function_control=None, controller_reset=False, otgsc_word=None, mode_register=False):
+    def __init__(self, phy_a68_bits=None, phy_registers=None, phy_function_control=None, controller_reset=False, otgsc_word=None, mode_register=False, portsc_controls=False):
         if phy_a68_bits is not None and not 0 <= phy_a68_bits <= 0x1F:
             raise ValueError('USB PHY A68 preserved bits must fit 0x1F')
         self.write_count = 0
@@ -1758,6 +1759,9 @@ class USBStartupControl:
         from .usb_phy import ULPIFunctionControl, USBModeRegister, USBOTGStatus
         self.otgsc = USBOTGStatus(otgsc_word) if otgsc_word is not None else None
         self.mode = USBModeRegister() if mode_register else None
+        self.portsc_controls = portsc_controls
+        self.portsc_control_word = None
+        self.portsc_masked_reads = []
         self.function_control = (ULPIFunctionControl(phy_function_control)
                                  if phy_function_control is not None else None)
         if self.function_control and phy_registers is not None and any(a in phy_registers for a in (4, 5, 6)):
@@ -1823,11 +1827,23 @@ class USBStartupControl:
             if len(self.viewport_events) < 64:
                 self.viewport_events.append(dict(command=value, address=address, data=data,
                                                  response=self.viewport_word, operation=operation))
-        elif (offset, size, value) != (0x184, 4, 0x80000000):
+        elif (offset, size, value) == (0x184, 4, 0x80000000):
+            if self.portsc_controls:
+                self.portsc_control_word = value & self.PORTSC_CONTROL_MASK
+        else:
             raise UnsupportedRegister(f'Unknown USB startup write {offset:#x}/{size}={value:#x}')
         self.write_count += 1
         if len(self.writes) < 64:
             self.writes.append(dict(offset=offset, value=value))
+
+    def read_portsc_masked(self, mask):
+        """PORTSC via the masked HAL reader: only retained control fields may be observed."""
+        if (not self.portsc_controls or self.portsc_control_word is None
+                or not mask or mask & ~self.PORTSC_CONTROL_MASK):
+            raise UnsupportedRegister(f'PORTSC masked read {mask:#x} outside written control fields')
+        if len(self.portsc_masked_reads) < 64:
+            self.portsc_masked_reads.append(dict(mask=mask, value=self.portsc_control_word & mask))
+        return self.portsc_control_word
 
     def read(self, offset, size):
         if (offset, size) == (0x1A4, 4) and self.otgsc is not None:
@@ -1861,6 +1877,11 @@ class USBStartupControl:
                     phy_register_write_scope='Function Control aliases 0x04..0x06 only',
                     otgsc=self.otgsc.state() if self.otgsc else None,
                     mode_register=self.mode.state() if self.mode else None,
+                    portsc=dict(control_fields_modeled=self.portsc_controls,
+                                control_word=self.portsc_control_word,
+                                masked_reads=self.portsc_masked_reads,
+                                port_status_bits_modeled=False,
+                                controller_reset_preserves_controls_assumed=self.portsc_controls),
                     controller_reset=dict(ack_modeled=self.controller_reset,
                         requests=self.reset_write_count, poll_reads=self.reset_poll_reads,
                         busy_reads_left=self.reset_busy_reads_left,
