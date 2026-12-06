@@ -1744,7 +1744,7 @@ class USBStartupControl:
     size = 0x1000
     PORTSC_CONTROL_MASK = 0xC1800000  # PTS[31:30], PFSC 24, PHCD 23: software-written fields.
 
-    def __init__(self, phy_a68_bits=None, phy_registers=None, phy_function_control=None, controller_reset=False, otgsc_word=None, mode_register=False, portsc_controls=False):
+    def __init__(self, phy_a68_bits=None, phy_registers=None, phy_function_control=None, controller_reset=False, otgsc_word=None, mode_register=False, portsc_controls=False, phy_vendor_writes=False):
         if phy_a68_bits is not None and not 0 <= phy_a68_bits <= 0x1F:
             raise ValueError('USB PHY A68 preserved bits must fit 0x1F')
         self.write_count = 0
@@ -1760,6 +1760,10 @@ class USBStartupControl:
         self.otgsc = USBOTGStatus(otgsc_word) if otgsc_word is not None else None
         self.mode = USBModeRegister() if mode_register else None
         self.portsc_controls = portsc_controls
+        if phy_vendor_writes and phy_registers is None:
+            raise ValueError('PHY vendor writes require explicit --usb-phy-reg seeds')
+        self.phy_vendor_writes = phy_vendor_writes
+        self.phy_vendor_history = []
         self.portsc_control_word = None
         self.portsc_masked_reads = []
         self.function_control = (ULPIFunctionControl(phy_function_control)
@@ -1817,9 +1821,14 @@ class USBStartupControl:
                 response = (value & ~0x40000000) | (data << 8)
             elif value & 0xFF00FF00 == 0x60000000:
                 operation, data = 'write', value & 0xFF
-                if not self.function_control or address not in self.function_control.addresses:
+                if self.function_control and address in self.function_control.addresses:
+                    self.function_control.write(address, data)
+                elif self.phy_vendor_writes and 0x30 <= address <= 0x3F and address in self.phy_registers:
+                    if len(self.phy_vendor_history) < 64:
+                        self.phy_vendor_history.append(dict(address=address, before=self.phy_registers[address], after=data))
+                    self.phy_registers[address] = data
+                else:
                     raise UnsupportedRegister(f'Unknown USB PHY write {address:#x}={data:#x}')
-                self.function_control.write(address, data)
                 response = value & ~0x40000000
             else:
                 raise UnsupportedRegister(f'Unsupported USB PHY command {value:#x}; only port-0 byte commands modeled')
@@ -1874,7 +1883,8 @@ class USBStartupControl:
                     phy_command_completion_immediate_assumed=self.phy_registers is not None,
                     phy_register_writes_modeled=self.function_control is not None,
                     phy_function_control=self.function_control.state() if self.function_control else None,
-                    phy_register_write_scope='Function Control aliases 0x04..0x06 only',
+                    phy_register_write_scope='Function Control aliases 0x04..0x06' + (', seeded vendor 0x30..0x3F plain writes' if self.phy_vendor_writes else ' only'),
+                    phy_vendor_writes=self.phy_vendor_history,
                     otgsc=self.otgsc.state() if self.otgsc else None,
                     mode_register=self.mode.state() if self.mode else None,
                     portsc=dict(control_fields_modeled=self.portsc_controls,

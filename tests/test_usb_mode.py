@@ -61,3 +61,27 @@ class USBPortscControlTests(unittest.TestCase):
         controller.write(0x184, 4, 0x80000000)
         with self.assertRaises(UnsupportedRegister):
             controller.read_portsc_masked(1 << 23)
+
+
+class USBPhyVendorWriteTests(unittest.TestCase):
+    @staticmethod
+    def command(controller, value):
+        controller.write(0x170, 4, value)
+        return controller.read(0x170, 4)
+
+    def test_seeded_vendor_register_read_modify_write(self):
+        controller = USBStartupControl(phy_registers={0x31: 0x00}, phy_vendor_writes=True)
+        self.assertEqual((self.command(controller, 0x40310000) >> 8) & 0xFF, 0)
+        self.command(controller, 0x6031000C)  # reset_controller: value | 0xC.
+        self.assertEqual((self.command(controller, 0x40310000) >> 8) & 0xFF, 0x0C)
+        self.assertEqual(controller.state()['phy_vendor_writes'], [dict(address=0x31, before=0, after=0x0C)])
+
+    def test_unseeded_or_non_vendor_writes_rejected(self):
+        controller = USBStartupControl(phy_registers={0x31: 0, 0x15: 0}, phy_vendor_writes=True)
+        for value in (0x6032000C, 0x6015000C):
+            with self.assertRaises(UnsupportedRegister):
+                controller.write(0x170, 4, value)
+        with self.assertRaises(UnsupportedRegister):
+            USBStartupControl(phy_registers={0x31: 0}).write(0x170, 4, 0x6031000C)
+        with self.assertRaises(ValueError):
+            USBStartupControl(phy_vendor_writes=True)
