@@ -1,0 +1,66 @@
+import unittest
+
+from emulator.devices import MDSPControl, UnsupportedRegister
+
+
+class MDSPControlTests(unittest.TestCase):
+    def test_hold_then_start_acknowledges_ready_word(self):
+        written = []
+        mdsp = MDSPControl(ack_value=1)
+        mdsp.memory_write = lambda address, data: written.append((address, data))
+        mdsp.write(0, 4, 3)
+        self.assertFalse(mdsp.start_pending)
+        mdsp.write(0, 4, 2)
+        self.assertTrue(mdsp.start_pending)
+        mdsp.service_start()
+        self.assertEqual(written, [(0x91200024, b'\x01\x00')])
+        self.assertFalse(mdsp.start_pending)
+        self.assertEqual(mdsp.state()['writes'], [3, 2])
+
+    def test_start_without_hold_or_ack_is_only_logged(self):
+        mdsp = MDSPControl(ack_value=1)
+        mdsp.write(0, 4, 2)  # no preceding download hold
+        self.assertFalse(mdsp.start_pending)
+        plain = MDSPControl()
+        plain.write(0, 4, 3)
+        plain.write(0, 4, 2)
+        self.assertFalse(plain.start_pending)
+        plain.service_start()  # nothing to do, no memory binding needed
+
+    def test_unknown_accesses_stop(self):
+        mdsp = MDSPControl(ack_value=1)
+        for offset, size, value in ((0, 4, 1), (8, 4, 0), (0, 2, 3)):
+            with self.assertRaises(UnsupportedRegister):
+                mdsp.write(offset, size, value)
+        with self.assertRaises(UnsupportedRegister):
+            mdsp.read(0, 4)
+        with self.assertRaises(ValueError):
+            MDSPControl(ack_value=0)
+
+    def test_mailbox_strobe_clears_flag_only_when_enabled(self):
+        memory = {0x912000B4: b'\x01\x00'}
+        mdsp = MDSPControl(ack_value=1, mailbox_ack=True)
+        mdsp.memory_read = lambda address, size: memory[address]
+        mdsp.memory_write = lambda address, data: memory.__setitem__(address, data)
+        mdsp.write(8, 4, 0x80020000)
+        self.assertTrue(mdsp.mailbox_pending)
+        mdsp.service_mailbox()
+        self.assertEqual(memory[0x912000B4], b'\x00\x00')
+        self.assertEqual(mdsp.state()['mailbox_events'], [dict(interrupt=0x80020000, flag_before=1)])
+        mdsp.write(8, 4, 0x00020000)  # no strobe bit: logged only
+        self.assertFalse(mdsp.mailbox_pending)
+        with self.assertRaises(UnsupportedRegister):
+            mdsp.write(8, 4, 0x80020001)  # low half not observed
+        with self.assertRaises(UnsupportedRegister):
+            MDSPControl(ack_value=1).write(8, 4, 0x80020000)  # mailbox model off
+
+    def test_missing_memory_binding_is_an_error(self):
+        mdsp = MDSPControl(ack_value=1)
+        mdsp.write(0, 4, 3)
+        mdsp.write(0, 4, 2)
+        with self.assertRaises(UnsupportedRegister):
+            mdsp.service_start()
+
+
+if __name__ == '__main__':
+    unittest.main()

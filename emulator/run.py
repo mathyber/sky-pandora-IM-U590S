@@ -20,7 +20,7 @@ from .firmware import Firmware
 from .diagnostics import (MEMFILL_ENTRY, memory_fill_snapshot, QDSP_READY_POLL,
                           qdsp_ready_snapshot, USB_TRACE_SITES, usb_context_snapshot)
 from .nand import reconstruct_mibib, load_pdl_payloads
-from .devices import (USBSecondaryCommand, USBStartupControl, SDCCController, QDSPControl, NANDController, ExternalCoPorts, UIMInitializationRegisters, I2CControllerRegisters, PMICRegisters, BbrxRegisters, RTR6285Registers, EarlyInterruptRegisters, SlowCounter, SecondaryGPIORegisters, SecondaryPICRegisters,
+from .devices import (USBSecondaryCommand, USBStartupControl, SDCCController, QDSPControl, MDSPControl, NANDController, ExternalCoPorts, UIMInitializationRegisters, I2CControllerRegisters, PMICRegisters, BbrxRegisters, RTR6285Registers, EarlyInterruptRegisters, SlowCounter, SecondaryGPIORegisters, SecondaryPICRegisters,
                       AuxiliaryClockInit, pic_source_location, ClockGateInit, ClockCGCRegisters, DMOVBusControl, MemoryRefreshRegisters, UnsupportedRegister)
 from .armv5 import enter_exception, enter_irq, effective_address, is_permanently_undefined
 from .bootinfo import BootInfo
@@ -32,7 +32,7 @@ DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
                     0x02DE71BC: 'AMSS terminal routine (inferred)'}
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None, usb2_capability=None, usb2_controller_reset=False, usb2_host_operational=False, usb2_portsc_status=None, usb_ahb_config=None, usb_phy_interface_control=None, usb_lpm_command_bits=False, uim_no_card=False, uim_status_word=None, i2c_tsc2007_result=None, rf_pdm_control_word=None, rtr6285_registers=None, sleepctl_status=None, observer=None, observer_every=1_000_000):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None, usb2_capability=None, usb2_controller_reset=False, usb2_host_operational=False, usb2_portsc_status=None, usb_ahb_config=None, usb_phy_interface_control=None, usb_lpm_command_bits=False, uim_no_card=False, uim_status_word=None, i2c_tsc2007_result=None, rf_pdm_control_word=None, rtr6285_registers=None, sleepctl_status=None, mdsp_control=False, mdsp_start_ack=None, mdsp_mailbox_ack=False, observer=None, observer_every=1_000_000):
     if usb_ahb_config and not usb_controller:
         raise ValueError('USB AHB config requires --usb-controller')
     if usb2_controller_reset and usb_secondary_command_word is None:
@@ -236,6 +236,9 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     if nand_pdl_payloads:
         nand_image = load_pdl_payloads(nand_image, firmware)
     qdsp = QDSPControl(qdsp_boot_handshake) if qdsp_control else None
+    if (mdsp_start_ack is not None or mdsp_mailbox_ack) and not mdsp_control:
+        raise ValueError('mDSP start/mailbox acknowledgement requires --mdsp-control')
+    mdsp = MDSPControl(mdsp_start_ack, mdsp_mailbox_ack) if mdsp_control else None
     usb = USBStartupControl(usb_phy_a68_bits, usb_phy_registers, usb_phy_function_control, usb_controller_reset, usb_otgsc_word, usb_mode_register, usb_portsc_controls, usb_phy_vendor_writes, usb_interrupt_mask, usb_caplength_byte, usb_hciversion_halfword, usb_hcsparams_word, usb_hwdevice_word, usb_portsc_status, usb_ahb_config, usb_phy_interface_control, usb_lpm_command_bits) if usb_controller else None
     usb_secondary = USBSecondaryCommand(usb_secondary_command_word, usb2_capability, usb2_controller_reset, usb2_host_operational, usb2_portsc_status) if usb_secondary_command_word is not None else None
     sdcc = SDCCController(sdcc_no_card) if sdcc_controller else None
@@ -491,7 +494,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
 
         uc.mmio_map(device.base, device.size, io_read, None, io_write, None)
 
-    for device in (usb_secondary, usb, sdcc, irq, nand, qdsp, counter, secondary_gpio, secondary_pic, auxiliary_clock, clock_gate, memory_refresh, dmov_bus, i2c_control, uim, external_co, *cgc_banks):
+    for device in (usb_secondary, usb, sdcc, irq, nand, qdsp, mdsp, counter, secondary_gpio, secondary_pic, auxiliary_clock, clock_gate, memory_refresh, dmov_bus, i2c_control, uim, external_co, *cgc_banks):
         if device:
             attach_device(device)
     if irq and irq.mddi_host:
@@ -546,6 +549,10 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
 
     def guest_bytes(address, size):
         return bytes(uc.mem_read(instruction_physical(address+i), 1)[0] for i in range(size))
+
+    if mdsp:
+        mdsp.memory_write = lambda address, data: uc.mem_write(address, data)
+        mdsp.memory_read = lambda address, size: bytes(uc.mem_read(address, size))
 
     if qdsp_boot_handshake:
         qdsp.boot_memory = (lambda address, size: bytes(uc.mem_read(address, size)),
@@ -668,6 +675,15 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             except (UcError, ValueError) as error:
                 report['stop'] = 'unsupported_qdsp_boot'
                 report['qdsp_boot_error'] = dict(pc=address, error=str(error))
+                engine.emu_stop()
+                return
+        if mdsp and (mdsp.start_pending or mdsp.mailbox_pending):
+            try:
+                mdsp.service_start()
+                mdsp.service_mailbox()
+            except (UcError, ValueError) as error:
+                report['stop'] = 'unsupported_mdsp_start'
+                report['mdsp_start_error'] = dict(pc=address, error=str(error))
                 engine.emu_stop()
                 return
         mddi_host = irq.mddi_host if irq else None
@@ -926,6 +942,12 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     if qdsp_boot_handshake:
         report['assumptions'].append('Experimental abstract QDSP boot completion: after reset/config/release, verified image 0 and shared word 0x7020402C, request 0xFFFF changes to 0 immediately; no DSP instructions, module commands or DSP interrupts executed')
         report['assumptions'].append('ARM-side control writes 0x80000A38/0x80000A3C from verified helper 0x00C030C4 are logged only; no readback or hardware effects modeled; register identity unknown')
+    if mdsp_control:
+        report['assumptions'].append('mDSP control word 0x91C00000: only word writes 3 (hold for download) and 2 (start) to +0 accepted and logged; meaning inferred from mdsp_fw_ctrl_func; DSP not executed; banks 0x91000000.. must be RAM')
+    if mdsp_mailbox_ack:
+        report['assumptions'].append('Experimental abstract mDSP mailbox: word writes to 0x91C00008 with low half zero are logged as ARM-to-DSP interrupts; with bit 31 set the DSP takes the command at once and mailbox flag 0x912000B4 (1) becomes 0; no DSP results or DSP-to-ARM interrupts')
+    if mdsp_start_ack is not None:
+        report['assumptions'].append(f'Experimental abstract mDSP start: after control 3 then 2, halfword 0x91200024 becomes {mdsp_start_ack:#x} immediately (firmware only tests non-zero); no DSP instructions, mailbox or interrupts')
     if qdsp_control:
         report['assumptions'].append('QDSP control window 0x70C00000: only word writes to +0/+0x10 accepted and logged; meaning unverified; DSP not executed')
     if i2c_tsc2007_result is not None:
@@ -1018,6 +1040,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['nand_controller'] = nand.state()
     if qdsp:
         report['qdsp_control'] = qdsp.state()
+    if mdsp:
+        report['mdsp_control'] = mdsp.state()
     if usb:
         report['usb_controller'] = usb.state()
         if usb_phy_a68_bits is not None:
@@ -1186,6 +1210,9 @@ def main():
     parser.add_argument('--usb-portsc-status', type=lambda v: int(v, 0), default=None, help='Explicit static PORTSC status bits outside 0xC1800000 for full HAL reads; requires --usb-portsc-controls')
     parser.add_argument('--usb-hwdevice-word', type=lambda v: int(v, 0), default=None, help='Explicit read-only HWDEVICE word at 0x8000200C (DC bit 0, DEVEP bits 5:1)')
     parser.add_argument('--usb-hcsparams-word', type=lambda v: int(v, 0), default=None, help='Explicit read-only HCSPARAMS word at 0x80002104; no port or companion-controller engine')
+    parser.add_argument('--mdsp-control', action='store_true', help='Modem DSP control word 0x91C00000 (writes 3/2 to +0 logged); DSP banks need --ram 0x91000000:0xC00000')
+    parser.add_argument('--mdsp-start-ack', type=lambda s: int(s, 0), default=None, help='Experimental non-zero halfword written to 0x91200024 after an mDSP 3->2 start')
+    parser.add_argument('--mdsp-mailbox-ack', action='store_true', help='Experimental: control +8 strobe (bit 31) makes the DSP clear mailbox flag 0x912000B4 at once')
     parser.add_argument('--qdsp-control', action='store_true', help='Log QDSP control word writes at 0x70C00000 (+0, +0x10); DSP memory itself needs --ram')
     parser.add_argument('--i2c-status-word', type=lambda v: int(v, 0), default=None, help='Unverified constant hardware I2C STATUS word at 0x80000A4C (0 = idle, no read data)')
     parser.add_argument('--trace-every', type=int, default=1, help='Decode one trace instruction in N; every guest instruction still executes and is counted; faults decoded on demand')
@@ -1218,7 +1245,7 @@ def main():
     regions = [tuple(int(v, 0) for v in item.split(':')) for item in args.ram]
     if any(len(region) != 2 for region in regions):
         parser.error('--ram requires ADDRESS:SIZE')
-    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode, args.mclk_initial_word, args.mclk_divider_bits, args.aux_clock94_bits, args.aux_clock90_bits, args.clock_inversion_word, args.cgc_initial_word, args.aux_clock04_bits, args.clock_a00_bit0, args.pic_control_bits, args.pic_trigger_word, args.mao_irq_word, args.dmov_clock_bits, args.dmov_bus_bits, args.dmov_debug_bit0, args.dmov_start_status_bits, args.timer_write_status_bit0, args.hw_misc_word, args.ssbi_busy_bit0, None if args.pmic_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.pmic_reg)}, args.pmic_fill, args.adie_a04_bits, None if args.bbrx_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.bbrx_reg)}, args.clock_reset_word, None if args.i2c_control_word is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.i2c_control_word)}, args.probe_idle_irq, args.probe_idle_irq_source, args.probe_idle_irq_count, args.probe_idle_irq_spacing, None if args.co_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.co_reg)}, args.hw_revision_word, None if args.mddi_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mddi_reg)}, None if args.mddi_client_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mddi_client_reg)}, None if args.gpio_input_bits is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.gpio_input_bits)}, None if args.mdp_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mdp_reg)}, None if args.mdp_debug_bus is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mdp_debug_bus)}, args.flash_type_bit0, args.nand_controller, args.nand_select_word, None if args.nand_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.nand_reg)}, args.nand_erased, args.nand_mibib_from_pdl, args.nand_pdl_payloads, args.trace_every, args.i2c_status_word, args.qdsp_control, args.mdsp_clocks_off, args.clock_reset_c_word, args.timer_irq, args.sdcc_controller, args.qdsp_boot_handshake, args.usb_controller, args.usb_phy_a68_bits, None if args.usb_phy_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.usb_phy_reg)}, args.usb_phy_function_control, args.usb_controller_reset, args.usb_secondary_command_word, args.usb_otgsc_word, args.usb_mode_register, args.usb_portsc_controls, args.usb_phy_vendor_writes, args.usb_interrupt_mask, args.usb_caplength_byte, args.usb_hciversion_halfword, args.usb_hcsparams_word, args.sdcc_no_card, args.usb_hwdevice_word, args.usb_portsc_status, None if args.usb2_cap is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.usb2_cap)}, args.usb2_controller_reset, args.usb2_host_operational, args.usb2_portsc_status, None if args.usb_ahb_config is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.usb_ahb_config)}, args.usb_phy_interface_control, args.usb_lpm_command_bits, args.uim_no_card, args.uim_status_word, args.i2c_tsc2007_result, args.rf_pdm_control_word, None if args.rtr6285_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.rtr6285_reg if item != 'none')}, args.sleepctl_status)
+    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode, args.mclk_initial_word, args.mclk_divider_bits, args.aux_clock94_bits, args.aux_clock90_bits, args.clock_inversion_word, args.cgc_initial_word, args.aux_clock04_bits, args.clock_a00_bit0, args.pic_control_bits, args.pic_trigger_word, args.mao_irq_word, args.dmov_clock_bits, args.dmov_bus_bits, args.dmov_debug_bit0, args.dmov_start_status_bits, args.timer_write_status_bit0, args.hw_misc_word, args.ssbi_busy_bit0, None if args.pmic_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.pmic_reg)}, args.pmic_fill, args.adie_a04_bits, None if args.bbrx_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.bbrx_reg)}, args.clock_reset_word, None if args.i2c_control_word is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.i2c_control_word)}, args.probe_idle_irq, args.probe_idle_irq_source, args.probe_idle_irq_count, args.probe_idle_irq_spacing, None if args.co_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.co_reg)}, args.hw_revision_word, None if args.mddi_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mddi_reg)}, None if args.mddi_client_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mddi_client_reg)}, None if args.gpio_input_bits is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.gpio_input_bits)}, None if args.mdp_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mdp_reg)}, None if args.mdp_debug_bus is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mdp_debug_bus)}, args.flash_type_bit0, args.nand_controller, args.nand_select_word, None if args.nand_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.nand_reg)}, args.nand_erased, args.nand_mibib_from_pdl, args.nand_pdl_payloads, args.trace_every, args.i2c_status_word, args.qdsp_control, args.mdsp_clocks_off, args.clock_reset_c_word, args.timer_irq, args.sdcc_controller, args.qdsp_boot_handshake, args.usb_controller, args.usb_phy_a68_bits, None if args.usb_phy_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.usb_phy_reg)}, args.usb_phy_function_control, args.usb_controller_reset, args.usb_secondary_command_word, args.usb_otgsc_word, args.usb_mode_register, args.usb_portsc_controls, args.usb_phy_vendor_writes, args.usb_interrupt_mask, args.usb_caplength_byte, args.usb_hciversion_halfword, args.usb_hcsparams_word, args.sdcc_no_card, args.usb_hwdevice_word, args.usb_portsc_status, None if args.usb2_cap is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.usb2_cap)}, args.usb2_controller_reset, args.usb2_host_operational, args.usb2_portsc_status, None if args.usb_ahb_config is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.usb_ahb_config)}, args.usb_phy_interface_control, args.usb_lpm_command_bits, args.uim_no_card, args.uim_status_word, args.i2c_tsc2007_result, args.rf_pdm_control_word, None if args.rtr6285_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.rtr6285_reg if item != 'none')}, args.sleepctl_status, args.mdsp_control, args.mdsp_start_ack, args.mdsp_mailbox_ack)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
     print(f"Stop: {result['stop']}; instructions: {result['instructions']}; PC: {result['registers']['pc']:#x}")

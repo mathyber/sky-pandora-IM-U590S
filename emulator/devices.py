@@ -2404,6 +2404,102 @@ class QDSPControl:
                             arm_control_effects_modeled=False) if self.boot_handshake else {}))
 
 
+class MDSPControl:
+    """Modem DSP control word at 0x91C00000 (virtual 0xFC900000), offset 0 only.
+
+    mdsp_fw_ctrl_func (0x01B819D0) writes 3 before an image download
+    (mdsp_pre_download_actions) and 2 from mdsp_start_image. The DSP banks
+    0x91000000..0x91BFFFFF are plain guest RAM (profile ram_regions).
+    Optional abstract start acknowledgement: after 3 then 2, the halfword
+    0x91200024 (virtual 0xFBF00024) that mdsp_download_dsp_image tests 500 ms
+    after the start becomes ack_value.
+
+    Word +8 is written with bit 31 plus a line bit from the image table
+    (mdsp_start_modules_on_dsp: 0x80020000) right after the ARM sets the
+    mailbox flag halfword 0x912000B4; read as an ARM-to-DSP interrupt. With
+    mailbox_ack the DSP is assumed to take the command at once and clear that
+    flag; results the DSP would return and DSP-to-ARM interrupts are not modeled.
+    """
+    base = 0x91C00000
+    size = 0x1000
+    READY_ADDRESS = 0x91200024
+    MAILBOX_FLAG = 0x912000B4
+    HOLD, RUN = 3, 2
+    INTERRUPT = 0x08
+    INTERRUPT_STROBE = 0x80000000
+
+    def __init__(self, ack_value=None, mailbox_ack=False):
+        if ack_value is not None and not 1 <= ack_value <= 0xFFFF:
+            raise ValueError('mDSP start acknowledgement must be a non-zero halfword')
+        self.ack_value = ack_value
+        self.mailbox_ack = mailbox_ack
+        self.interrupt_writes = []
+        self.mailbox_pending = False
+        self.memory_read = None
+        self.mailbox_events = []
+        self.word = None
+        self.writes = []
+        self.write_count = 0
+        self.held = False
+        self.start_pending = False
+        self.memory_write = None
+        self.start_events = []
+
+    def write(self, offset, size, value):
+        if (offset, size) == (self.INTERRUPT, 4) and self.mailbox_ack and value & 0xFFFF == 0:
+            if len(self.interrupt_writes) < 256:
+                self.interrupt_writes.append(value)
+            self.mailbox_pending = bool(value & self.INTERRUPT_STROBE)
+            return
+        if (offset, size) != (0, 4) or value not in (self.HOLD, self.RUN):
+            raise UnsupportedRegister(f'Unsupported mDSP control write {offset:#x}/{size} = {value:#x}')
+        if value == self.HOLD:
+            self.held = True
+        elif self.held:
+            self.held = False
+            self.start_pending = self.ack_value is not None
+        self.word = value
+        self.write_count += 1
+        if len(self.writes) < 256:
+            self.writes.append(value)
+
+    def read(self, offset, size):
+        raise UnsupportedRegister(f'Unknown mDSP control read {offset:#x}/{size}')
+
+    def service_start(self):
+        if not self.start_pending:
+            return
+        if self.memory_write is None:
+            raise UnsupportedRegister('mDSP start acknowledgement needs a guest memory binding')
+        self.memory_write(self.READY_ADDRESS, self.ack_value.to_bytes(2, 'little'))
+        self.start_pending = False
+        if len(self.start_events) < 64:
+            self.start_events.append(dict(address=self.READY_ADDRESS, value=self.ack_value))
+
+    def service_mailbox(self):
+        if not self.mailbox_pending:
+            return
+        if self.memory_read is None or self.memory_write is None:
+            raise UnsupportedRegister('mDSP mailbox model needs guest memory bindings')
+        before = int.from_bytes(self.memory_read(self.MAILBOX_FLAG, 2), 'little')
+        if before not in (0, 1):
+            raise UnsupportedRegister(f'Unknown mDSP mailbox flag {before:#x}')
+        if before:
+            self.memory_write(self.MAILBOX_FLAG, b'\0\0')
+        self.mailbox_pending = False
+        if len(self.mailbox_events) < 256:
+            self.mailbox_events.append(dict(interrupt=self.interrupt_writes[-1] if self.interrupt_writes else None,
+                                            flag_before=before))
+
+    def state(self):
+        return dict(word=self.word, writes=self.writes, write_count=self.write_count,
+                    start_ack_hypothesis=self.ack_value, start_events=self.start_events,
+                    mailbox_ack_hypothesis=self.mailbox_ack, interrupt_writes=self.interrupt_writes,
+                    mailbox_events=self.mailbox_events,
+                    dsp_execution_modeled=False, dsp_results_modeled=False,
+                    dsp_to_arm_interrupts_modeled=False)
+
+
 class I2CMasterWrites:
     """Passive log of WRITE_DATA words (0x80000A44) of the hardware I2C master.
 

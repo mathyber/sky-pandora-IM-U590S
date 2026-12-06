@@ -4,11 +4,11 @@ Every value here is an explicit hypothesis documented in docs/*_RU.md and repeat
 report['assumptions'] at run time; a profile only bundles them for convenient reuse.
 """
 
-# Latest full-boot profile (docs/GSM_L1_HW_INIT_RU.md): GSM L1 hardware init done, stops at mDSP image download.
+# Latest full-boot profile (docs/MDSP_START_RU.md): mDSP start/mailbox abstracted, stops at an audio (yamaha.c) ASSERT.
 FULL_BOOT = dict(
     limit=400_000_000,
     seconds=3000,
-    ram_regions=[(0x00100000, 0x00100000), (0x70000000, 0x00C00000)],
+    ram_regions=[(0x00100000, 0x00100000), (0x70000000, 0x00C00000), (0x91000000, 0x00C00000)],
     options=dict(
         early_irq=True, timer_setup=True, exceptions=True, slow_counter=True, bootinfo_ram=True,
         watchdog=True, diagnostics=True, boot_config=True, boot_pboot=True, boot_reset=True,
@@ -39,7 +39,7 @@ FULL_BOOT = dict(
         usb_phy_interface_control=0, usb_lpm_command_bits=True,
         uim_no_card=True, uim_status_word=0x0C, i2c_tsc2007_result=0,
         rf_pdm_control_word=0, rtr6285_registers={0x0E: 0x10, 0xE7: 0},
-        sleepctl_status=1,
+        sleepctl_status=1, mdsp_control=True, mdsp_start_ack=1, mdsp_mailbox_ack=True,
         usb2_capability={0x100: 0x40, 0x102: 0x0100, 0x104: 0x00010011, 0x108: 0x6},
         usb2_controller_reset=True, usb2_host_operational=True, usb2_portsc_status=0,
     ),

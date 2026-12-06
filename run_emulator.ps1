@@ -42,6 +42,9 @@ param(
     [Nullable[long]]$RfPdmControlWord = $null,
     [string[]]$Rtr6285Reg = $null,
     [Nullable[long]]$SleepctlStatus = $null,
+    [switch]$MdspControl,
+    [Nullable[int]]$MdspStartAck = $null,
+    [switch]$MdspMailboxAck,
     [switch]$UsbPhyVendorWrites,
     [switch]$SdccController,
     [switch]$SdccNoCard,
@@ -299,6 +302,16 @@ try {
     }
     if ($null -ne $MdspClocksOff) {
         $clockArgs += @("--mdsp-clocks-off", "$MdspClocksOff")
+    }
+    if ($MdspControl) {
+        # mDSP control word plus DSP banks 0x91000000..0x91BFFFFF as plain RAM (hypothesis).
+        $clockArgs += @("--mdsp-control", "--ram", "0x91000000:0xC00000")
+    }
+    if ($MdspMailboxAck) {
+        $clockArgs += @("--mdsp-mailbox-ack")
+    }
+    if ($null -ne $MdspStartAck) {
+        $clockArgs += @("--mdsp-start-ack", "$MdspStartAck")
     }
     if ($QdspControl) {
         # Control-word log plus DSP memory 0x70000000..0x70BFFFFF as plain RAM (hypothesis).
