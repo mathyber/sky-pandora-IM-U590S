@@ -88,3 +88,21 @@ class USBPhyVendorWriteTests(unittest.TestCase):
             USBStartupControl(phy_registers={0x31: 0}).write(0x170, 4, 0x6031000C)
         with self.assertRaises(ValueError):
             USBStartupControl(phy_vendor_writes=True)
+
+
+class USBHWDeviceTests(unittest.TestCase):
+    def test_explicit_hwdevice_word_read_only(self):
+        controller = USBStartupControl(hwdevice_word=0x21)
+        value = controller.read(0x00C, 4)
+        self.assertEqual(((value << 26) & 0xFFFFFFFF) >> 27 << 1, 32)  # tdi_4x_attach formula.
+        state = controller.state()['hwdevice']
+        self.assertEqual((state['device_endpoints'], state['device_capable'], state['reads']), (16, True, 1))
+        with self.assertRaises(UnsupportedRegister):
+            controller.read(0x00C, 2)
+        with self.assertRaises(UnsupportedRegister):
+            controller.write(0x00C, 4, 0x21)
+        with self.assertRaises(UnsupportedRegister):
+            USBStartupControl().read(0x00C, 4)
+        for bad in (-1, 0x40, 0x100):
+            with self.assertRaises(ValueError):
+                USBStartupControl(hwdevice_word=bad)

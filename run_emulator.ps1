@@ -16,6 +16,8 @@ param(
     [ValidateRange(0, 65535)]
     [Nullable[int]]$UsbHciversionHalfword = $null,
     [Nullable[uint32]]$UsbHcsparamsWord = $null,
+    [ValidateRange(0, 63)]
+    [Nullable[int]]$UsbHwdeviceWord = $null,
     [ValidateRange(0, 31)]
     [Nullable[int]]$UsbPhyA68Bits = $null,
     [string[]]$UsbPhyReg = @(),
@@ -193,6 +195,9 @@ try {
     }
     if ($null -ne $UsbHciversionHalfword) {
         $clockArgs += @("--usb-hciversion-halfword", "$UsbHciversionHalfword")
+    }
+    if ($null -ne $UsbHwdeviceWord) {
+        $clockArgs += @("--usb-hwdevice-word", "$UsbHwdeviceWord")
     }
     if ($null -ne $UsbHcsparamsWord) {
         $clockArgs += @("--usb-hcsparams-word", "$UsbHcsparamsWord")

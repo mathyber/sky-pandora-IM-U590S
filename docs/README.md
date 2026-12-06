@@ -1,5 +1,6 @@
 # Новые результаты исследования IM-U590S
 
+- [USB: HWDEVICE и число endpoints device-контроллера](USB_HWDEVICE_RU.md).
 - [SDCC: пустой слот, команды завершаются timeout](SDCC_NO_CARD_RU.md).
 - [USB: HCSPARAMS и структурные параметры портов](USB_HCSPARAMS_RU.md).
 - [USB: половина слова HCIVERSION и версия ядра](USB_HCIVERSION_RU.md).
