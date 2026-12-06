@@ -1733,7 +1733,11 @@ class USBSecondaryCommand:
     # List base registers: reserved low bits are ignored by EHCI hardware, so they are not stored.
     HOST_LIST_BASES = {0x154: 0xFFFFF000, 0x158: 0xFFFFFFE0}
 
-    def __init__(self, initial_word, capability=None, controller_reset=False, host_operational=False):
+    PORTSC_WRITABLE = 0xC1F0D000  # PTS, PFSC, PHCD, WKOC/WKDS/WKCN, PIC, PP
+    PORTSC_W1C = 0x2A              # CSC, PEC, OCC acknowledgements (no events are generated)
+
+    def __init__(self, initial_word, capability=None, controller_reset=False, host_operational=False,
+                 portsc_status=None):
         if not isinstance(initial_word, int) or not 0 <= initial_word <= 0xFFFFFFFF:
             raise ValueError('Secondary USB command seed must be an explicit 32-bit word')
         capability = dict(capability or {})
@@ -1747,6 +1751,14 @@ class USBSecondaryCommand:
         if host_operational and not controller_reset:
             raise ValueError('Second-core host registers require the reset acknowledgement model')
         self.host_operational = host_operational
+        if portsc_status is not None and (not host_operational or not isinstance(portsc_status, int)
+                                          or not 0 <= portsc_status <= 0xFFFFFFFF
+                                          or portsc_status & (self.PORTSC_WRITABLE | self.PORTSC_W1C)):
+            raise ValueError('Second-core PORTSC status needs host registers and must avoid writable/W1C bits')
+        self.portsc_status = portsc_status
+        self.portsc_controls = None
+        self.portsc_writes = []
+        self.portsc_reads = 0
         from .usb_phy import USBModeRegister
         self.mode = USBModeRegister() if host_operational else None
         self.host_registers = {}
@@ -1765,6 +1777,9 @@ class USBSecondaryCommand:
             self.capability_reads[offset] += 1
             return self.capability[offset]
         if self.host_operational and size == 4 and pc == self.HAL_READ32:
+            if offset == 0x184 and self.portsc_status is not None and self.portsc_controls is not None:
+                self.portsc_reads += 1
+                return self.portsc_controls | self.portsc_status
             if offset == 0x144:
                 # USBSTS: only HCHalted, derived from Run/Stop; no schedule, port or interrupt events.
                 self.status_reads += 1
@@ -1784,9 +1799,21 @@ class USBSecondaryCommand:
         return self.word
 
     def write(self, offset, size, value, pc):
-        if (offset, size, value, pc) == (0x184, 4, 0xC1000000, 0x01B0870C):
+        if (offset, size, value, pc) == (0x184, 4, 0xC1000000, 0x01B0870C) and self.portsc_controls is None:
             if len(self.port_setup_writes) < 64:
                 self.port_setup_writes.append(value)
+            if self.portsc_status is not None:
+                self.portsc_controls = value & self.PORTSC_WRITABLE
+            return
+        if self.portsc_status is not None and (offset, size, pc) == (0x184, 4, self.HAL_WRITE32):
+            if self.portsc_controls is None or value & ~(self.PORTSC_WRITABLE | self.PORTSC_W1C | 0x4):
+                raise UnsupportedRegister(f'Unsupported second-core PORTSC write {value:#x}')
+            if value & 0x4 and not self.portsc_status & 0x4:
+                raise UnsupportedRegister('Second-core PORTSC port enable cannot be set by software')
+            before = self.portsc_controls | self.portsc_status
+            self.portsc_controls = value & self.PORTSC_WRITABLE
+            if len(self.portsc_writes) < 64:
+                self.portsc_writes.append(dict(value=value, before=before, after=self.portsc_controls | self.portsc_status))
             return
         if self.host_operational and size == 4 and pc == self.HAL_WRITE32 and offset != 0x140:
             if offset == 0x1A8:
@@ -1845,7 +1872,10 @@ class USBSecondaryCommand:
                                           writes=self.host_writes, status_reads=self.status_reads,
                                           hchalted_from_run_stop=self.host_operational,
                                           schedule_execution_modeled=False, port_events_modeled=False,
-                                          irq_delivery_modeled=False))
+                                          irq_delivery_modeled=False),
+                    portsc=dict(status_hypothesis=self.portsc_status, controls=self.portsc_controls,
+                                reads=self.portsc_reads, writes=self.portsc_writes,
+                                connect_events_modeled=False, port_reset_modeled=False))
 
 
 class USBStartupControl:

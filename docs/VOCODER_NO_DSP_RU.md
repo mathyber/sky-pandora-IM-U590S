@@ -59,3 +59,5 @@ voc_state_error_recovery → voc_state_shutdown_due_to_error
 
 USB host второго ядра опрашивает свой порт: `ehci_do_port_change` из
 `root_hub_ctrl_start` читает PORTSC второго ядра (`0x80003184`) обычным HAL.
+
+Продолжение: [порт второго ядра](USB_SECOND_PORT_RU.md).

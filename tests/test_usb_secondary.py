@@ -119,3 +119,19 @@ class USBSecondHostCoreTests(unittest.TestCase):
     def test_host_registers_require_reset_model(self):
         with self.assertRaises(ValueError):
             USBSecondaryCommand(0, host_operational=True)
+
+
+class USBSecondPortTests(unittest.TestCase):
+    def test_empty_port_power_on_and_w1c_acknowledgement(self):
+        device = USBSecondaryCommand(0, controller_reset=True, host_operational=True, portsc_status=0)
+        device.write(0x184, 4, 0xC1000000, 0x1B0870C)  # Captured early port setup (PTS=3, PFSC).
+        self.assertEqual(device.read(0x184, 4, 0x1B086D6), 0xC1000000)
+        device.write(0x184, 4, 0xC1001000, 0x1B0870C)  # SetPortFeature(PORT_POWER)
+        device.write(0x184, 4, 0xC100102A, 0x1B0870C)  # W1C acknowledgements: nothing to clear
+        self.assertEqual(device.read(0x184, 4, 0x1B086D6), 0xC1001000)
+        for value in (0xC1001100, 0xC1001004, 0xC1001080):  # Port reset, enable, suspend
+            with self.assertRaises(UnsupportedRegister):
+                device.write(0x184, 4, value, 0x1B0870C)
+        for status in (0x1000, 0x2):
+            with self.assertRaises(ValueError):
+                USBSecondaryCommand(0, controller_reset=True, host_operational=True, portsc_status=status)

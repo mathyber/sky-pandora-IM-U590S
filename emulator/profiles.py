@@ -4,7 +4,7 @@ Every value here is an explicit hypothesis documented in docs/*_RU.md and repeat
 report['assumptions'] at run time; a profile only bundles them for convenient reuse.
 """
 
-# Latest full-boot profile (docs/USB_SECOND_CORE_RU.md): passes both USB cores, stops in vocoder shutdown.
+# Latest full-boot profile (docs/USB_SECOND_PORT_RU.md): empty host port, stops in USB perf boost.
 FULL_BOOT = dict(
     limit=400_000_000,
     seconds=3000,
@@ -37,7 +37,7 @@ FULL_BOOT = dict(
         usb_caplength_byte=0x40, usb_hciversion_halfword=0x0100, usb_hcsparams_word=0x00010011,
         usb_hwdevice_word=0x21,
         usb2_capability={0x100: 0x40, 0x102: 0x0100, 0x104: 0x00010011, 0x108: 0x6},
-        usb2_controller_reset=True, usb2_host_operational=True,
+        usb2_controller_reset=True, usb2_host_operational=True, usb2_portsc_status=0,
     ),
 )
 
