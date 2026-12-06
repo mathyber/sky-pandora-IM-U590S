@@ -10,6 +10,9 @@ param(
     [Nullable[long]]$ClockResetCWord = $null,
     [switch]$QdspBootHandshake,
     [switch]$UsbController,
+    [switch]$UsbInterruptMask,
+    [ValidateRange(4, 252)]
+    [Nullable[int]]$UsbCaplengthByte = $null,
     [ValidateRange(0, 31)]
     [Nullable[int]]$UsbPhyA68Bits = $null,
     [string[]]$UsbPhyReg = @(),
@@ -177,6 +180,12 @@ try {
     }
     if ($UsbController) {
         $clockArgs += "--usb-controller"
+    }
+    if ($UsbInterruptMask) {
+        $clockArgs += "--usb-interrupt-mask"
+    }
+    if ($null -ne $UsbCaplengthByte) {
+        $clockArgs += @("--usb-caplength-byte", "$UsbCaplengthByte")
     }
     if ($null -ne $UsbPhyA68Bits) {
         $clockArgs += @("--usb-phy-a68-bits", "$UsbPhyA68Bits")

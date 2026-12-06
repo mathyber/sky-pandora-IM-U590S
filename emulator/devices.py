@@ -1744,7 +1744,7 @@ class USBStartupControl:
     size = 0x1000
     PORTSC_CONTROL_MASK = 0xC1800000  # PTS[31:30], PFSC 24, PHCD 23: software-written fields.
 
-    def __init__(self, phy_a68_bits=None, phy_registers=None, phy_function_control=None, controller_reset=False, otgsc_word=None, mode_register=False, portsc_controls=False, phy_vendor_writes=False):
+    def __init__(self, phy_a68_bits=None, phy_registers=None, phy_function_control=None, controller_reset=False, otgsc_word=None, mode_register=False, portsc_controls=False, phy_vendor_writes=False, interrupt_mask=False, caplength_byte=None):
         if phy_a68_bits is not None and not 0 <= phy_a68_bits <= 0x1F:
             raise ValueError('USB PHY A68 preserved bits must fit 0x1F')
         self.write_count = 0
@@ -1756,9 +1756,14 @@ class USBStartupControl:
         if phy_registers is not None and any(not 0 <= a <= 0xFF or not 0 <= v <= 0xFF
                                              for a, v in phy_registers.items()):
             raise ValueError('USB PHY register hypotheses require byte addresses/values')
-        from .usb_phy import ULPIFunctionControl, USBModeRegister, USBOTGStatus
+        from .usb_phy import ULPIFunctionControl, USBModeRegister, USBOTGStatus, USBInterruptMask
         self.otgsc = USBOTGStatus(otgsc_word) if otgsc_word is not None else None
         self.mode = USBModeRegister() if mode_register else None
+        self.interrupt_mask = USBInterruptMask() if interrupt_mask else None
+        if caplength_byte is not None and (not 4 <= caplength_byte <= 0xFC or caplength_byte & 3):
+            raise ValueError('USB CAPLENGTH must be a positive DWORD-aligned byte')
+        self.caplength_byte = caplength_byte
+        self.caplength_reads = 0
         self.portsc_controls = portsc_controls
         if phy_vendor_writes and phy_registers is None:
             raise ValueError('PHY vendor writes require explicit --usb-phy-reg seeds')
@@ -1772,6 +1777,7 @@ class USBStartupControl:
             raise ValueError('ULPI Function Control aliases conflict with explicit PHY register seeds')
         self.phy_registers = (None if phy_registers is None and self.function_control is None
                               else dict(phy_registers or {}))
+        self.phy_register_seeds = None if self.phy_registers is None else dict(self.phy_registers)
         self.viewport_word = None
         self.viewport_reads = 0
         self.viewport_events = []
@@ -1796,13 +1802,17 @@ class USBStartupControl:
             self.phy_a68_writes.append(value)
 
     def write(self, offset, size, value):
-        if (offset, size) == (0x1A4, 4) and self.otgsc is not None:
+        if (offset, size) == (0x148, 4) and self.interrupt_mask is not None:
+            self.interrupt_mask.write(value)
+        elif (offset, size) == (0x1A4, 4) and self.otgsc is not None:
             self.otgsc.write(value)
         elif (offset, size) == (0x1A8, 4) and self.mode is not None:
             self.mode.write(value)
         elif (offset, size, value) == (0x140, 4, 2) and self.controller_reset:
             if self.reset_busy_reads_left:
                 raise UnsupportedRegister('USB reset requested again while reset is pending')
+            if self.interrupt_mask is not None:
+                self.interrupt_mask.invalidate()
             self.reset_requested = True
             self.reset_busy_reads_left = 1
             self.reset_write_count += 1
@@ -1855,6 +1865,11 @@ class USBStartupControl:
         return self.portsc_control_word
 
     def read(self, offset, size):
+        if (offset, size) == (0x100, 1) and self.caplength_byte is not None:
+            self.caplength_reads += 1
+            return self.caplength_byte
+        if (offset, size) == (0x148, 4) and self.interrupt_mask is not None:
+            return self.interrupt_mask.read()
         if (offset, size) == (0x1A4, 4) and self.otgsc is not None:
             return self.otgsc.read()
         if (offset, size) == (0x1A8, 4) and self.mode is not None:
@@ -1878,14 +1893,18 @@ class USBStartupControl:
                                  word=self.phy_a68_word, reads=self.phy_a68_reads,
                                  writes=self.phy_a68_writes, upper_bits_discarded=True,
                                  control_word_readback_modeled=self.phy_a68_bits is not None),
-                    phy_registers_hypothesis=self.phy_registers,
+                    phy_registers_hypothesis=self.phy_register_seeds,
+                    phy_register_values=self.phy_registers,
                     viewport_events=self.viewport_events, viewport_reads=self.viewport_reads,
                     phy_command_completion_immediate_assumed=self.phy_registers is not None,
-                    phy_register_writes_modeled=self.function_control is not None,
+                    phy_register_writes_modeled=self.function_control is not None or self.phy_vendor_writes,
                     phy_function_control=self.function_control.state() if self.function_control else None,
                     phy_register_write_scope='Function Control aliases 0x04..0x06' + (', seeded vendor 0x30..0x3F plain writes' if self.phy_vendor_writes else ' only'),
                     phy_vendor_writes=self.phy_vendor_history,
                     otgsc=self.otgsc.state() if self.otgsc else None,
+                    interrupt_mask=self.interrupt_mask.state() if self.interrupt_mask else None,
+                    capability_header=dict(caplength_byte_hypothesis=self.caplength_byte,
+                        reads=self.caplength_reads, other_capability_registers_modeled=False),
                     mode_register=self.mode.state() if self.mode else None,
                     portsc=dict(control_fields_modeled=self.portsc_controls,
                                 control_word=self.portsc_control_word,

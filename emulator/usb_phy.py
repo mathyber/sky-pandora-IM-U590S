@@ -46,6 +46,39 @@ class USBOTGStatus:
                     timer_toggle_modeled=False, physical_control_effects_modeled=False)
 
 
+class USBInterruptMask:
+    """Low USBINTR enable bits only; no events or IRQ delivery are synthesized."""
+    MASK = 0x1FF
+
+    def __init__(self):
+        self.word = None
+        self.reads = 0
+        self.writes = []
+
+    def read(self):
+        if self.word is None:
+            raise UnsupportedRegister('USBINTR read before guest write; reset value unknown')
+        self.reads += 1
+        return self.word
+
+    def write(self, value):
+        if not 0 <= value <= self.MASK:
+            raise UnsupportedRegister(f'Unsupported USBINTR enable mask {value:#x}')
+        self.word = value
+        if len(self.writes) < 64:
+            self.writes.append(value)
+
+    def state(self):
+        return dict(word=self.word, reads=self.reads, writes=self.writes,
+                    supported_mask=self.MASK, reset_value_modeled=False,
+                    irq_delivery_modeled=False, events_generated=False)
+
+    def invalidate(self):
+        # A controller reset must not leave an old software mask readable as current.
+        # Its reset value remains unknown until another guest write.
+        self.word = None
+
+
 class USBModeRegister:
     """Write-then-readback USBMODE (+0x1A8) subset; no reset value is invented."""
     MASK = 0x3F  # CM[1:0], ES, SLOM, SDIS, VBPS in the common layout.

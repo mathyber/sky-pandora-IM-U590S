@@ -1,5 +1,7 @@
 # Новые результаты исследования IM-U590S
 
+- [USB: байт CAPLENGTH и capability-заголовок](USB_CAPABILITY_HEADER_RU.md).
+- [USB: сохраняемая маска прерываний USBINTR](USB_INTERRUPT_MASK_RU.md).
 - [USB: слово USBMODE и режим device](USB_MODE_RU.md).
 - [USB: OTG status/control и профиль без подключённого host](USB_OTGSC_RU.md).
 - [Второй USB-контроллер: слово 0x80003140](USB_SECONDARY_COMMAND_RU.md).

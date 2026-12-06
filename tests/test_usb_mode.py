@@ -75,6 +75,9 @@ class USBPhyVendorWriteTests(unittest.TestCase):
         self.command(controller, 0x6031000C)  # reset_controller: value | 0xC.
         self.assertEqual((self.command(controller, 0x40310000) >> 8) & 0xFF, 0x0C)
         self.assertEqual(controller.state()['phy_vendor_writes'], [dict(address=0x31, before=0, after=0x0C)])
+        self.assertEqual(controller.state()['phy_registers_hypothesis'][0x31], 0)
+        self.assertEqual(controller.state()['phy_register_values'][0x31], 0x0C)
+        self.assertTrue(controller.state()['phy_register_writes_modeled'])
 
     def test_unseeded_or_non_vendor_writes_rejected(self):
         controller = USBStartupControl(phy_registers={0x31: 0, 0x15: 0}, phy_vendor_writes=True)

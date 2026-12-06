@@ -1,5 +1,7 @@
 # USB: слово USBMODE по адресу 0x800021A8
 
+Продолжение: [маска разрешений USB-прерываний](USB_INTERRUPT_MASK_RU.md).
+
 Дата: 6 декабря 2026 года. Продолжение [OTG status/control](USB_OTGSC_RU.md).
 
 ## Наблюдение
