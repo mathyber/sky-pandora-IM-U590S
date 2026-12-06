@@ -18,6 +18,7 @@ param(
     [switch]$UsbControllerReset,
     [Nullable[uint32]]$UsbSecondaryCommandWord = $null,
     [Nullable[uint32]]$UsbOtgscWord = $null,
+    [switch]$UsbModeRegister,
     [switch]$SdccController,
     [switch]$TimerIrq,
     [string]$Out = "analysis/early-boot.json",
@@ -192,6 +193,9 @@ try {
     }
     if ($null -ne $UsbOtgscWord) {
         $clockArgs += @("--usb-otgsc-word", "$UsbOtgscWord")
+    }
+    if ($UsbModeRegister) {
+        $clockArgs += "--usb-mode-register"
     }
     if ($SdccController) {
         $clockArgs += "--sdcc-controller"

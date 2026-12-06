@@ -1743,7 +1743,7 @@ class USBStartupControl:
     base = 0x80002000
     size = 0x1000
 
-    def __init__(self, phy_a68_bits=None, phy_registers=None, phy_function_control=None, controller_reset=False, otgsc_word=None):
+    def __init__(self, phy_a68_bits=None, phy_registers=None, phy_function_control=None, controller_reset=False, otgsc_word=None, mode_register=False):
         if phy_a68_bits is not None and not 0 <= phy_a68_bits <= 0x1F:
             raise ValueError('USB PHY A68 preserved bits must fit 0x1F')
         self.write_count = 0
@@ -1755,8 +1755,9 @@ class USBStartupControl:
         if phy_registers is not None and any(not 0 <= a <= 0xFF or not 0 <= v <= 0xFF
                                              for a, v in phy_registers.items()):
             raise ValueError('USB PHY register hypotheses require byte addresses/values')
-        from .usb_phy import ULPIFunctionControl, USBOTGStatus
+        from .usb_phy import ULPIFunctionControl, USBModeRegister, USBOTGStatus
         self.otgsc = USBOTGStatus(otgsc_word) if otgsc_word is not None else None
+        self.mode = USBModeRegister() if mode_register else None
         self.function_control = (ULPIFunctionControl(phy_function_control)
                                  if phy_function_control is not None else None)
         if self.function_control and phy_registers is not None and any(a in phy_registers for a in (4, 5, 6)):
@@ -1789,6 +1790,8 @@ class USBStartupControl:
     def write(self, offset, size, value):
         if (offset, size) == (0x1A4, 4) and self.otgsc is not None:
             self.otgsc.write(value)
+        elif (offset, size) == (0x1A8, 4) and self.mode is not None:
+            self.mode.write(value)
         elif (offset, size, value) == (0x140, 4, 2) and self.controller_reset:
             if self.reset_busy_reads_left:
                 raise UnsupportedRegister('USB reset requested again while reset is pending')
@@ -1829,6 +1832,8 @@ class USBStartupControl:
     def read(self, offset, size):
         if (offset, size) == (0x1A4, 4) and self.otgsc is not None:
             return self.otgsc.read()
+        if (offset, size) == (0x1A8, 4) and self.mode is not None:
+            return self.mode.read()
         if (offset, size) == (0x140, 4) and self.controller_reset and self.reset_requested:
             self.reset_poll_reads += 1
             if self.reset_busy_reads_left:
@@ -1855,6 +1860,7 @@ class USBStartupControl:
                     phy_function_control=self.function_control.state() if self.function_control else None,
                     phy_register_write_scope='Function Control aliases 0x04..0x06 only',
                     otgsc=self.otgsc.state() if self.otgsc else None,
+                    mode_register=self.mode.state() if self.mode else None,
                     controller_reset=dict(ack_modeled=self.controller_reset,
                         requests=self.reset_write_count, poll_reads=self.reset_poll_reads,
                         busy_reads_left=self.reset_busy_reads_left,

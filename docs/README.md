@@ -1,5 +1,6 @@
 # Новые результаты исследования IM-U590S
 
+- [USB: слово USBMODE и режим device](USB_MODE_RU.md).
 - [USB: OTG status/control и профиль без подключённого host](USB_OTGSC_RU.md).
 - [Второй USB-контроллер: слово 0x80003140](USB_SECONDARY_COMMAND_RU.md).
 - [USB: подтверждение сброса контроллера](USB_CONTROLLER_RESET_RU.md).

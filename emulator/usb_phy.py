@@ -46,6 +46,35 @@ class USBOTGStatus:
                     timer_toggle_modeled=False, physical_control_effects_modeled=False)
 
 
+class USBModeRegister:
+    """Write-then-readback USBMODE (+0x1A8) subset; no reset value is invented."""
+    MASK = 0x3F  # CM[1:0], ES, SLOM, SDIS, VBPS in the common layout.
+    MODES = {0: 'idle', 2: 'device', 3: 'host'}
+
+    def __init__(self):
+        self.word = None
+        self.reads = 0
+        self.writes = []
+
+    def read(self):
+        if self.word is None:
+            raise UnsupportedRegister('USBMODE read before any guest write; reset value unknown')
+        self.reads += 1
+        return self.word
+
+    def write(self, value):
+        if not 0 <= value <= 0xFFFFFFFF or value & ~self.MASK or value & 3 not in self.MODES:
+            raise UnsupportedRegister(f'Unsupported USBMODE write {value:#x}')
+        self.word = value
+        if len(self.writes) < 64:
+            self.writes.append(value)
+
+    def state(self):
+        return dict(word=self.word, controller_mode=None if self.word is None else self.MODES[self.word & 3],
+                    reads=self.reads, writes=self.writes, reset_value_modeled=False,
+                    mode_effects_modeled=False)
+
+
 class ULPIFunctionControl:
     addresses = (0x04, 0x05, 0x06)
 
