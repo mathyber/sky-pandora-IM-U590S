@@ -1762,7 +1762,7 @@ class USBStartupControl:
     size = 0x1000
     PORTSC_CONTROL_MASK = 0xC1800000  # PTS[31:30], PFSC 24, PHCD 23: software-written fields.
 
-    def __init__(self, phy_a68_bits=None, phy_registers=None, phy_function_control=None, controller_reset=False, otgsc_word=None, mode_register=False, portsc_controls=False, phy_vendor_writes=False, interrupt_mask=False, caplength_byte=None, hciversion_halfword=None, hcsparams_word=None, hwdevice_word=None):
+    def __init__(self, phy_a68_bits=None, phy_registers=None, phy_function_control=None, controller_reset=False, otgsc_word=None, mode_register=False, portsc_controls=False, phy_vendor_writes=False, interrupt_mask=False, caplength_byte=None, hciversion_halfword=None, hcsparams_word=None, hwdevice_word=None, portsc_status=None):
         if phy_a68_bits is not None and not 0 <= phy_a68_bits <= 0x1F:
             raise ValueError('USB PHY A68 preserved bits must fit 0x1F')
         self.write_count = 0
@@ -1798,6 +1798,12 @@ class USBStartupControl:
         self.hwdevice_word = hwdevice_word
         self.hwdevice_reads = 0
         self.portsc_controls = portsc_controls
+        if portsc_status is not None and (not portsc_controls or not isinstance(portsc_status, int)
+                                          or not 0 <= portsc_status <= 0xFFFFFFFF
+                                          or portsc_status & self.PORTSC_CONTROL_MASK):
+            raise ValueError('PORTSC status seed requires control model and must exclude PTS/PFSC/PHCD')
+        self.portsc_status = portsc_status
+        self.portsc_full_reads = 0
         if phy_vendor_writes and phy_registers is None:
             raise ValueError('PHY vendor writes require explicit --usb-phy-reg seeds')
         self.phy_vendor_writes = phy_vendor_writes
@@ -1898,6 +1904,11 @@ class USBStartupControl:
         return self.portsc_control_word
 
     def read(self, offset, size):
+        if (offset, size) == (0x184, 4) and self.portsc_status is not None:
+            if self.portsc_control_word is None:
+                raise UnsupportedRegister('PORTSC full read before control fields were written')
+            self.portsc_full_reads += 1
+            return self.portsc_control_word | self.portsc_status
         if (offset, size) == (0x00C, 4) and self.hwdevice_word is not None:
             self.hwdevice_reads += 1
             return self.hwdevice_word
@@ -1958,8 +1969,11 @@ class USBStartupControl:
                     portsc=dict(control_fields_modeled=self.portsc_controls,
                                 control_word=self.portsc_control_word,
                                 masked_reads=self.portsc_masked_reads,
-                                port_status_bits_modeled=False,
-                                controller_reset_preserves_controls_assumed=self.portsc_controls),
+                                port_status_bits_modeled=self.portsc_status is not None,
+                                controller_reset_preserves_controls_assumed=self.portsc_controls,
+                                status_bits_hypothesis=self.portsc_status,
+                                full_reads=self.portsc_full_reads,
+                                status_transitions_modeled=False),
                     controller_reset=dict(ack_modeled=self.controller_reset,
                         requests=self.reset_write_count, poll_reads=self.reset_poll_reads,
                         busy_reads_left=self.reset_busy_reads_left,

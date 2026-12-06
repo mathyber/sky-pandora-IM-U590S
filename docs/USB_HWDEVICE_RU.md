@@ -68,3 +68,5 @@ Linux-заголовке MSM `msm_hsusb_hw.h`. Извлечение битов 5
 (B-session-end = 1, VBUS отсутствует).
 
 `guest_diagnostics` пуст, 2668 видеопакетов, экран прежний.
+
+Продолжение: [статус PORTSC](USB_PORTSC_STATUS_RU.md).

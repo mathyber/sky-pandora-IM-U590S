@@ -1,5 +1,6 @@
 # Новые результаты исследования IM-U590S
 
+- [USB: статус порта PORTSC и «кабель не подключён»](USB_PORTSC_STATUS_RU.md).
 - [USB: HWDEVICE и число endpoints device-контроллера](USB_HWDEVICE_RU.md).
 - [SDCC: пустой слот, команды завершаются timeout](SDCC_NO_CARD_RU.md).
 - [USB: HCSPARAMS и структурные параметры портов](USB_HCSPARAMS_RU.md).

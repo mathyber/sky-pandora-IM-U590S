@@ -28,6 +28,7 @@ param(
     [Nullable[uint32]]$UsbOtgscWord = $null,
     [switch]$UsbModeRegister,
     [switch]$UsbPortscControls,
+    [Nullable[uint32]]$UsbPortscStatus = $null,
     [switch]$UsbPhyVendorWrites,
     [switch]$SdccController,
     [switch]$SdccNoCard,
@@ -225,6 +226,9 @@ try {
     }
     if ($UsbPortscControls) {
         $clockArgs += "--usb-portsc-controls"
+    }
+    if ($null -ne $UsbPortscStatus) {
+        $clockArgs += @("--usb-portsc-status", "$UsbPortscStatus")
     }
     if ($UsbModeRegister) {
         $clockArgs += "--usb-mode-register"

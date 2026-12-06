@@ -106,3 +106,28 @@ class USBHWDeviceTests(unittest.TestCase):
         for bad in (-1, 0x40, 0x100):
             with self.assertRaises(ValueError):
                 USBStartupControl(hwdevice_word=bad)
+
+
+class USBPortscStatusTests(unittest.TestCase):
+    def test_full_read_combines_retained_controls_and_static_status(self):
+        controller = USBStartupControl(portsc_controls=True, portsc_status=0)
+        with self.assertRaises(UnsupportedRegister):
+            controller.read(0x184, 4)  # Controls not written yet.
+        controller.write(0x184, 4, 0x80000000)
+        value = controller.read(0x184, 4)
+        self.assertEqual(value, 0x80000000)
+        self.assertEqual((value & 1, (value >> 6) & 1), (0, 0))  # ocd_get_state: CCS, FPR.
+        self.assertEqual(controller.state()['portsc']['full_reads'], 1)
+        connected = USBStartupControl(portsc_controls=True, portsc_status=0x1)
+        connected.write(0x184, 4, 0x80000000)
+        self.assertEqual(connected.read(0x184, 4), 0x80000001)
+
+    def test_status_seed_validation(self):
+        for kwargs in (dict(portsc_status=0), dict(portsc_controls=True, portsc_status=1 << 23),
+                       dict(portsc_controls=True, portsc_status=-1)):
+            with self.assertRaises(ValueError):
+                USBStartupControl(**kwargs)
+        controller = USBStartupControl(portsc_controls=True)
+        controller.write(0x184, 4, 0x80000000)
+        with self.assertRaises(UnsupportedRegister):
+            controller.read(0x184, 4)
