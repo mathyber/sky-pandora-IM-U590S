@@ -1744,7 +1744,7 @@ class USBStartupControl:
     size = 0x1000
     PORTSC_CONTROL_MASK = 0xC1800000  # PTS[31:30], PFSC 24, PHCD 23: software-written fields.
 
-    def __init__(self, phy_a68_bits=None, phy_registers=None, phy_function_control=None, controller_reset=False, otgsc_word=None, mode_register=False, portsc_controls=False, phy_vendor_writes=False, interrupt_mask=False, caplength_byte=None):
+    def __init__(self, phy_a68_bits=None, phy_registers=None, phy_function_control=None, controller_reset=False, otgsc_word=None, mode_register=False, portsc_controls=False, phy_vendor_writes=False, interrupt_mask=False, caplength_byte=None, hciversion_halfword=None, hcsparams_word=None):
         if phy_a68_bits is not None and not 0 <= phy_a68_bits <= 0x1F:
             raise ValueError('USB PHY A68 preserved bits must fit 0x1F')
         self.write_count = 0
@@ -1764,6 +1764,16 @@ class USBStartupControl:
             raise ValueError('USB CAPLENGTH must be a positive DWORD-aligned byte')
         self.caplength_byte = caplength_byte
         self.caplength_reads = 0
+        if hciversion_halfword is not None and (not isinstance(hciversion_halfword, int)
+                                               or not 0 <= hciversion_halfword <= 0xFFFF):
+            raise ValueError('USB HCIVERSION must fit an explicit 16-bit halfword')
+        self.hciversion_halfword = hciversion_halfword
+        self.hciversion_reads = 0
+        if hcsparams_word is not None and (not isinstance(hcsparams_word, int)
+                                          or not 0 <= hcsparams_word <= 0xFFFFFFFF):
+            raise ValueError('USB HCSPARAMS must fit an explicit 32-bit word')
+        self.hcsparams_word = hcsparams_word
+        self.hcsparams_reads = 0
         self.portsc_controls = portsc_controls
         if phy_vendor_writes and phy_registers is None:
             raise ValueError('PHY vendor writes require explicit --usb-phy-reg seeds')
@@ -1865,6 +1875,12 @@ class USBStartupControl:
         return self.portsc_control_word
 
     def read(self, offset, size):
+        if (offset, size) == (0x104, 4) and self.hcsparams_word is not None:
+            self.hcsparams_reads += 1
+            return self.hcsparams_word
+        if (offset, size) == (0x102, 2) and self.hciversion_halfword is not None:
+            self.hciversion_reads += 1
+            return self.hciversion_halfword
         if (offset, size) == (0x100, 1) and self.caplength_byte is not None:
             self.caplength_reads += 1
             return self.caplength_byte
@@ -1904,7 +1920,11 @@ class USBStartupControl:
                     otgsc=self.otgsc.state() if self.otgsc else None,
                     interrupt_mask=self.interrupt_mask.state() if self.interrupt_mask else None,
                     capability_header=dict(caplength_byte_hypothesis=self.caplength_byte,
-                        reads=self.caplength_reads, other_capability_registers_modeled=False),
+                        reads=self.caplength_reads, hciversion_halfword_hypothesis=self.hciversion_halfword,
+                        hciversion_reads=self.hciversion_reads, hcsparams_word_hypothesis=self.hcsparams_word,
+                        hcsparams_reads=self.hcsparams_reads,
+                        hcsparams_port_count=None if self.hcsparams_word is None else self.hcsparams_word & 15,
+                        other_capability_registers_modeled=False),
                     mode_register=self.mode.state() if self.mode else None,
                     portsc=dict(control_fields_modeled=self.portsc_controls,
                                 control_word=self.portsc_control_word,

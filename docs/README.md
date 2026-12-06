@@ -1,5 +1,7 @@
 # Новые результаты исследования IM-U590S
 
+- [USB: HCSPARAMS и структурные параметры портов](USB_HCSPARAMS_RU.md).
+- [USB: половина слова HCIVERSION и версия ядра](USB_HCIVERSION_RU.md).
 - [USB: байт CAPLENGTH и capability-заголовок](USB_CAPABILITY_HEADER_RU.md).
 - [USB: сохраняемая маска прерываний USBINTR](USB_INTERRUPT_MASK_RU.md).
 - [USB: слово USBMODE и режим device](USB_MODE_RU.md).

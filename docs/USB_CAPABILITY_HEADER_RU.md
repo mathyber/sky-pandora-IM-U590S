@@ -1,5 +1,7 @@
 # USB: байт CAPLENGTH и граница capability-заголовка
 
+Продолжение: [поле HCIVERSION](USB_HCIVERSION_RU.md).
+
 Дата: 6 декабря 2026 года. Продолжение [маски прерываний USBINTR](USB_INTERRUPT_MASK_RU.md).
 
 ## Наблюдение

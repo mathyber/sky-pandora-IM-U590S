@@ -13,6 +13,9 @@ param(
     [switch]$UsbInterruptMask,
     [ValidateRange(4, 252)]
     [Nullable[int]]$UsbCaplengthByte = $null,
+    [ValidateRange(0, 65535)]
+    [Nullable[int]]$UsbHciversionHalfword = $null,
+    [Nullable[uint32]]$UsbHcsparamsWord = $null,
     [ValidateRange(0, 31)]
     [Nullable[int]]$UsbPhyA68Bits = $null,
     [string[]]$UsbPhyReg = @(),
@@ -186,6 +189,12 @@ try {
     }
     if ($null -ne $UsbCaplengthByte) {
         $clockArgs += @("--usb-caplength-byte", "$UsbCaplengthByte")
+    }
+    if ($null -ne $UsbHciversionHalfword) {
+        $clockArgs += @("--usb-hciversion-halfword", "$UsbHciversionHalfword")
+    }
+    if ($null -ne $UsbHcsparamsWord) {
+        $clockArgs += @("--usb-hcsparams-word", "$UsbHcsparamsWord")
     }
     if ($null -ne $UsbPhyA68Bits) {
         $clockArgs += @("--usb-phy-a68-bits", "$UsbPhyA68Bits")
