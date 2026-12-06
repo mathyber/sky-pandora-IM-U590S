@@ -40,6 +40,7 @@ param(
     [Nullable[int]]$UimStatusWord = $null,
     [Nullable[int]]$I2cTsc2007Result = $null,
     [Nullable[long]]$RfPdmControlWord = $null,
+    [string[]]$Rtr6285Reg = $null,
     [switch]$UsbPhyVendorWrites,
     [switch]$SdccController,
     [switch]$SdccNoCard,
@@ -237,6 +238,9 @@ try {
     }
     if ($UsbPortscControls) {
         $clockArgs += "--usb-portsc-controls"
+    }
+    foreach ($item in $Rtr6285Reg) {
+        $clockArgs += @("--rtr6285-reg", "$item")
     }
     if ($null -ne $RfPdmControlWord) {
         $clockArgs += @("--rf-pdm-control-word", "$RfPdmControlWord")

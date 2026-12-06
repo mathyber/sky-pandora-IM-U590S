@@ -315,14 +315,16 @@ class AuxSSBIChannels:
     # (polled at 0x00FC2162), read byte at +0x1C (0x00FC23FE).
     done_words = (0x60C, 0x610)
 
-    def __init__(self, busy_bit0=None, bbrx=None):
+    def __init__(self, busy_bit0=None, bbrx=None, rtr=None):
         if busy_bit0 not in (None, 0, 1):
             raise ValueError('SSBI busy hypothesis must be 0 or 1')
         self.busy_bit0 = busy_bit0
         self.values = {}
         self.writes = self.busy_reads = 0
-        # Channel routing inferred from adie_bbrx_read_byte (SBI device 2) reaching channel 2.
-        self.slaves = {2: bbrx}
+        # Channel routing inferred from adie_bbrx_read_byte (SBI device 2) reaching channel 2
+        # and rtr6285_* (SBI device 3) reaching channel 1.
+        self.slaves = {n: slave for n, slave in ((1, rtr), (2, bbrx)) if slave is not None}
+        self.rtr = rtr
         self.bbrx = bbrx
         self.armed = set()
         self.done_channel = None
@@ -370,7 +372,7 @@ class AuxSSBIChannels:
         rel = (offset - 0x580) % 0x28
         if size != 4 or not 0 <= value <= 0xFFFFFFFF:
             raise UnsupportedRegister(f'Unknown aux SSBI channel write {offset:#x}/{size}')
-        if offset in self.done_words and self.bbrx is not None and value in (4, 8, 0x10):
+        if offset in self.done_words and self.slaves and value in (4, 8, 0x10):
             n = value.bit_length() - 3
             if offset == 0x610:
                 self.armed = {n}
@@ -420,7 +422,7 @@ class AuxiliaryClockInit:
     # 0x9000509C bit 14: rflib_msm_mdsp_clocks_running (0x0220EA38) returns 1 when it is clear.
     MDSP_CLOCK_STATUS, MDSP_CLOCK_OFF_BIT = 0x9C, 0x4000
 
-    def __init__(self, control94_bits=None, control90_bits=None, control04_bits=None, dmov_clock_bits=None, hw_misc_word=None, ssbi_busy_bit0=None, bbrx=None, mdsp_clocks_off=None, pdm_writes=False):
+    def __init__(self, control94_bits=None, control90_bits=None, control04_bits=None, dmov_clock_bits=None, hw_misc_word=None, ssbi_busy_bit0=None, bbrx=None, mdsp_clocks_off=None, pdm_writes=False, rtr=None):
         self.pdm_writes = pdm_writes
         self.pdm_values = {}
         if mdsp_clocks_off not in (None, 0, 1):
@@ -437,7 +439,7 @@ class AuxiliaryClockInit:
             raise ValueError("DMOV clock bits must fit mask 0x3FC")
         self.dmov_clock_bits = dmov_clock_bits
         self.hw_misc = HwMiscControl(hw_misc_word)
-        self.ssbi_channels = AuxSSBIChannels(ssbi_busy_bit0, bbrx)
+        self.ssbi_channels = AuxSSBIChannels(ssbi_busy_bit0, bbrx, rtr)
         self.reads = self.writes = 0
         self.value = None
         self.initial_read = self.initial_written = False
@@ -460,6 +462,8 @@ class AuxiliaryClockInit:
         self.pulse_commands = []
 
     def read(self, offset, size, discarded_clear=False, discarded_pulse=False, discarded_hw_misc=False, busy_poll=False):
+        if self.pdm_writes and size == 4 and offset in self.pdm_values and not (discarded_clear or discarded_pulse or discarded_hw_misc or busy_poll):
+            return self.pdm_values[offset]  # last guest write (clkrgm_rm_handler_tcxo_pdm RMW of +0x86C)
         if busy_poll or self.ssbi_channels.owns(offset):
             return self.ssbi_channels.read(offset, size, busy_poll=busy_poll)
         if (offset, size) == (self.MDSP_CLOCK_STATUS, 4) and self.mdsp_clocks_off is not None:
@@ -783,6 +787,8 @@ class ClockGateInit:
     def __init__(self):
         self.reads = self.writes = 0
         self.clear_writes = 0
+        self.stmr_enable_writes = 0
+        self.rxf_discarded_reads = self.rxf_clear_writes = 0
 
     def read(self, offset, size):
         if (offset, size) != (0xD08, 4) or self.reads or self.writes:
@@ -790,9 +796,23 @@ class ClockGateInit:
         self.reads += 1
         return 0  # overwritten by MOVS r1,#1 before the original STR
 
+    def read_rxf_discarded(self, offset, size):
+        # clkrgm_rm_handler_rxf: LDR r2,[0xD08] is never used before STR 0 (0x01E3C42C/42E).
+        if (offset, size) != (0xD08, 4):
+            raise UnsupportedRegister('Unknown clock-gate discarded read')
+        self.rxf_discarded_reads += 1
+        return 0  # representative; the value is discarded by the original code
+
     def write(self, offset, size, value):
+        if (offset, size, value) == (0xD08, 4, 0) and self.rxf_discarded_reads:
+            self.rxf_clear_writes += 1  # clkrgm_rm_handler_rxf full store of 0
+            return
         if (offset, size, value) == (0x970, 4, 0):
             self.clear_writes += 1
+            return
+        if (offset, size, value) == (0x970, 4, 1):
+            # clkrgm_rm_handler_wcdma_stmr enable store (0x01E3C91E); write-only, no status.
+            self.stmr_enable_writes += 1
             return
         if (offset, size, value) != (0xD08, 4, 1) or not self.reads or self.writes:
             raise UnsupportedRegister('Unknown clock-gate register write')
@@ -800,7 +820,8 @@ class ClockGateInit:
 
     def state(self):
         return dict(reads=self.reads, writes=self.writes,
-                    clear_writes=self.clear_writes,
+                    clear_writes=self.clear_writes, wcdma_stmr_enable_writes=self.stmr_enable_writes,
+                    rxf_discarded_reads=self.rxf_discarded_reads, rxf_clear_writes=self.rxf_clear_writes,
                     discarded_initial_read_representative=0,
                     written_value=1 if self.writes else None,
                     reset_value_known=False, gate_effects_modeled=False)
@@ -814,6 +835,10 @@ class ClockCGCRegisters:
     full_writes = {0x90001000: (0x03C, 0x040, 0x910, 0x918),
                    0x90002000: (0x008, 0x00C),
                    0x90003000: (0x0A8, 0x0AC), 0x90006000: (0x030,)}
+
+    # Full-store constants seen per word of bank 0x90001000: clock init (0 / 2) and the
+    # clkrgm_rm_handler_wcdma_demod enable path (0x01E3C532..0x01E3C544).
+    observed_1000_values = {0x03C: (0, 0x1FF), 0x040: (2, 0x3F), 0x910: (0, 0x3FFFFF), 0x918: (0, 0x3FFFFF)}
 
     # rfagc_init_pdm (0x0123A0B4): PDM block 0x90001400 and a second pair at 0x90005868.
     PDM_CONTROL = 0x400
@@ -854,9 +879,13 @@ class ClockCGCRegisters:
         allowed = self.preserved.get(self.base, ()) + self.full_writes.get(self.base, ())
         if size != 4 or offset not in allowed or not 0 <= value <= 0xFFFFFFFF:
             raise UnsupportedRegister(f'Unknown CGC write {self.base+offset:#x}/{size}')
-        if self.base in (0x90003000, 0x90006000) and value != 0:
+        if self.base == 0x90003000 and value != 0:
             raise UnsupportedRegister('Only observed CGC zero writes are supported')
-        if self.base == 0x90001000 and value != (2 if offset == 0x40 else 0):
+        if self.base == 0x90006000 and value & ~0xFF:
+            # clkrgm_rm_handler_gsm_tx (0x01E3C676) RMWs bits 2/3 of +0x30; other GSM handlers
+            # are expected in the same byte. Gate effects are not modeled.
+            raise UnsupportedRegister(f'CGC 0x90006030 write {value:#x} outside the observed low byte')
+        if self.base == 0x90001000 and value not in self.observed_1000_values[offset]:
             raise UnsupportedRegister('Unknown CGC full-write value')
         self.values[offset] = value
         self.writes += 1
@@ -2959,6 +2988,12 @@ class PMICRegisters:
 class BbrxRegisters(PMICRegisters):
     """Byte registers of the ADIE BBRX part reached over aux SBI channel 2; values are explicit hypotheses."""
     name, option = 'BBRX', '--bbrx-reg'
+
+
+class RTR6285Registers(PMICRegisters):
+    """Byte registers of the RTR6285 RF transceiver over aux SBI channel 1 (routing inferred from
+    rtr6285_* -> sbi_write_byte(device 3)); every initial value is an explicit hypothesis."""
+    name, option = 'RTR6285', '--rtr6285-reg'
 
 
 class AdieRegisters(PMICRegisters):
