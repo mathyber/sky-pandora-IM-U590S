@@ -45,6 +45,7 @@ param(
     [switch]$MdspControl,
     [Nullable[int]]$MdspStartAck = $null,
     [switch]$MdspMailboxAck,
+    [string]$NvDump = $null,
     [switch]$UsbPhyVendorWrites,
     [switch]$SdccController,
     [switch]$SdccNoCard,
@@ -306,6 +307,9 @@ try {
     if ($MdspControl) {
         # mDSP control word plus DSP banks 0x91000000..0x91BFFFFF as plain RAM (hypothesis).
         $clockArgs += @("--mdsp-control", "--ram", "0x91000000:0xC00000")
+    }
+    if ($NvDump) {
+        $clockArgs += @("--nv-dump", $NvDump)
     }
     if ($MdspMailboxAck) {
         $clockArgs += @("--mdsp-mailbox-ack")

@@ -147,7 +147,10 @@ class Viewer:
                     self.events.put(('stop', info['report'], info['stack_words'], new))
 
             self.events.put(('started', limit, len(self.symbols)))
-            probe(firmware, limit, profile['seconds'], profile['ram_regions'], **profile['options'],
+            options = dict(profile['options'])
+            if self.args.nv_dump:
+                options['nv_dump'] = self.args.nv_dump
+            probe(firmware, limit, profile['seconds'], profile['ram_regions'], **options,
                   observer=observer, observer_every=self.args.every)
         except Exception as error:  # surfaced in the window instead of a silent thread death
             self.events.put(('error', f'{type(error).__name__}: {error}'))
@@ -224,6 +227,8 @@ def main():
     parser.add_argument('--profile', choices=sorted(PROFILES), default='full-boot')
     parser.add_argument('--instructions', type=int, default=None, help='Override the profile instruction budget')
     parser.add_argument('--every', type=int, default=500_000, help='Window update period in guest instructions')
+    parser.add_argument('--nv-dump', type=Path, default=None,
+                        help='Experimental: answer NV reads from a phone dump (tools/nv_dump.py)')
     parser.add_argument('--scale', type=int, choices=(1, 2, 3), default=2)
     parser.add_argument('--out', type=Path, default=Path('analysis/viewer-last.json'),
                         help='Report written at the end; the screen goes to <out>.screen.png')
