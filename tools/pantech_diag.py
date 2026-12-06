@@ -1,7 +1,8 @@
 """Minimal Qualcomm DIAG client for the Pantech IM-U590S over WinUSB (interface MI_03).
 
-Setup: pip install pyusb libusb-package; MI_03 bound to WinUSB with a
-DeviceInterfaceGUIDs value (see Pantech_IM-U590S_research.md, section 2.2).
+Kept here for the research scripts (tools/diag_peek.py). The maintained version, with
+the remote touch and file tools, is qcdiag/ in https://github.com/mathyber/pantech-sky-usb
+(driver setup is there too).
 """
 import time
 

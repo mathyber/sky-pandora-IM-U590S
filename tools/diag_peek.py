@@ -13,7 +13,7 @@ Sends only GET_GUID and GET_PROPERTY requests. memcpy may use byte loads, so the
 access width on MMIO registers is not guaranteed.
 A peek of an address the phone has not mapped may data-abort and reboot it, so
 stick to code/RAM and plain ID/status registers. Requires the DIAG interface free
-(close tools/remote_touch.py first).
+(close the remote touch window of pantech-sky-usb first).
 """
 import argparse
 import struct
