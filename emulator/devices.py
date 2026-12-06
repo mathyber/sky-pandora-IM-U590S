@@ -1701,6 +1701,43 @@ class UIMInitializationRegisters:
                     card_presence_known=False, card_responses_modeled=False, irq_delivery_modeled=False)
 
 
+class USBSecondaryCommand:
+    """Guarded second-core +0x140 OR update and captured +0x184 startup write."""
+    base = 0x80003000
+    size = 0x1000
+
+    def __init__(self, initial_word):
+        if not isinstance(initial_word, int) or not 0 <= initial_word <= 0xFFFFFFFF:
+            raise ValueError('Secondary USB command seed must be an explicit 32-bit word')
+        self.initial_word = self.word = initial_word
+        self.reads = 0
+        self.writes = []
+        self.port_setup_writes = []
+
+    def read(self, offset, size, pc):
+        if (offset, size, pc) != (0x140, 4, 0x01B0873A):
+            raise UnsupportedRegister(f'Unknown secondary USB read {offset:#x}/{size} at {pc:#x}')
+        self.reads += 1
+        return self.word
+
+    def write(self, offset, size, value, pc):
+        if (offset, size, value, pc) == (0x184, 4, 0xC1000000, 0x01B0870C):
+            if len(self.port_setup_writes) < 64:
+                self.port_setup_writes.append(value)
+            return
+        if ((offset, size, pc) != (0x140, 4, 0x01B0873E)
+                or value != self.word | 0x08000000):
+            raise UnsupportedRegister(f'Unknown secondary USB write {offset:#x}/{size}={value:#x} at {pc:#x}')
+        before, self.word = self.word, value
+        if len(self.writes) < 64:
+            self.writes.append(dict(before=before, after=value))
+
+    def state(self):
+        return dict(initial_word_hypothesis=self.initial_word, word=self.word,
+                    reads=self.reads, writes=self.writes, hardware_effects_modeled=False,
+                    port_setup_writes=self.port_setup_writes, port_setup_readback_modeled=False)
+
+
 class USBStartupControl:
     """Captured USB startup, guarded A68 update and optional seeded PHY byte reads."""
     base = 0x80002000
@@ -1801,7 +1838,7 @@ class USBStartupControl:
     def state(self):
         return dict(write_count=self.write_count, writes=self.writes,
                     usb_execution_modeled=False, phy_effects_modeled=False,
-                    readback_modeled=False,
+                    readback_modeled=False, readback_scope='startup word +0x184 only',
                     phy_a68=dict(preserved_bits_hypothesis=self.phy_a68_bits,
                                  word=self.phy_a68_word, reads=self.phy_a68_reads,
                                  writes=self.phy_a68_writes, upper_bits_discarded=True,

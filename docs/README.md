@@ -1,5 +1,6 @@
 # Новые результаты исследования IM-U590S
 
+- [Второй USB-контроллер: слово 0x80003140](USB_SECONDARY_COMMAND_RU.md).
 - [USB: подтверждение сброса контроллера](USB_CONTROLLER_RESET_RU.md).
 - [ULPI Function Control: чтение и запись через адреса 4/5/6](ULPI_FUNCTION_CONTROL_RU.md).
 - [USB: сохраняемые биты слова 0x80000A68](USB_PHY_A68_RU.md).
