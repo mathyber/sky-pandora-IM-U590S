@@ -20,6 +20,7 @@ from pantech_diag import Diag
 
 FS_OP = 0x59
 OP_DISP_DIRS, OP_DISP_FILES, OP_READ, OP_SPACE = 0x02, 0x03, 0x04, 0x0C
+OP_ITER_DIRS, OP_ITER_FILES, ITER_DONE = 0x0A, 0x0B, 0x1C
 # The root cannot be listed by name; these are the top-level directories that
 # exist on the phone (found by probing names harvested from the firmware).
 ROOTS = ["skp", "brew", "mmgsdi", "etc", "pdb", "protocol", "pdp_profiles", "qtdmb", "sms"]
@@ -58,14 +59,33 @@ class PhoneFs:
             raise FsError(r[2], STATUS.get(r[2], f"status {r[2]}"))
         return r
 
-    def _names(self, op, path):
-        r = self._op(op, fs_name(path))
-        _count, total = struct.unpack_from("<HH", r, 3)
-        return [x.decode(*ENC) for x in r[7:7 + total].split(b"\0") if x]
+    def _iter(self, op, path):
+        """Yield (full path, size) one entry per request.
+
+        OP_DISP_DIRS/OP_DISP_FILES pack all names into one reply and silently
+        drop whatever does not fit (~260 bytes), so listings use iteration.
+        """
+        seq = 0
+        while True:
+            r = self.d.request(bytes([FS_OP, op]) + struct.pack("<I", seq) + fs_name(path), timeout=5)
+            if r[0] != FS_OP:
+                raise FsError(f"DIAG error reply {r.hex(' ')}")
+            if r[2] == ITER_DONE:
+                return
+            if r[2]:
+                raise FsError(r[2], STATUS.get(r[2], f"status {r[2]}"))
+            size, n = struct.unpack_from("<I", r, 15)[0], r[24]
+            yield r[25:25 + n].rstrip(b"\0").decode(*ENC), size
+            seq += 1
+
+    def entries(self, path):
+        """Return ([subdirectory paths], [(file path, size)])."""
+        return [p for p, _ in self._iter(OP_ITER_DIRS, path)], list(self._iter(OP_ITER_FILES, path))
 
     def listdir(self, path):
         """Return (subdirectories, files) as full paths."""
-        return self._names(OP_DISP_DIRS, path), self._names(OP_DISP_FILES, path)
+        dirs, files = self.entries(path)
+        return dirs, [p for p, _ in files]
 
     def free_space(self):
         return struct.unpack_from("<I", self._op(OP_SPACE, b""), 3)[0]
