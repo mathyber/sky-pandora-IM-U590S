@@ -4,7 +4,7 @@ Every value here is an explicit hypothesis documented in docs/*_RU.md and repeat
 report['assumptions'] at run time; a profile only bundles them for convenient reuse.
 """
 
-# Latest full-boot profile (docs/UIM_NO_CARD_RU.md): SIM slot empty, stops in touchscreen I2C read.
+# Latest full-boot profile (docs/TOUCH_TSC2007_RU.md): touchscreen answers pen-up, stops in RF connector sense.
 FULL_BOOT = dict(
     limit=400_000_000,
     seconds=3000,
@@ -22,7 +22,7 @@ FULL_BOOT = dict(
         clock_reset_word=0, i2c_control_words={0x8: 0, 0xA: 0}, co_registers={7: 0},
         hw_revision_word=0x101C00E1,
         mddi_registers={0x68: 0, 0x8C: 0x10, 0x30: 0, 0x58: 0}, mddi_client_registers={0xBB: 0},
-        gpio_input_bits={5: 0, 2: 0}, mdp_registers={0x00: 0, 0x20: 0, 0x1C: 0},
+        gpio_input_bits={5: 0, 2: 0, 3: 0x400}, mdp_registers={0x00: 0, 0x20: 0, 0x1C: 0},
         mdp_debug_bus={0x2C0: 0x31000000}, flash_type_bit0=1,
         nand_controller=True, nand_select_word=2,
         nand_registers={0x31C: 0, 0x328: 0, 0x330: 0, 0x320: 0xADBC},
@@ -37,7 +37,7 @@ FULL_BOOT = dict(
         usb_caplength_byte=0x40, usb_hciversion_halfword=0x0100, usb_hcsparams_word=0x00010011,
         usb_hwdevice_word=0x21, usb_ahb_config={0x90: 0, 0x98: 0, 0x9C: 0},
         usb_phy_interface_control=0, usb_lpm_command_bits=True,
-        uim_no_card=True, uim_status_word=0x0C,
+        uim_no_card=True, uim_status_word=0x0C, i2c_tsc2007_result=0,
         usb2_capability={0x100: 0x40, 0x102: 0x0100, 0x104: 0x00010011, 0x108: 0x6},
         usb2_controller_reset=True, usb2_host_operational=True, usb2_portsc_status=0,
     ),

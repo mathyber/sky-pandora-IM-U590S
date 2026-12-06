@@ -2481,7 +2481,7 @@ class EarlyInterruptRegisters:
     # Bank IN words from the S0189128 GPIO bank table 0x02C9A5C4 ([OUT, IN, OE] per bank).
     gpio_in_banks = {0x934: 0, 0x938: 1, 0x93C: 4, 0x940: 5}
 
-    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, i2c_status_word=None, clock_reset_c_word=None):
+    def __init__(self, timer_setup=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, clock_inversion_word=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, adie_a04_bits=None, clock_reset_word=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, i2c_status_word=None, clock_reset_c_word=None, i2c_tsc2007_result=None):
         if gpio_drive_reset is not None and not gpio_setup:
             raise ValueError('GPIO drive reset hypothesis requires GPIO setup')
         self.config = {}
@@ -2518,6 +2518,10 @@ class EarlyInterruptRegisters:
         self.i2c_status_word = i2c_status_word
         self.i2c_status_reads = 0
         self.i2c_writes = I2CMasterWrites() if i2c_status_word is not None else None
+        if i2c_tsc2007_result is not None and (i2c_status_word is None or i2c_status_word & 0x2):
+            raise ValueError('TSC2007 slave needs a constant I2C status seed without RD_BUF_FULL')
+        from .i2c_slaves import I2CSlaveBus, TSC2007
+        self.i2c_slaves = I2CSlaveBus([TSC2007(i2c_tsc2007_result)]) if i2c_tsc2007_result is not None else None
         self.nand_status = NANDStatus() if nand_controller else None
         if nand_select_word is not None and not nand_controller:
             raise ValueError('NAND select word hypothesis requires the NAND controller model')
@@ -2569,7 +2573,10 @@ class EarlyInterruptRegisters:
         if self.mddi_host and offset in MDDIHostRegisters.window:
             return self.mddi_host.write(offset, size, value)
         if self.i2c_writes and offset == I2CMasterWrites.OFFSET:
-            return self.i2c_writes.write(size, value)
+            self.i2c_writes.write(size, value)
+            if self.i2c_slaves:
+                self.i2c_slaves.on_write(value)
+            return
         if offset == 0xA48 and 0 <= value <= 0xFFFFFFFF:
             # i2c_setup_path 0x01830AB0: full clock-field write at 0x01830C52.
             # No readback, bus traffic, attached slaves or timing effects modeled.
@@ -2665,7 +2672,9 @@ class EarlyInterruptRegisters:
             return self.mddi_host.read(offset, size)
         if (offset, size) == (0xA4C, 4) and self.i2c_status_word is not None:
             self.i2c_status_reads += 1
-            return self.i2c_status_word
+            return self.i2c_status_word | (self.i2c_slaves.status_bits() if self.i2c_slaves else 0)
+        if (offset, size) == (0xA50, 4) and self.i2c_slaves:
+            return self.i2c_slaves.read_data()
         if (offset, size) == (0xA40, 4) and self.hw_revision_word is not None:
             self.hw_revision_reads += 1
             return self.hw_revision_word
@@ -2764,6 +2773,7 @@ class EarlyInterruptRegisters:
         result['i2c_status'] = dict(word_hypothesis=self.i2c_status_word, reads=self.i2c_status_reads,
                                     data_and_transfers_modeled=False)
         result['i2c_master_writes'] = self.i2c_writes.state() if self.i2c_writes else None
+        result['i2c_slaves'] = self.i2c_slaves.state() if self.i2c_slaves else None
         result['hw_revision'] = dict(word_hypothesis=self.hw_revision_word, reads=self.hw_revision_reads,
                                      version=None if self.hw_revision_word is None else self.hw_revision_word >> 28,
                                      part_number=None if self.hw_revision_word is None else (self.hw_revision_word >> 12) & 0x1FFF,
