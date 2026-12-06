@@ -1697,16 +1697,29 @@ class UIMInitializationRegisters:
     offsets = (0x100, 0x104, 0x108, 0x110, 0x114, 0x118, 0x11C,
                0x128, 0x12C, 0x130, 0x134, 0x138, 0x13C)
 
-    def __init__(self):
+    RX_WATERMARK = 0x120  # msm_serial layout at UART base +0x100: RFWR (+0x20)
+
+    STATUS = 0x108  # SR (+0x08): RXRDY bit 0, RXFULL 1, TXRDY 2, TXEMT 3, error bits 4..7
+
+    def __init__(self, no_card=False, status_word=None):
+        if status_word is not None and (not no_card or not 0 <= status_word <= 0xFF or status_word & 0x3):
+            raise ValueError('UIM status seed needs the no-card model and an empty RX FIFO (bits 0/1 clear)')
+        self.no_card = no_card
+        self.status_word = status_word
+        self.status_reads = 0
         self.last_writes = {}
         self.writes = 0
         self.history = []
 
     def read(self, offset, size):
+        if (offset, size) == (self.STATUS, 4) and self.status_word is not None:
+            self.status_reads += 1
+            return self.status_word
         raise UnsupportedRegister(f'Unknown UIM read {offset:#x}/{size}; no status or readback modeled')
 
     def write(self, offset, size, value):
-        if size != 4 or offset not in self.offsets or not 0 <= value <= 0xFFFFFFFF:
+        allowed = self.offsets + ((self.RX_WATERMARK,) if self.no_card else ())
+        if size != 4 or offset not in allowed or not 0 <= value <= 0xFFFFFFFF:
             raise UnsupportedRegister(f'Unknown UIM initialization write {offset:#x}/{size}')
         self.last_writes[offset] = value
         self.writes += 1
@@ -1716,7 +1729,8 @@ class UIMInitializationRegisters:
     def state(self):
         return dict(last_writes=self.last_writes, writes=self.writes, write_history=self.history,
                     readback_modeled=False, command_effects_modeled=False,
-                    card_presence_known=False, card_responses_modeled=False, irq_delivery_modeled=False)
+                    no_card_hypothesis=self.no_card, status_word_hypothesis=self.status_word,
+                    status_reads=self.status_reads, card_presence_known=False, card_responses_modeled=False, irq_delivery_modeled=False)
 
 
 class USBSecondaryCommand:

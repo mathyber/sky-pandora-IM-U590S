@@ -36,6 +36,8 @@ param(
     [string[]]$UsbAhbConfig = @(),
     [Nullable[int]]$UsbPhyInterfaceControl = $null,
     [switch]$UsbLpmCommandBits,
+    [switch]$UimNoCard,
+    [Nullable[int]]$UimStatusWord = $null,
     [switch]$UsbPhyVendorWrites,
     [switch]$SdccController,
     [switch]$SdccNoCard,
@@ -233,6 +235,12 @@ try {
     }
     if ($UsbPortscControls) {
         $clockArgs += "--usb-portsc-controls"
+    }
+    if ($null -ne $UimStatusWord) {
+        $clockArgs += @("--uim-status-word", "$UimStatusWord")
+    }
+    if ($UimNoCard) {
+        $clockArgs += @("--uim-no-card")
     }
     if ($UsbLpmCommandBits) {
         $clockArgs += @("--usb-lpm-command-bits")

@@ -4,7 +4,7 @@ Every value here is an explicit hypothesis documented in docs/*_RU.md and repeat
 report['assumptions'] at run time; a profile only bundles them for convenient reuse.
 """
 
-# Latest full-boot profile (docs/USB_LPM_RU.md): USB enters low-power mode, stops in UIM (SIM) init.
+# Latest full-boot profile (docs/UIM_NO_CARD_RU.md): SIM slot empty, stops in touchscreen I2C read.
 FULL_BOOT = dict(
     limit=400_000_000,
     seconds=3000,
@@ -37,6 +37,7 @@ FULL_BOOT = dict(
         usb_caplength_byte=0x40, usb_hciversion_halfword=0x0100, usb_hcsparams_word=0x00010011,
         usb_hwdevice_word=0x21, usb_ahb_config={0x90: 0, 0x98: 0, 0x9C: 0},
         usb_phy_interface_control=0, usb_lpm_command_bits=True,
+        uim_no_card=True, uim_status_word=0x0C,
         usb2_capability={0x100: 0x40, 0x102: 0x0100, 0x104: 0x00010011, 0x108: 0x6},
         usb2_controller_reset=True, usb2_host_operational=True, usb2_portsc_status=0,
     ),
