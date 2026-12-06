@@ -13,6 +13,9 @@ param(
     [ValidateRange(0, 31)]
     [Nullable[int]]$UsbPhyA68Bits = $null,
     [string[]]$UsbPhyReg = @(),
+    [ValidateRange(0, 127)]
+    [Nullable[int]]$UsbPhyFunctionControl = $null,
+    [switch]$UsbControllerReset,
     [switch]$SdccController,
     [switch]$TimerIrq,
     [string]$Out = "analysis/early-boot.json",
@@ -175,6 +178,12 @@ try {
     }
     foreach ($reg in $UsbPhyReg) {
         $clockArgs += @("--usb-phy-reg", "$reg")
+    }
+    if ($null -ne $UsbPhyFunctionControl) {
+        $clockArgs += @("--usb-phy-function-control", "$UsbPhyFunctionControl")
+    }
+    if ($UsbControllerReset) {
+        $clockArgs += "--usb-controller-reset"
     }
     if ($SdccController) {
         $clockArgs += "--sdcc-controller"

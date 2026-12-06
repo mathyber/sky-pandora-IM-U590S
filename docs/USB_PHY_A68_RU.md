@@ -1,5 +1,7 @@
 # USB: сохраняемые биты слова 0x80000A68
 
+Продолжение: [ULPI Function Control и семантика адреса 0x06](ULPI_FUNCTION_CONTROL_RU.md).
+
 Дата: 6 декабря 2026 года. Продолжение [USB chip dispatch](USB_CHIP_DISPATCH_RU.md).
 
 ## Наблюдаемый код прошивки

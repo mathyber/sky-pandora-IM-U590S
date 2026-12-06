@@ -1,5 +1,7 @@
 # Новые результаты исследования IM-U590S
 
+- [USB: подтверждение сброса контроллера](USB_CONTROLLER_RESET_RU.md).
+- [ULPI Function Control: чтение и запись через адреса 4/5/6](ULPI_FUNCTION_CONTROL_RU.md).
 - [USB: сохраняемые биты слова 0x80000A68](USB_PHY_A68_RU.md).
 - [USB: код чипа и исправление гипотезы ревизии](USB_CHIP_DISPATCH_RU.md).
 - [ARMv5: permission abort и гостевой обработчик](MMU_PERMISSION_ABORT_RU.md).

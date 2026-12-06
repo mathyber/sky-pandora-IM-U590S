@@ -1706,7 +1706,7 @@ class USBStartupControl:
     base = 0x80002000
     size = 0x1000
 
-    def __init__(self, phy_a68_bits=None, phy_registers=None):
+    def __init__(self, phy_a68_bits=None, phy_registers=None, phy_function_control=None, controller_reset=False):
         if phy_a68_bits is not None and not 0 <= phy_a68_bits <= 0x1F:
             raise ValueError('USB PHY A68 preserved bits must fit 0x1F')
         self.write_count = 0
@@ -1718,10 +1718,21 @@ class USBStartupControl:
         if phy_registers is not None and any(not 0 <= a <= 0xFF or not 0 <= v <= 0xFF
                                              for a, v in phy_registers.items()):
             raise ValueError('USB PHY register hypotheses require byte addresses/values')
-        self.phy_registers = None if phy_registers is None else dict(phy_registers)
+        from .usb_phy import ULPIFunctionControl
+        self.function_control = (ULPIFunctionControl(phy_function_control)
+                                 if phy_function_control is not None else None)
+        if self.function_control and phy_registers is not None and any(a in phy_registers for a in (4, 5, 6)):
+            raise ValueError('ULPI Function Control aliases conflict with explicit PHY register seeds')
+        self.phy_registers = (None if phy_registers is None and self.function_control is None
+                              else dict(phy_registers or {}))
         self.viewport_word = None
         self.viewport_reads = 0
         self.viewport_events = []
+        self.controller_reset = controller_reset
+        self.reset_requested = False
+        self.reset_busy_reads_left = 0
+        self.reset_write_count = 0
+        self.reset_poll_reads = 0
 
     def read_phy_control(self, offset, size, pc):
         if self.phy_a68_bits is None or (offset, size, pc) != (0xA68, 4, 0x0183071E):
@@ -1738,17 +1749,37 @@ class USBStartupControl:
             self.phy_a68_writes.append(value)
 
     def write(self, offset, size, value):
-        if offset == 0x170 and size == 4 and self.phy_registers is not None:
-            if not 0 <= value <= 0xFFFFFFFF or value & 0xFF00FFFF != 0x40000000:
-                raise UnsupportedRegister(f'Unsupported USB PHY command {value:#x}; only port-0 byte reads modeled')
+        if (offset, size, value) == (0x140, 4, 2) and self.controller_reset:
+            if self.reset_busy_reads_left:
+                raise UnsupportedRegister('USB reset requested again while reset is pending')
+            self.reset_requested = True
+            self.reset_busy_reads_left = 1
+            self.reset_write_count += 1
+        elif offset == 0x170 and size == 4 and self.phy_registers is not None:
+            if not 0 <= value <= 0xFFFFFFFF:
+                raise UnsupportedRegister(f'Unsupported USB PHY command {value:#x}')
             address = (value >> 16) & 0xFF
-            if address not in self.phy_registers:
-                raise UnsupportedRegister(f'Unknown USB PHY register {address:#x}; seed explicitly with --usb-phy-reg')
-            data = self.phy_registers[address]
-            self.viewport_word = (value & ~0x40000000) | (data << 8)
+            if value & 0xFF00FFFF == 0x40000000:
+                operation = 'read'
+                if self.function_control and address in self.function_control.addresses:
+                    data = self.function_control.read(address)
+                elif address in self.phy_registers:
+                    data = self.phy_registers[address]
+                else:
+                    raise UnsupportedRegister(f'Unknown USB PHY register {address:#x}; seed explicitly with --usb-phy-reg')
+                response = (value & ~0x40000000) | (data << 8)
+            elif value & 0xFF00FF00 == 0x60000000:
+                operation, data = 'write', value & 0xFF
+                if not self.function_control or address not in self.function_control.addresses:
+                    raise UnsupportedRegister(f'Unknown USB PHY write {address:#x}={data:#x}')
+                self.function_control.write(address, data)
+                response = value & ~0x40000000
+            else:
+                raise UnsupportedRegister(f'Unsupported USB PHY command {value:#x}; only port-0 byte commands modeled')
+            self.viewport_word = response
             if len(self.viewport_events) < 64:
                 self.viewport_events.append(dict(command=value, address=address, data=data,
-                                                 response=self.viewport_word))
+                                                 response=self.viewport_word, operation=operation))
         elif (offset, size, value) != (0x184, 4, 0x80000000):
             raise UnsupportedRegister(f'Unknown USB startup write {offset:#x}/{size}={value:#x}')
         self.write_count += 1
@@ -1756,6 +1787,12 @@ class USBStartupControl:
             self.writes.append(dict(offset=offset, value=value))
 
     def read(self, offset, size):
+        if (offset, size) == (0x140, 4) and self.controller_reset and self.reset_requested:
+            self.reset_poll_reads += 1
+            if self.reset_busy_reads_left:
+                self.reset_busy_reads_left -= 1
+                return 2
+            return 0
         if offset == 0x170 and size == 4 and self.phy_registers is not None and self.viewport_word is not None:
             self.viewport_reads += 1
             return self.viewport_word
@@ -1772,7 +1809,14 @@ class USBStartupControl:
                     phy_registers_hypothesis=self.phy_registers,
                     viewport_events=self.viewport_events, viewport_reads=self.viewport_reads,
                     phy_command_completion_immediate_assumed=self.phy_registers is not None,
-                    phy_register_writes_modeled=False)
+                    phy_register_writes_modeled=self.function_control is not None,
+                    phy_function_control=self.function_control.state() if self.function_control else None,
+                    phy_register_write_scope='Function Control aliases 0x04..0x06 only',
+                    controller_reset=dict(ack_modeled=self.controller_reset,
+                        requests=self.reset_write_count, poll_reads=self.reset_poll_reads,
+                        busy_reads_left=self.reset_busy_reads_left,
+                        timing_hypothesis='one busy poll then completion',
+                        register_reset_effects_modeled=False, external_phy_reset_modeled=False))
 
 
 class QDSPControl:
