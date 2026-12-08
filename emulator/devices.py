@@ -528,7 +528,11 @@ class AuxiliaryClockInit:
         self.pulse_reads = self.pulse_writes = 0
         self.pulse_commands = []
 
+    rxfe = None
+
     def read(self, offset, size, discarded_clear=False, discarded_pulse=False, discarded_hw_misc=False, busy_poll=False):
+        if self.rxfe and self.rxfe.owns(self.base + offset):
+            return self.rxfe.read(self.base + offset, size)
         if self.sleepctl and self.sleepctl.owns(offset) and not busy_poll:
             return self.sleepctl.read(offset, size)
         if self.pdm_writes and size == 4 and offset in self.pdm_values and not (discarded_clear or discarded_pulse or discarded_hw_misc or busy_poll):
@@ -569,6 +573,8 @@ class AuxiliaryClockInit:
         return 0  # immediately discarded by original ASR, not hardware status
 
     def write(self, offset, size, value):
+        if self.rxfe and self.rxfe.owns(self.base + offset):
+            return self.rxfe.write(self.base + offset, size, value)
         if self.sleepctl and self.sleepctl.owns(offset):
             return self.sleepctl.write(offset, size, value)
         if self.pdm_writes and size == 4 and offset in (0x868, 0x86C) and 0 <= value <= 0xFFFFFFFF:
@@ -932,6 +938,50 @@ class ClockGateInit:
                     reset_value_known=False, gate_effects_modeled=False)
 
 
+class RXFELatches:
+    """RX front-end configuration words written by rfgtow_init / rflib_msm_set_rxfe_* (GSM init).
+
+    Values come from the firmware's RF tables (two RX chains at 0x90000400 and 0x90000600,
+    AGC words at 0x90001438.., one word at 0x90005608). They are kept as plain latches:
+    a read returns the last written value, or unwritten_value before any write
+    (rflib_msm_set_rxfe_bsp read-modify-writes 0x90000404, bits 0xC1F). No effects.
+    """
+    WINDOWS = ((0x90000400, 0x900004E4), (0x90000600, 0x900006E4), (0x90001438, 0x90001470),
+               (0x90005608, 0x9000560C))
+    EXCLUDED = (0x90000494, 0x900004A4, 0x90000694, 0x900006A4)  # CGC words modeled elsewhere
+
+    def __init__(self, unwritten_value):
+        if not 0 <= unwritten_value <= 0xFFFFFFFF:
+            raise ValueError('RXFE unwritten value must fit 32 bits')
+        self.unwritten_value = unwritten_value
+        self.values = {}
+        self.writes = 0
+        self.unwritten_reads = {}
+
+    def owns(self, address):
+        return address not in self.EXCLUDED and any(lo <= address < hi for lo, hi in self.WINDOWS)
+
+    def read(self, address, size):
+        if size != 4:
+            raise UnsupportedRegister(f'RXFE read {address:#x}/{size}')
+        if address not in self.values:
+            self.unwritten_reads[address] = self.unwritten_reads.get(address, 0) + 1
+            return self.unwritten_value
+        return self.values[address]
+
+    def write(self, address, size, value):
+        if size != 4:
+            raise UnsupportedRegister(f'RXFE write {address:#x}/{size}')
+        self.values[address] = value
+        self.writes += 1
+
+    def state(self):
+        return dict(unwritten_value_hypothesis=self.unwritten_value, writes=self.writes,
+                    words={f'{a:#010x}': f'{v:#x}' for a, v in sorted(self.values.items())},
+                    unwritten_reads={f'{a:#010x}': n for a, n in sorted(self.unwritten_reads.items())},
+                    effects_modeled=False)
+
+
 class ClockCGCRegisters:
     """Finite CGC words observed in AMSS; initial state is an explicit hypothesis."""
     size = 0x1000
@@ -993,7 +1043,11 @@ class ClockCGCRegisters:
             raise ValueError('GSTMR count word: bits 4..18 only, quarter symbols below 5000')
         self.gstmr_count = word
 
+    rxfe = None
+
     def read(self, offset, size):
+        if self.rxfe and self.rxfe.owns(self.base + offset):
+            return self.rxfe.read(self.base + offset, size)
         if (size, offset) == (4, self.GSTMR_STATUS) and self.gstmr_count is not None:
             self.gstmr_count_reads += 1
             return self.gstmr_count
@@ -1009,6 +1063,8 @@ class ClockCGCRegisters:
         return 0  # representative; the original code overwrites the register value
 
     def write(self, offset, size, value):
+        if self.rxfe and self.rxfe.owns(self.base + offset):
+            return self.rxfe.write(self.base + offset, size, value)
         if self.lna and size == 4 and value in self.LNA_WRITES.get(offset, ()):
             self.values[offset] = value
             self.writes += 1
