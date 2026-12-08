@@ -76,5 +76,18 @@ class MDSPControlTests(unittest.TestCase):
             MDSPControl(module_ack=True)  # needs the mailbox model
 
 
+    def test_gsm_ready_written_with_gsm_module_ack(self):
+        memory = {0x912000B4: (1).to_bytes(2, 'little'), 0x9140035C: (0x20).to_bytes(4, 'little')}
+        mdsp = MDSPControl(ack_value=1, mailbox_ack=True, module_ack=True, gsm_ready_value=1)
+        mdsp.memory_read = lambda address, size: memory[address]
+        mdsp.memory_write = lambda address, data: memory.__setitem__(address, data)
+        mdsp.write(8, 4, 0x80020000)
+        mdsp.service_mailbox()
+        self.assertEqual(memory[0x912033F8], (1).to_bytes(2, 'little'))
+        for bad in (dict(gsm_ready_value=1), dict(module_ack=True, gsm_ready_value=0x100)):
+            with self.assertRaises(ValueError):
+                MDSPControl(mailbox_ack=True, **bad)
+
+
 if __name__ == '__main__':
     unittest.main()

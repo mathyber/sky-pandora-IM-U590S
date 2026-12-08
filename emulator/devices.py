@@ -2511,12 +2511,21 @@ class MDSPControl:
     MODULE_REQUEST, MODULE_ENABLED = 0x9140035C, 0x91400384
     # tramp 0x29 (mdsp_register_dsp_services_isrs) -> HAL 0x28 -> PIC vector 15 (bank 0, bit 15)
     PIC_VECTOR = 15
+    # gl1_hw_mdsp_init (0x00EF6C40) polls the low byte of this DSP-bank halfword (virtual
+    # 0xFBF033F8, entry +0x14C of the table at [0x059859BC]) after the GSM download; the
+    # mask gl1 enables there is 0x20. Only gl1_hw_mdsp_init reads the entry.
+    GSM_READY, GSM_MODULE = 0x912033F8, 0x20
 
-    def __init__(self, ack_value=None, mailbox_ack=False, module_ack=False):
+    def __init__(self, ack_value=None, mailbox_ack=False, module_ack=False, gsm_ready_value=None):
         if ack_value is not None and not 1 <= ack_value <= 0xFFFF:
             raise ValueError('mDSP start acknowledgement must be a non-zero halfword')
         if module_ack and not mailbox_ack:
             raise ValueError('mDSP module acknowledgement needs the mailbox model')
+        if gsm_ready_value is not None and (not module_ack or not gsm_ready_value & 0xFF
+                                            or gsm_ready_value > 0xFFFF):
+            raise ValueError('mDSP GSM ready value needs the module model and a halfword with a non-zero low byte')
+        self.gsm_ready_value = gsm_ready_value
+        self.gsm_ready_events = 0
         self.module_ack = module_ack
         self.irq_pending = False
         self.irqs = 0
@@ -2580,6 +2589,9 @@ class MDSPControl:
             mask = self.memory_read(self.MODULE_REQUEST, 4)
             self.memory_write(self.MODULE_ENABLED, mask)
             self.irq_pending = True
+            if self.gsm_ready_value is not None and int.from_bytes(mask, 'little') & self.GSM_MODULE:
+                self.memory_write(self.GSM_READY, self.gsm_ready_value.to_bytes(2, 'little'))
+                self.gsm_ready_events += 1
             if len(self.module_events) < 256:
                 self.module_events.append(dict(mask=int.from_bytes(mask, 'little')))
         self.mailbox_pending = False
@@ -2593,7 +2605,8 @@ class MDSPControl:
                     mailbox_ack_hypothesis=self.mailbox_ack, interrupt_writes=self.interrupt_writes,
                     mailbox_events=self.mailbox_events,
                     module_ack_hypothesis=self.module_ack, module_events=self.module_events,
-                    irqs_delivered=self.irqs, pic_vector=self.PIC_VECTOR if self.module_ack else None,
+                    irqs_delivered=self.irqs, gsm_ready_hypothesis=self.gsm_ready_value,
+                    gsm_ready_writes=self.gsm_ready_events, pic_vector=self.PIC_VECTOR if self.module_ack else None,
                     dsp_execution_modeled=False, dsp_results_modeled=False,
                     dsp_to_arm_interrupts_modeled=self.module_ack)
 
