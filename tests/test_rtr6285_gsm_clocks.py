@@ -61,6 +61,19 @@ class GSMClockResourceTests(unittest.TestCase):
             bank.write(0x3C, 4, 0x1FE)
 
 
+    def test_gstmr_count_word_is_explicit(self):
+        bank = ClockCGCRegisters(0x90006000, 0)
+        with self.assertRaises(UnsupportedRegister):
+            bank.read(0, 4)
+        bank.set_gstmr_count(0x40000)
+        self.assertEqual(bank.read(0, 4), 0x40000)
+        for bad in (1, 5000 << 4):
+            with self.assertRaises(ValueError):
+                bank.set_gstmr_count(bad)
+        with self.assertRaises(ValueError):
+            ClockCGCRegisters(0x90001000, 0).set_gstmr_count(0)
+
+
 if __name__ == '__main__':
     unittest.main()
 

@@ -964,10 +964,27 @@ class ClockCGCRegisters:
         self.initial_word = initial_word
         self.values = {} if initial_word is None else dict.fromkeys(self.preserved.get(base, ()), initial_word)
         self.reads = self.writes = 0
+        self.gstmr_count = None
+        self.gstmr_count_reads = 0
         if self.pdm and base == 0x90001000:
             self.values[self.PDM_CONTROL] = pdm_control_word
 
+    # GSTMR status word +0 of bank 0x90006000: gstmr_rd_qsymbol_count (0x005858CA) takes
+    # bits 4..17 (quarter symbols, 5000 per frame), gstmr_rd_symbol_count bits 6..17 mod
+    # 1250, gstmr_rd_odd_even bit 18. No other bits are read.
+    GSTMR_STATUS, GSTMR_BITS, GSTMR_QSYMBOLS = 0x000, 0x7FFF0, 5000
+
+    def set_gstmr_count(self, word):
+        if self.base != 0x90006000:
+            raise ValueError('GSTMR lives in CGC bank 0x90006000')
+        if word & ~self.GSTMR_BITS or (word >> 4) & 0x3FFF >= self.GSTMR_QSYMBOLS:
+            raise ValueError('GSTMR count word: bits 4..18 only, quarter symbols below 5000')
+        self.gstmr_count = word
+
     def read(self, offset, size):
+        if (size, offset) == (4, self.GSTMR_STATUS) and self.gstmr_count is not None:
+            self.gstmr_count_reads += 1
+            return self.gstmr_count
         if size != 4 or offset not in self.values:
             raise UnsupportedRegister(f'Unknown CGC word {self.base+offset:#x}/{size}')
         self.reads += 1
@@ -1006,6 +1023,8 @@ class ClockCGCRegisters:
     def state(self):
         return dict(initial_word_hypothesis=self.initial_word, registers=self.values,
                     reads=self.reads, writes=self.writes, gate_effects_modeled=False,
+                    gstmr_count_hypothesis=self.gstmr_count, gstmr_count_reads=self.gstmr_count_reads,
+                    gstmr_running_modeled=False,
                     pdm_modeled=self.pdm, pdm_history=self.pdm_history, pdm_output_effects_modeled=False)
 
 
@@ -3059,6 +3078,13 @@ class EarlyInterruptRegisters:
             return self.read_gpio_in(offset)
         if size == 4 and offset in (0x430, 0x434):
             return self.enable[(offset-0x430)//4]
+        if (offset, size) == (self.RAW_STATUS_0, 4) and self.raw_status_from_model:
+            self.raw_status_reads += 1
+            source = self.single_pending.pending
+            if source is None:
+                return 0
+            bank, bit = pic_source_location(source)
+            return 1 << bit if bank == 0 else 0
         raise UnsupportedRegister(f'Unknown interrupt read {offset:#x}/{size}')
 
     def read_gpio_in(self, offset):
@@ -3076,9 +3102,17 @@ class EarlyInterruptRegisters:
         self.gpio_in_read_count += 1
         return value
 
+    # HAL_pic_IsPending (0x00E828B0): bank 0 record of the table at [0x046331D0] holds
+    # 0x474 (status), 0x430 (enable); pending = status & source mask & enable.
+    RAW_STATUS_0 = 0x474
+    raw_status_from_model = False
+    raw_status_reads = 0
+
     def state(self):
         result = dict(config=self.config, enable=self.enable, acknowledged=self.acknowledged,
                       irq_delivery=False, timer_control=self.timer_control)
+        if self.raw_status_from_model:
+            result['raw_status_0'] = dict(reads=self.raw_status_reads, modeled_sources_only=True)
         if self.gpio:
             if self.led_i2c_trace:
                 result['led_i2c_trace'] = self.led_i2c_trace.state()
