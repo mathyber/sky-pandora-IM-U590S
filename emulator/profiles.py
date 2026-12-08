@@ -4,8 +4,8 @@ Every value here is an explicit hypothesis documented in docs/*_RU.md and repeat
 report['assumptions'] at run time; a profile only bundles them for convenient reuse.
 """
 
-# Latest full-boot profile (docs/YAMAHA_MA_INIT_RU.md): Yamaha MA chip ID/power/status hypotheses;
-# passes the yamaha.c ASSERT and stops at a WCDMA L1 clock write (0x90001904).
+# Latest full-boot profile (docs/WCDMA_L1_STMR_RU.md): Yamaha MA hypotheses, WCDMA STMR event words;
+# stops at an ADIE ADC register read (0x54) over SBI.
 
 # Values firmware MaDevDrv_VerifyRegisters expects after the MA software reset.
 MA_RESET_REGISTERS = {**{a: 0x60 for a in range(0xC0, 0xD0)}, **{a: 0x3C for a in range(0xD0, 0xE0)}}

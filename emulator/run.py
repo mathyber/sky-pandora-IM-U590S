@@ -371,7 +371,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                     raise UnsupportedRegister('PIC source/next-vector read outside verified sites')
                 if device is counter and offset == 0x4C0 and (event['pc'] != 0x2EE94D8 or firmware.sha256 != S0189128_SHA):
                     raise UnsupportedRegister('Timer status read outside verified post-write site')
-                if device is clock_gate and event['pc'] not in (0x180F29A, 0x01E3C42C):
+                if device is clock_gate and offset not in clock_gate.STMR_EVENT_WORDS and event['pc'] not in (0x180F29A, 0x01E3C42C):
                     raise UnsupportedRegister('Clock-gate read outside verified discarded-load site')
                 if device is irq and offset == 0x494 and (event['pc'] != 0xFC2176 or firmware.sha256 != S0189128_SHA):
                     raise UnsupportedRegister('SBI completion status read outside verified poll site')
@@ -462,7 +462,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                     raise UnsupportedRegister('USB startup write outside verified HAL_hsusb_Write32')
                 if device is counter and offset == 0x4C4 and (event['pc'] != 0x2EE94D6 or firmware.sha256 != S0189128_SHA):
                     raise UnsupportedRegister('Timer compare write outside verified site')
-                if device is clock_gate and event['pc'] not in ((0x180F3F0, 0x01E3C91E, 0x01E3C92C) if offset == 0x970 else (0x180F2A0, 0x01E3C42E)):
+                if device is clock_gate and offset not in clock_gate.STMR_EVENT_WORDS and event['pc'] not in ((0x180F3F0, 0x01E3C91E, 0x01E3C92C) if offset == 0x970 else (0x180F2A0, 0x01E3C42E)):
                     raise UnsupportedRegister('Clock-gate write outside verified full-store site')
                 if device is auxiliary_clock and offset == 0xC and (
                         event['pc'] not in (0x56DD5A, 0x56DD6A) or firmware.sha256 != S0189128_SHA):

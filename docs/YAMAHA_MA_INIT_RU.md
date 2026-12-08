@@ -150,3 +150,5 @@ PowerShell: `-CoReg`, `-CoHostStatus`, `-MaReg`.
 
 - WCDMA L1: запись в регистр тактирования `0x90001904` из `wl1_enable_clocks`.
 - Маркировка чипа Yamaha на плате (`YMU…`) и даташит заменят заглушки.
+
+Продолжение: [WCDMA L1: тактирование и регистры событий STMR](WCDMA_L1_STMR_RU.md).

@@ -861,8 +861,35 @@ class ClockGateInit:
         self.clear_writes = 0
         self.stmr_enable_writes = 0
         self.rxf_discarded_reads = self.rxf_clear_writes = 0
+        self.stmr_events = {}
+        self.stmr_event_writes = 0
+        self.stmr_event_history = []
+
+    # stmr_init (0x01EDEB46) clears three STMR event words listed in the table at 0x03269818
+    # (fields 0x1F000000 / 0xFF0000 / 0xFFFF); stmr_set_event_* read-modify-write them.
+    # Hypothesis: written value reads back. Event timing and interrupts are not modeled.
+    # stmr_set_event_firing_times (0x01EDED62): 32 firing-time words 0x8C0..0x93C from the
+    # table at 0x03269940, each written as (time << 8) & 0xFF00 with time <= 0x95.
+    STMR_FIELDS = {**dict.fromkeys((0x8B0, 0x8B4, 0x8B8), 0x1FFFFFFF),
+                   **dict.fromkeys(range(0x8C0, 0x940, 4), 0xFF00)}
+    STMR_EVENT_WORDS = tuple(STMR_FIELDS)
+
+    def read_stmr_event(self, offset, size):
+        if size != 4 or offset not in self.stmr_events:
+            raise UnsupportedRegister(f'STMR event word {offset:#x} read before any write')
+        return self.stmr_events[offset]
+
+    def write_stmr_event(self, offset, size, value):
+        if size != 4 or value & ~self.STMR_FIELDS[offset]:
+            raise UnsupportedRegister(f'STMR event word {offset:#x} write {value:#x} outside table fields')
+        self.stmr_events[offset] = value
+        self.stmr_event_writes += 1
+        if len(self.stmr_event_history) < 64:
+            self.stmr_event_history.append(dict(offset=offset, value=value))
 
     def read(self, offset, size):
+        if offset in self.STMR_EVENT_WORDS:
+            return self.read_stmr_event(offset, size)
         if (offset, size) != (0xD08, 4) or self.reads or self.writes:
             raise UnsupportedRegister('Unknown clock-gate register read')
         self.reads += 1
@@ -882,6 +909,9 @@ class ClockGateInit:
         if (offset, size, value) == (0x970, 4, 0):
             self.clear_writes += 1
             return
+        if offset in self.STMR_EVENT_WORDS:
+            self.write_stmr_event(offset, size, value)
+            return
         if (offset, size, value) == (0x970, 4, 1):
             # clkrgm_rm_handler_wcdma_stmr enable store (0x01E3C91E); write-only, no status.
             self.stmr_enable_writes += 1
@@ -893,6 +923,9 @@ class ClockGateInit:
     def state(self):
         return dict(reads=self.reads, writes=self.writes,
                     clear_writes=self.clear_writes, wcdma_stmr_enable_writes=self.stmr_enable_writes,
+                    stmr_event_words={hex(k): v for k, v in self.stmr_events.items()},
+                    stmr_event_writes=self.stmr_event_writes, stmr_event_history=self.stmr_event_history,
+                    stmr_events_modeled=False,
                     rxf_discarded_reads=self.rxf_discarded_reads, rxf_clear_writes=self.rxf_clear_writes,
                     discarded_initial_read_representative=0,
                     written_value=1 if self.writes else None,
@@ -904,13 +937,15 @@ class ClockCGCRegisters:
     size = 0x1000
     preserved = {0x90000000: (0x494, 0x4A4, 0x694, 0x6A4),
                  0x90002000: (0x42C, 0x430, 0x52C, 0x530)}
-    full_writes = {0x90001000: (0x03C, 0x040, 0x910, 0x918),
+    full_writes = {0x90001000: (0x03C, 0x040, 0x910, 0x918, 0x900, 0x904, 0x870),
                    0x90002000: (0x008, 0x00C),
                    0x90003000: (0x0A8, 0x0AC), 0x90006000: (0x030, 0x01C, 0x004)}
 
     # Full-store constants seen per word of bank 0x90001000: clock init (0 / 2) and the
     # clkrgm_rm_handler_wcdma_demod enable path (0x01E3C532..0x01E3C544).
-    observed_1000_values = {0x03C: (0, 0x1FF), 0x040: (2, 0x3F), 0x910: (0, 0x3FFFFF), 0x918: (0, 0x3FFFFF)}
+    observed_1000_values = {0x03C: (0, 0x1FF), 0x040: (2, 0x3F), 0x910: (0, 0x3FFFFF), 0x918: (0, 0x3FFFFF),
+                            # wl1_enable_clocks (0x01E7F8A2..0x01E7F8AE): constant stores, meaning unknown
+                            0x904: (0,), 0x900: (0,), 0x870: (0x20,)}
 
     # rfagc_init_pdm (0x0123A0B4): PDM block 0x90001400 and a second pair at 0x90005868.
     PDM_CONTROL = 0x400
