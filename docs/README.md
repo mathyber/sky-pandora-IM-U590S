@@ -1,5 +1,6 @@
 # Новые результаты исследования IM-U590S
 
+- [Yamaha MA: откуда ASSERT yamaha.c 347](YAMAHA_MA_INIT_RU.md).
 - [NV из дампа реального телефона](NV_DUMP_OVERRIDE_RU.md).
 - [mDSP: загрузка образа, старт и почтовый ящик команд](MDSP_START_RU.md).
 - [Живое окно эмулятора: экран, ход прогона, причина остановки](LIVE_VIEWER_RU.md).

@@ -78,3 +78,5 @@
 
 - Найти признак пересборки NV в `nv_init` / `nvim_build_sec`.
 - Аудиочип Yamaha: что возвращает `-8` в `yamaha.c:347`.
+
+Продолжение: [Yamaha MA: откуда ASSERT yamaha.c 347](YAMAHA_MA_INIT_RU.md).
