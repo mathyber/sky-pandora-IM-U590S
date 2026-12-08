@@ -62,5 +62,19 @@ class MDSPControlTests(unittest.TestCase):
             mdsp.service_start()
 
 
+    def test_module_ack_copies_mask_and_requests_irq(self):
+        memory = {0x912000B4: (1).to_bytes(2, 'little'), 0x9140035C: (0x20).to_bytes(4, 'little')}
+        mdsp = MDSPControl(ack_value=1, mailbox_ack=True, module_ack=True)
+        mdsp.memory_read = lambda address, size: memory[address]
+        mdsp.memory_write = lambda address, data: memory.__setitem__(address, data)
+        mdsp.write(8, 4, 0x80020000)
+        mdsp.service_mailbox()
+        self.assertEqual(memory[0x91400384], (0x20).to_bytes(4, 'little'))
+        self.assertTrue(mdsp.irq_pending)
+        self.assertEqual(mdsp.PIC_VECTOR, 15)
+        with self.assertRaises(ValueError):
+            MDSPControl(module_ack=True)  # needs the mailbox model
+
+
 if __name__ == '__main__':
     unittest.main()

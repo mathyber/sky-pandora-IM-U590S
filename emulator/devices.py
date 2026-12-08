@@ -2506,10 +2506,21 @@ class MDSPControl:
     HOLD, RUN = 3, 2
     INTERRUPT = 0x08
     INTERRUPT_STROBE = 0x80000000
+    # mdsp_start_modules_on_dsp writes the requested module mask here (virtual 0xFC10035C);
+    # mdsp_master_controller_isr (0x01B81F62) compares 0x91400384 (virtual 0xFC100384) with it.
+    MODULE_REQUEST, MODULE_ENABLED = 0x9140035C, 0x91400384
+    # tramp 0x29 (mdsp_register_dsp_services_isrs) -> HAL 0x28 -> PIC vector 15 (bank 0, bit 15)
+    PIC_VECTOR = 15
 
-    def __init__(self, ack_value=None, mailbox_ack=False):
+    def __init__(self, ack_value=None, mailbox_ack=False, module_ack=False):
         if ack_value is not None and not 1 <= ack_value <= 0xFFFF:
             raise ValueError('mDSP start acknowledgement must be a non-zero halfword')
+        if module_ack and not mailbox_ack:
+            raise ValueError('mDSP module acknowledgement needs the mailbox model')
+        self.module_ack = module_ack
+        self.irq_pending = False
+        self.irqs = 0
+        self.module_events = []
         self.ack_value = ack_value
         self.mailbox_ack = mailbox_ack
         self.interrupt_writes = []
@@ -2565,6 +2576,12 @@ class MDSPControl:
             raise UnsupportedRegister(f'Unknown mDSP mailbox flag {before:#x}')
         if before:
             self.memory_write(self.MAILBOX_FLAG, b'\0\0')
+        if before and self.module_ack:
+            mask = self.memory_read(self.MODULE_REQUEST, 4)
+            self.memory_write(self.MODULE_ENABLED, mask)
+            self.irq_pending = True
+            if len(self.module_events) < 256:
+                self.module_events.append(dict(mask=int.from_bytes(mask, 'little')))
         self.mailbox_pending = False
         if len(self.mailbox_events) < 256:
             self.mailbox_events.append(dict(interrupt=self.interrupt_writes[-1] if self.interrupt_writes else None,
@@ -2575,8 +2592,10 @@ class MDSPControl:
                     start_ack_hypothesis=self.ack_value, start_events=self.start_events,
                     mailbox_ack_hypothesis=self.mailbox_ack, interrupt_writes=self.interrupt_writes,
                     mailbox_events=self.mailbox_events,
+                    module_ack_hypothesis=self.module_ack, module_events=self.module_events,
+                    irqs_delivered=self.irqs, pic_vector=self.PIC_VECTOR if self.module_ack else None,
                     dsp_execution_modeled=False, dsp_results_modeled=False,
-                    dsp_to_arm_interrupts_modeled=False)
+                    dsp_to_arm_interrupts_modeled=self.module_ack)
 
 
 class I2CMasterWrites:
