@@ -45,5 +45,13 @@ class RFPdmTests(unittest.TestCase):
             ClockCGCRegisters(0x90006000, 0, lna_writes=True)
 
 
+    def test_pdm_control_rx_agc_enable_shape_only(self):
+        bank = ClockCGCRegisters(0x90001000, 0, pdm_control_word=0x47F)
+        bank.write(0x400, 4, (0x47F & 0x6D) | 0x300)
+        self.assertEqual(bank.read(0x400, 4), 0x36D)
+        with self.assertRaises(UnsupportedRegister):
+            bank.write(0x400, 4, 0x400)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -32,5 +32,16 @@ class AdieAdcTests(unittest.TestCase):
             AdieRegisters().set_adc({1: 0x9B}, None)
 
 
+    def test_adie_register_seed_is_explicit(self):
+        from emulator.devices import AdieRegisters, UnsupportedRegister
+        adie = AdieRegisters()
+        with self.assertRaises(UnsupportedRegister):
+            adie.read(0, 0)
+        adie.seed({0: 0})
+        self.assertEqual(adie.read(0, 0), 0)
+        with self.assertRaises(ValueError):
+            adie.seed({0x100: 0})
+
+
 if __name__ == '__main__':
     unittest.main()

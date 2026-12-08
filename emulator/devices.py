@@ -528,11 +528,12 @@ class AuxiliaryClockInit:
         self.pulse_reads = self.pulse_writes = 0
         self.pulse_commands = []
 
-    rxfe = None
+    windows = ()  # extra register models (RXFELatches, SBIHwRequestEnable) checked first
 
     def read(self, offset, size, discarded_clear=False, discarded_pulse=False, discarded_hw_misc=False, busy_poll=False):
-        if self.rxfe and self.rxfe.owns(self.base + offset):
-            return self.rxfe.read(self.base + offset, size)
+        for window in self.windows:
+            if window.owns(self.base + offset):
+                return window.read(self.base + offset, size)
         if self.sleepctl and self.sleepctl.owns(offset) and not busy_poll:
             return self.sleepctl.read(offset, size)
         if self.pdm_writes and size == 4 and offset in self.pdm_values and not (discarded_clear or discarded_pulse or discarded_hw_misc or busy_poll):
@@ -573,8 +574,9 @@ class AuxiliaryClockInit:
         return 0  # immediately discarded by original ASR, not hardware status
 
     def write(self, offset, size, value):
-        if self.rxfe and self.rxfe.owns(self.base + offset):
-            return self.rxfe.write(self.base + offset, size, value)
+        for window in self.windows:
+            if window.owns(self.base + offset):
+                return window.write(self.base + offset, size, value)
         if self.sleepctl and self.sleepctl.owns(offset):
             return self.sleepctl.write(offset, size, value)
         if self.pdm_writes and size == 4 and offset in (0x868, 0x86C) and 0 <= value <= 0xFFFFFFFF:
@@ -982,6 +984,37 @@ class RXFELatches:
                     effects_modeled=False)
 
 
+class SBIHwRequestEnable:
+    """HAL_sbi_HwRequestEnable (0x01923006): per SBI controller n (0x40 apart) it stores a RAM
+    shadow word to 0x90005500+0x40n+0xC and 0x80004600+0x40n+4; it never reads them back.
+    Only n = 0, 1 are accepted (n >= 2 would overlap the SSBI channel words at 0x90005580).
+    """
+    ADDRESSES = (0x9000550C, 0x9000554C, 0x80004604, 0x80004644)
+
+    def __init__(self):
+        self.values = {}
+        self.writes = 0
+        self.history = []
+
+    def owns(self, address):
+        return address in self.ADDRESSES
+
+    def read(self, address, size):
+        raise UnsupportedRegister(f'SBI HW request enable {address:#x} is write-only here')
+
+    def write(self, address, size, value):
+        if size != 4:
+            raise UnsupportedRegister(f'SBI HW request enable write {address:#x}/{size}')
+        self.values[address] = value
+        self.writes += 1
+        if len(self.history) < 64:
+            self.history.append(dict(address=f'{address:#010x}', value=f'{value:#x}'))
+
+    def state(self):
+        return dict(writes=self.writes, history=self.history, readback_modeled=False,
+                    request_effects_modeled=False)
+
+
 class ClockCGCRegisters:
     """Finite CGC words observed in AMSS; initial state is an explicit hypothesis."""
     size = 0x1000
@@ -1003,8 +1036,9 @@ class ClockCGCRegisters:
 
     # RX front end 0x90001400 (virtual 0xFB801400): constant stores of
     # rflib_msm_init_lna_and_mixer_range (0x0220E8A2), rfagc_init_lna_ctl (0x0123A2B4) and
-    # rfagc_init_agc_ctl_for_gtow (0x0123B53C, +0x40C = 1).
-    LNA_WRITES = {0x404: (0x3060,), 0x408: (0x24,), 0x40C: (1,), 0x410: (0x1001,), 0x414: (0x1001,), 0x474: (0x1001,)}
+    # rfagc_init_agc_ctl_for_gtow (0x0123B53C, +0x40C = 1); rflib_msm_enable_lna_and_mixer_range
+    # (0x0220E8C2) stores +0x404 = 0x50A12.
+    LNA_WRITES = {0x404: (0x3060, 0x50A12), 0x408: (0x24,), 0x40C: (1,), 0x410: (0x1001,), 0x414: (0x1001,), 0x474: (0x1001,)}
     # LDR whose result is overwritten before use (inside INTLOCK, before the STR of 0x1001).
     LNA_DISCARDED_READS = {0x0220E8B2: 0x474, 0x0123A2C6: 0x410, 0x0123A2D8: 0x414}
 
@@ -1043,11 +1077,12 @@ class ClockCGCRegisters:
             raise ValueError('GSTMR count word: bits 4..18 only, quarter symbols below 5000')
         self.gstmr_count = word
 
-    rxfe = None
+    windows = ()  # extra register models (RXFELatches, SBIHwRequestEnable) checked first
 
     def read(self, offset, size):
-        if self.rxfe and self.rxfe.owns(self.base + offset):
-            return self.rxfe.read(self.base + offset, size)
+        for window in self.windows:
+            if window.owns(self.base + offset):
+                return window.read(self.base + offset, size)
         if (size, offset) == (4, self.GSTMR_STATUS) and self.gstmr_count is not None:
             self.gstmr_count_reads += 1
             return self.gstmr_count
@@ -1063,8 +1098,9 @@ class ClockCGCRegisters:
         return 0  # representative; the original code overwrites the register value
 
     def write(self, offset, size, value):
-        if self.rxfe and self.rxfe.owns(self.base + offset):
-            return self.rxfe.write(self.base + offset, size, value)
+        for window in self.windows:
+            if window.owns(self.base + offset):
+                return window.write(self.base + offset, size, value)
         if self.lna and size == 4 and value in self.LNA_WRITES.get(offset, ()):
             self.values[offset] = value
             self.writes += 1
@@ -1074,7 +1110,9 @@ class ClockCGCRegisters:
         if self.pdm and size == 4 and 0 <= value <= 0xFFFFFFFF and (
                 offset in self.pdm_full_writes.get(self.base, ())
                 or self.base == 0x90001000 and offset == self.PDM_CONTROL
-                and value & ~self.values[offset] == 0):  # observed: AND-mask only, no bit set
+                and (value & ~self.values[offset] == 0  # observed: AND-mask only, no bit set
+                     # rfagc_enable_rx_agc (0x0123AB0A): (old & 0x6D) + 0x300, RX AGC enable bits 8..9
+                     or value == (self.values[offset] & 0x6D) | 0x300)):
             if len(self.pdm_history) < 64:
                 self.pdm_history.append(dict(offset=offset, value=value))
             self.values[offset] = value
@@ -2025,13 +2063,21 @@ class UIMInitializationRegisters:
         self.writes = 0
         self.history = []
 
+    windows = ()
+
     def read(self, offset, size):
+        for window in self.windows:
+            if window.owns(self.base + offset):
+                return window.read(self.base + offset, size)
         if (offset, size) == (self.STATUS, 4) and self.status_word is not None:
             self.status_reads += 1
             return self.status_word
         raise UnsupportedRegister(f'Unknown UIM read {offset:#x}/{size}; no status or readback modeled')
 
     def write(self, offset, size, value):
+        for window in self.windows:
+            if window.owns(self.base + offset):
+                return window.write(self.base + offset, size, value)
         allowed = self.offsets + ((self.RX_WATERMARK,) if self.no_card else ())
         if size != 4 or offset not in allowed or not 0 <= value <= 0xFFFFFFFF:
             raise UnsupportedRegister(f'Unknown UIM initialization write {offset:#x}/{size}')
@@ -3400,9 +3446,17 @@ class RTR6285Registers(PMICRegisters):
 class AdieRegisters(PMICRegisters):
     """Byte registers of the codec analog die (ADIE) written by adie_init over SBI channel 1.
 
-    No initial value is known, so any read before a guest write stops emulation.
+    No initial value is known: a read before a guest write stops emulation unless the
+    register was given an explicit hypothesis (seed, --adie-reg).
     """
-    name, option = 'ADIE', 'an ADIE register hypothesis (not implemented)'
+    name, option = 'ADIE', '--adie-reg'
+
+    def seed(self, initial):
+        for address, value in initial.items():
+            if not (0 <= address <= 0xFF and 0 <= value <= 0xFF):
+                raise ValueError('ADIE register hypotheses must be byte address=byte value')
+        self.initial = {**self.initial, **initial}
+        self.values.update(initial)
 
     # adie_read_adc_conv (0x01800B20) reads 0x54, 0x53, 0x4F; adie_adc_sbi_callback (0x00F8030C):
     # 0x54 bit 0 = conversion done, 0x53 = result (8-bit mode when 0x4F bits 2-3 are 0).
