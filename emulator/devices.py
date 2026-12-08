@@ -3256,6 +3256,43 @@ class AdieRegisters(PMICRegisters):
     """
     name, option = 'ADIE', 'an ADIE register hypothesis (not implemented)'
 
+    # adie_read_adc_conv (0x01800B20) reads 0x54, 0x53, 0x4F; adie_adc_sbi_callback (0x00F8030C):
+    # 0x54 bit 0 = conversion done, 0x53 = result (8-bit mode when 0x4F bits 2-3 are 0).
+    # The AMUX channel is the high nibble of PMIC register 0x1D (pm_adc_config_mux 0x00F801F0).
+    ADC_STATUS, ADC_RESULT, ADC_RESOLUTION, PMIC_AMUX = 0x54, 0x53, 0x4F, 0x1D
+
+    adc_codes = None
+    adc_pmic = None
+    adc_log = ()
+
+    def set_adc(self, codes, pmic):
+        if pmic is None or any(not 0 <= c <= 0xF or not 0 <= v <= 0xFF for c, v in codes.items()):
+            raise ValueError('ADIE ADC codes need the PMIC model and channel 0..15 = 8-bit code')
+        self.adc_codes, self.adc_pmic, self.adc_log = dict(codes), pmic, []
+
+    def read(self, slave, address):
+        if self.adc_codes is None or address not in (self.ADC_STATUS, self.ADC_RESULT):
+            return super().read(slave, address)
+        if self.values.get(self.ADC_RESOLUTION, 0xFF) & 0xC:
+            raise UnsupportedRegister('ADIE ADC read outside the 8-bit mode (0x4F bits 2-3)')
+        mux = self.adc_pmic.values.get(self.PMIC_AMUX)
+        channel = None if mux is None else mux >> 4
+        if channel not in self.adc_codes:
+            raise UnsupportedRegister(f'ADIE ADC code for AMUX channel {channel!r} not given; use --adie-adc-code')
+        self.reads += 1
+        if address == self.ADC_STATUS:
+            return 0x01  # conversion done at once
+        if len(self.adc_log) < 64:
+            self.adc_log.append(dict(channel=channel, prescale=mux & 0xF, code=self.adc_codes[channel]))
+        return self.adc_codes[channel]
+
+    def state(self):
+        result = super().state()
+        if self.adc_codes is not None:
+            result.update(adc_code_hypotheses=self.adc_codes, adc_conversions=self.adc_log,
+                          adc_timing_modeled=False)
+        return result
+
 
 class SSBIChannels:
     """SSBI-like channels 0x80005000+n*0x100 programmed by AMSS 0x00FC1EC4.

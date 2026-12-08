@@ -4,8 +4,8 @@ Every value here is an explicit hypothesis documented in docs/*_RU.md and repeat
 report['assumptions'] at run time; a profile only bundles them for convenient reuse.
 """
 
-# Latest full-boot profile (docs/WCDMA_L1_STMR_RU.md): Yamaha MA hypotheses, WCDMA STMR event words;
-# stops at an ADIE ADC register read (0x54) over SBI.
+# Latest full-boot profile (docs/WCDMA_L1_STMR_RU.md): Yamaha MA hypotheses, WCDMA STMR event words,
+# VBATT ADC code; stops at ERROR_FATAL wl1m.c 5404 (mDSP WCDMA download timeout).
 
 # Values firmware MaDevDrv_VerifyRegisters expects after the MA software reset.
 MA_RESET_REGISTERS = {**{a: 0x60 for a in range(0xC0, 0xD0)}, **{a: 0x3C for a in range(0xD0, 0xE0)}}
@@ -25,7 +25,7 @@ FULL_BOOT = dict(
         timer_write_status_bit0=1, hw_misc_word=0, ssbi_busy_bit0=0,
         pmic_registers={0x02: 0x30}, pmic_fill=0, adie_a04_bits=0, bbrx_registers={0x01: 0},
         clock_reset_word=0, i2c_control_words={0x8: 0, 0xA: 0}, co_registers={7: 0x38, 0x64: 0xFF, 0x66: 0xFF, 0x80: 1, 0xB4: 0xFF, 0xB5: 0xFF},
-        co_host_status=True, ma_registers=MA_RESET_REGISTERS,
+        co_host_status=True, ma_registers=MA_RESET_REGISTERS, adie_adc_codes={1: 0x9B},
         hw_revision_word=0x101C00E1,
         mddi_registers={0x68: 0, 0x8C: 0x10, 0x30: 0, 0x58: 0}, mddi_client_registers={0xBB: 0},
         gpio_input_bits={5: 0, 2: 0, 3: 0x400, 0: 0x4}, mdp_registers={0x00: 0, 0x20: 0, 0x1C: 0},
