@@ -29,5 +29,21 @@ class RFPdmTests(unittest.TestCase):
         self.assertEqual(aux.state()['pdm_pair_writes'], {0x868: 0, 0x86C: 0})
 
 
+    def test_lna_constant_stores_and_discarded_reads(self):
+        strict = ClockCGCRegisters(0x90001000, 0)
+        with self.assertRaises(UnsupportedRegister):
+            strict.write(0x404, 4, 0x3060)
+        bank = ClockCGCRegisters(0x90001000, 0, lna_writes=True)
+        bank.write(0x404, 4, 0x3060)
+        self.assertEqual(bank.read_lna_discarded(0x474, 4, 0x0220E8B2), 0)
+        bank.write(0x474, 4, 0x1001)
+        with self.assertRaises(UnsupportedRegister):
+            bank.write(0x404, 4, 0x3061)
+        with self.assertRaises(UnsupportedRegister):
+            bank.read_lna_discarded(0x410, 4, 0x0220E8B2)
+        with self.assertRaises(ValueError):
+            ClockCGCRegisters(0x90006000, 0, lna_writes=True)
+
+
 if __name__ == '__main__':
     unittest.main()

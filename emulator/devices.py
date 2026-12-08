@@ -951,9 +951,21 @@ class ClockCGCRegisters:
     PDM_CONTROL = 0x400
     pdm_full_writes = {0x90001000: (0x428, 0x42C, 0x434)}  # 0x90005868/586C: AuxiliaryClockInit
 
-    def __init__(self, base, initial_word=None, pdm_control_word=None):
+    # RX front end 0x90001400 (virtual 0xFB801400): constant stores of
+    # rflib_msm_init_lna_and_mixer_range (0x0220E8A2), rfagc_init_lna_ctl (0x0123A2B4) and
+    # rfagc_init_agc_ctl_for_gtow (0x0123B53C, +0x40C = 1).
+    LNA_WRITES = {0x404: (0x3060,), 0x408: (0x24,), 0x40C: (1,), 0x410: (0x1001,), 0x414: (0x1001,), 0x474: (0x1001,)}
+    # LDR whose result is overwritten before use (inside INTLOCK, before the STR of 0x1001).
+    LNA_DISCARDED_READS = {0x0220E8B2: 0x474, 0x0123A2C6: 0x410, 0x0123A2D8: 0x414}
+
+    def __init__(self, base, initial_word=None, pdm_control_word=None, lna_writes=False):
         if base not in self.preserved and base not in self.full_writes:
             raise ValueError('Unknown CGC bank')
+        if lna_writes and base != 0x90001000:
+            raise ValueError('RX LNA writes live in CGC bank 0x90001000')
+        self.lna = lna_writes
+        self.lna_history = []
+        self.lna_discarded_reads = 0
         if pdm_control_word is not None and not 0 <= pdm_control_word <= 0xFFFFFFFF:
             raise ValueError('PDM control seed must fit 32 bits')
         self.pdm = pdm_control_word is not None
@@ -990,7 +1002,19 @@ class ClockCGCRegisters:
         self.reads += 1
         return self.values[offset]
 
+    def read_lna_discarded(self, offset, size, pc):
+        if not self.lna or size != 4 or self.LNA_DISCARDED_READS.get(pc) != offset:
+            raise UnsupportedRegister(f'Unknown RX LNA read {self.base+offset:#x}/{size}')
+        self.lna_discarded_reads += 1
+        return 0  # representative; the original code overwrites the register value
+
     def write(self, offset, size, value):
+        if self.lna and size == 4 and value in self.LNA_WRITES.get(offset, ()):
+            self.values[offset] = value
+            self.writes += 1
+            if len(self.lna_history) < 64:
+                self.lna_history.append(dict(offset=offset, value=value))
+            return
         if self.pdm and size == 4 and 0 <= value <= 0xFFFFFFFF and (
                 offset in self.pdm_full_writes.get(self.base, ())
                 or self.base == 0x90001000 and offset == self.PDM_CONTROL
@@ -1023,6 +1047,8 @@ class ClockCGCRegisters:
     def state(self):
         return dict(initial_word_hypothesis=self.initial_word, registers=self.values,
                     reads=self.reads, writes=self.writes, gate_effects_modeled=False,
+                    lna_writes_modeled=self.lna, lna_history=self.lna_history,
+                    lna_discarded_reads=self.lna_discarded_reads, lna_effects_modeled=False,
                     gstmr_count_hypothesis=self.gstmr_count, gstmr_count_reads=self.gstmr_count_reads,
                     gstmr_running_modeled=False,
                     pdm_modeled=self.pdm, pdm_history=self.pdm_history, pdm_output_effects_modeled=False)
