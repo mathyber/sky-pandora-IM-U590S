@@ -1778,10 +1778,25 @@ class ExternalCoPorts:
     """
     base, size = 0x38000000, 0x1000
 
-    def __init__(self, initial=None):
+    STATUS_FIFOS_EMPTY = 0x03  # bit 0 immediate FIFO empty, bit 1 delayed FIFO empty (machdep_Wait*FifoEmpty)
+    STATUS_READ_READY = 0x40   # polled by _machdep_ReceiveData before reading port +2
+    READ_COMMAND = 0x80        # data byte that follows the 7-bit address chunks of a read packet
+
+    def __init__(self, initial=None, host_status=False, internal_registers=None):
         if initial is not None and any(not 0 <= a <= 0xFF or not 0 <= v <= 0xFF for a, v in initial.items()):
             raise ValueError('External Co initial registers require byte address=byte value')
+        if internal_registers is not None and (not host_status or any(not 0 <= a < 0x6000 or not 0 <= v <= 0xFF for a, v in internal_registers.items())):
+            raise ValueError('MA internal registers need the host status model and address<0x6000=byte')
         self.initial = None if initial is None else dict(initial)
+        self.host_status = host_status
+        self.internal = None if internal_registers is None else dict(internal_registers)
+        self.read_mode = False
+        self.packet_address = None
+        self.packet_shift = 0
+        self.packet_done = False
+        self.read_ready = False
+        self.packet_reads = []
+        self.status_reads = 0
         self.registers = {} if initial is None else dict(initial)
         self.reads = 0
         self.read_log = []
@@ -1792,6 +1807,17 @@ class ExternalCoPorts:
         self.register_writes = {}
 
     def read(self, offset, size):
+        if self.host_status and size == 1 and offset == 0:
+            self.status_reads += 1
+            return self.STATUS_FIFOS_EMPTY | (self.STATUS_READ_READY if self.read_ready else 0)
+        if self.host_status and size == 1 and offset == 2:
+            if not self.read_ready or self.internal is None or self.packet_address not in self.internal:
+                raise UnsupportedRegister(f'Unknown MA internal register read {self.packet_address!r}; use --ma-reg explicitly')
+            value = self.internal[self.packet_address]
+            self.read_ready = False
+            if len(self.packet_reads) < 128:
+                self.packet_reads.append(dict(address=self.packet_address, value=value))
+            return value
         if offset != 6 or size != 1 or self.initial is None or self.selected not in self.registers:
             raise UnsupportedRegister(f'Unknown external Co port read {offset:#x}/{size}; selected={self.selected!r}, use --co-reg explicitly')
         value = self.registers[self.selected]
@@ -1805,6 +1831,22 @@ class ExternalCoPorts:
             raise UnsupportedRegister(f'Unknown external Co port write {offset:#x}/{size}')
         if offset == 6 and self.selected is None:
             raise UnsupportedRegister('External Co data written without selected address')
+        if self.host_status and offset == 0:
+            # _machdep_ReceiveData: status 3 opens a read packet; 0x41 then 0x80 close it.
+            if value & 0x7F == 3:
+                self.read_mode, self.packet_address, self.packet_shift = True, 0, 0
+                self.packet_done = self.read_ready = False
+            elif value & 0x7F == 0:
+                self.read_mode = False
+        elif self.host_status and offset == 2 and self.read_mode:
+            if not self.packet_done:
+                self.packet_address |= (value & 0x7F) << self.packet_shift
+                self.packet_shift += 7
+                self.packet_done = bool(value & 0x80)
+            elif value == self.READ_COMMAND:
+                self.read_ready = True
+            else:
+                raise UnsupportedRegister(f'Unknown MA read packet byte {value:#x} after address {self.packet_address:#x}')
         if offset == 4:
             self.selected = value
         elif offset == 6:
@@ -1821,7 +1863,9 @@ class ExternalCoPorts:
                     selected_address=self.selected, writes=self.writes, reads=self.reads, read_log=self.read_log,
                     write_history=self.history, last_register_writes=self.register_writes,
                     port_write_counts=self.port_write_counts, command_effects_modeled=False,
-                    readback_modeled=self.initial is not None, status_modeled=False, fifo_modeled=False,
+                    readback_modeled=self.initial is not None, status_modeled=self.host_status,
+                    status_reads=self.status_reads, internal_register_hypotheses=self.internal,
+                    packet_reads=self.packet_reads, fifo_modeled=False,
                     audio_output_modeled=False, irq_delivery_modeled=False)
 
 

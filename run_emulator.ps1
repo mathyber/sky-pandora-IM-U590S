@@ -88,6 +88,8 @@ param(
     [int]$ProbeIdleIrqCount = 1,
     [Nullable[uint32]]$ProbeIdleIrqSpacing = $null,
     [string[]]$CoReg = @(),
+    [switch]$CoHostStatus,
+    [string[]]$MaReg = @(),
     [Nullable[uint32]]$HwRevisionWord = $null,
     [string[]]$MddiReg = @(),
     [string[]]$MddiClientReg = @(),
@@ -365,6 +367,12 @@ try {
     }
     foreach ($reg in $CoReg) {
         $clockArgs += @("--co-reg", "$reg")
+    }
+    if ($CoHostStatus) {
+        $clockArgs += @("--co-host-status")
+    }
+    foreach ($reg in $MaReg) {
+        $clockArgs += @("--ma-reg", "$reg")
     }
     foreach ($reg in $I2cControlWord) {
         $clockArgs += @("--i2c-control-word", "$reg")
