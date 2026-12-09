@@ -2770,7 +2770,12 @@ class MDSPControl:
     WCDMA_READY, WCDMA_MODULE = 0x91000BBC, 0x40
 
     def __init__(self, ack_value=None, mailbox_ack=False, module_ack=False, gsm_ready_value=None,
-                 wcdma_ready_value=None):
+                 wcdma_ready_value=None, sync_done=False):
+        if sync_done and not module_ack:
+            raise ValueError('mDSP sync-command completion needs the module/interrupt model')
+        self.sync_done = sync_done
+        self.sync_pending = False
+        self.sync_done_events = []
         if ack_value is not None and not 1 <= ack_value <= 0xFFFF:
             raise ValueError('mDSP start acknowledgement must be a non-zero halfword')
         if module_ack and not mailbox_ack:
@@ -2808,7 +2813,8 @@ class MDSPControl:
 
     def write(self, offset, size, value):
         if (offset, size, value) == (self.SYNC_COMMAND, 4, 1) and self.mailbox_ack:
-            self.sync_commands += 1  # ARM-to-DSP signal only; no DSP completion is modeled
+            self.sync_commands += 1  # ARM-to-DSP signal; completion only with sync_done
+            self.sync_pending = self.sync_done
             return
         if (offset, size) == (self.INTERRUPT, 4) and self.mailbox_ack and value & 0xFFFF == 0:
             if len(self.interrupt_writes) < 256:
@@ -2870,12 +2876,41 @@ class MDSPControl:
             self.mailbox_events.append(dict(interrupt=self.interrupt_writes[-1] if self.interrupt_writes else None,
                                             flag_before=before))
 
+    # mdsp_wcdma_l1_event_isr_handler (0x027ED5FE, registered by l1m_init_mdsp_and_rf as
+    # mdsp_register_isr(2, handler, 0), i.e. app 2, DSP-to-ARM line 0) tests event 0 at the
+    # halfword whose DSP-virtual address is entry +0x10C of the table at [0x059859BC]; event 0's
+    # callback is mdsp_sync_cmd_done_isr (0x027ECB98, mdsp_sync_init).
+    SHARED_TABLE = 0x059859BC
+    SYNC_EVENT_ENTRY = 0x10C
+    DSP_VIRTUAL_OFFSET = 0x6AD00000  # 0xFBD00000 -> 0x91000000, 0xFBF0.. -> 0x9120.., 0xFC10.. -> 0x9140..
+    DSP_VIRTUAL_RANGE = (0xFBD00000, 0xFC900000)
+
+    def dsp_physical(self, virtual):
+        low, high = self.DSP_VIRTUAL_RANGE
+        if not low <= virtual < high:
+            raise UnsupportedRegister(f'mDSP shared pointer {virtual:#x} outside the DSP bank window')
+        return virtual - self.DSP_VIRTUAL_OFFSET
+
+    def service_sync(self):
+        if not self.sync_pending:
+            return
+        if self.memory_read is None or self.memory_write is None:
+            raise UnsupportedRegister('mDSP sync completion needs guest memory bindings')
+        table = int.from_bytes(self.memory_read(self.SHARED_TABLE, 4), 'little')
+        pointer = int.from_bytes(self.memory_read(table + self.SYNC_EVENT_ENTRY, 4), 'little')
+        address = self.dsp_physical(pointer)
+        self.memory_write(address, (1).to_bytes(2, 'little'))
+        self.irq_pending = True
+        self.sync_pending = False
+        if len(self.sync_done_events) < 256:
+            self.sync_done_events.append(dict(command=self.sync_commands, flag=address))
+
     def state(self):
         return dict(word=self.word, writes=self.writes, write_count=self.write_count,
                     start_ack_hypothesis=self.ack_value, start_events=self.start_events,
                     mailbox_ack_hypothesis=self.mailbox_ack, interrupt_writes=self.interrupt_writes,
                     mailbox_events=self.mailbox_events, sync_command_signals=self.sync_commands,
-                    sync_command_completion_modeled=False,
+                    sync_command_completion_modeled=self.sync_done, sync_done_events=self.sync_done_events,
                     module_ack_hypothesis=self.module_ack, module_events=self.module_events,
                     irqs_delivered=self.irqs, gsm_ready_hypothesis=self.gsm_ready_value,
                     gsm_ready_writes=self.gsm_ready_events, wcdma_ready_hypothesis=self.wcdma_ready_value,
