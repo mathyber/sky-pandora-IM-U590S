@@ -103,6 +103,24 @@ class BootProbeTests(unittest.TestCase):
         self.assertTrue(any(i['pc'] == result['registers']['pc'] for i in context))
         self.assertLessEqual(sum(len(bytes.fromhex(i['bytes'])) for i in context), 192)
 
+    def test_live_event_log_watches_and_stops_at_pc(self):
+        import json, tempfile
+        first = probe(self.firmware, 24, 5)
+        target = first['trace_tail'][10]['pc']
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / 'events.jsonl'
+            result = probe(self.firmware, 24, 5, watch_pcs={target: 'target'}, stop_at_pcs=[target],
+                           event_log=str(log), progress_every=5)
+            events = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
+        self.assertEqual(result['stop'], 'stop_at_pc')
+        self.assertEqual(result['stop_at_pc'], target)
+        self.assertLessEqual(result['instructions'], 11)
+        kinds = [e['kind'] for e in events]
+        self.assertIn('progress', kinds)
+        self.assertEqual(kinds[-3:], ['pc', 'stop_at_pc', 'end'])
+        self.assertEqual(events[-3]['label'], 'target')
+        self.assertEqual(result['watch_hits'][hex(target)]['hits'], 1)
+
     def test_guest_enables_mmu_before_missing_ram(self):
         result = probe(self.firmware, 100000, 30)
         self.assertEqual(result['stop'], 'unmapped_memory')
