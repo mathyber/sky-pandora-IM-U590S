@@ -43,6 +43,12 @@ class WcdmaClockTests(unittest.TestCase):
         gate.write(0x824, 4, 1)
         self.assertEqual(gate.read(0x830, 4), 1234)
         self.assertEqual(gate.state()['stmr_latches'], 1)
+        gate.write(0x820, 4, 0)
+        gate.write(0x808, 4, 4)
+        with self.assertRaises(UnsupportedRegister):
+            gate.write(0x808, 4, 5)
+        self.assertEqual(len(gate.state()['stmr_command_writes']), 2)
+        self.assertEqual(gate.read(0x80C, 4), 1234 // 8)
 
 
 if __name__ == '__main__':

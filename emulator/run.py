@@ -1056,7 +1056,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     if mdsp_module_ack:
         report['assumptions'].append('Experimental mDSP module enable: after a mailbox command with flag 1 the DSP copies the mask 0x9140035C to 0x91400384 and raises PIC vector 15 (tramp 0x29 -> HAL 0x28), requested when the PIC is free and the vector enabled, entered when CPU IRQs are unmasked; no DSP code runs')
     if wcdma_stmr_running:
-        report['assumptions'].append('Experimental WCDMA STMR latch: a store of 1 to 0x90004824 captures the chip x 8 position in the 10 ms frame (307200 per frame) from the instruction count at the slow-counter rate (128 instructions per 32.768 kHz tick); 0x90004830 returns it; frame/slot counters, events and interrupts not modeled')
+        report['assumptions'].append('Experimental WCDMA STMR latch: a store of 1 to 0x90004824 captures the chip x 8 position in the 10 ms frame (307200 per frame) from the instruction count at the slow-counter rate (128 instructions per 32.768 kHz tick); 0x90004830 returns it; value/command stores 0x90004820 / 0x90004808=4 are logged without adjusting it; 0x9000480C reads the live chip position (cx8 / 8, upper bits 0); frame/slot counters, events and interrupts not modeled')
     if gstmr_running:
         report['assumptions'].append('Experimental running GSTMR: status 0x90006000 counts quarter symbols 0..4999 linearly from the last frame-tick request (held at 4999 if the next tick is late) and bit 18 is the frame-number parity; gstmr_init/terminal-count writes do not move it; gstmr_delay_interrupt words 0x180000 | qsym << 4 are accepted and logged without shifting the tick')
     if gstmr_frame_irq:

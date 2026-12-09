@@ -872,6 +872,8 @@ class ClockGateInit:
         self.stmr_events = {}
         self.stmr_event_writes = 0
         self.stmr_event_history = []
+        self.stmr_commands = []
+        self.stmr_values = {}
 
     # stmr_init (0x01EDEB46) clears three STMR event words listed in the table at 0x03269818
     # (fields 0x1F000000 / 0xFF0000 / 0xFFFF); stmr_set_event_* read-modify-write them.
@@ -886,7 +888,17 @@ class ClockGateInit:
     # reads +0x830 (bits 0..18, kept as a timestamp). Optional running model: the latch captures
     # the chip x 8 position in the 10 ms frame (307200 per frame) from stmr_clock().
     STMR_LATCH, STMR_LATCHED_CX8 = 0x824, 0x830
-    STMR_LATCH_WORDS = (STMR_LATCH, STMR_LATCHED_CX8)
+    # Value/command pair: l1m_send_start_agc_cmd_to_mdsp (0x01BE8D2C) stores +0x820 then +0x808 = 4,
+    # as do sleep_drv_set_wall_time_modifier and drx_recover_stmr. Logged only; the running count
+    # is not adjusted.
+    STMR_MODIFIER, STMR_COMMAND, STMR_COMMANDS = 0x820, 0x808, (4,)
+    # Live count +0x80C: l1m_send_start_agc_cmd_to_mdsp (0x01BE8E46) and drx_wake_up use the low
+    # 16 bits as the chip position in the frame (window maths with 38400 chips per frame).
+    # Upper bits are not used at those sites and read as 0 here.
+    STMR_LIVE_CHIPS = 0x80C
+    STMR_LATCH_WORDS = (STMR_LATCH, STMR_LATCHED_CX8, STMR_MODIFIER, STMR_COMMAND, STMR_LIVE_CHIPS)
+    stmr_commands = ()
+    stmr_live_reads = 0
     STMR_CX8_PER_FRAME = 307200
     stmr_clock = None
     stmr_latched = None
@@ -906,6 +918,9 @@ class ClockGateInit:
             self.stmr_event_history.append(dict(offset=offset, value=value))
 
     def read(self, offset, size):
+        if self.stmr_clock is not None and (offset, size) == (self.STMR_LIVE_CHIPS, 4):
+            self.stmr_live_reads += 1
+            return self.stmr_clock() // 8
         if self.stmr_clock is not None and (offset, size) == (self.STMR_LATCHED_CX8, 4):
             if self.stmr_latched is None:
                 raise UnsupportedRegister('WCDMA STMR latched count read before a latch')
@@ -926,6 +941,12 @@ class ClockGateInit:
         return 0  # representative; the value is discarded by the original code
 
     def write(self, offset, size, value):
+        if self.stmr_clock is not None and size == 4 and (
+                offset == self.STMR_MODIFIER or offset == self.STMR_COMMAND and value in self.STMR_COMMANDS):
+            self.stmr_values[offset] = value
+            if len(self.stmr_commands) < 64:
+                self.stmr_commands.append(dict(offset=offset, value=value))
+            return
         if self.stmr_clock is not None and (offset, size, value) == (self.STMR_LATCH, 4, 1):
             cx8 = self.stmr_clock()
             if not 0 <= cx8 < self.STMR_CX8_PER_FRAME:
@@ -956,7 +977,7 @@ class ClockGateInit:
                     stmr_event_words={hex(k): v for k, v in self.stmr_events.items()},
                     stmr_event_writes=self.stmr_event_writes, stmr_event_history=self.stmr_event_history,
                     stmr_events_modeled=False, stmr_running_modeled=self.stmr_clock is not None,
-                    stmr_latches=self.stmr_latches, stmr_last_latched_cx8=self.stmr_latched,
+                    stmr_latches=self.stmr_latches, stmr_live_chip_reads=self.stmr_live_reads, stmr_command_writes=list(self.stmr_commands), stmr_last_latched_cx8=self.stmr_latched,
                     rxf_discarded_reads=self.rxf_discarded_reads, rxf_clear_writes=self.rxf_clear_writes,
                     discarded_initial_read_representative=0,
                     written_value=1 if self.writes else None,
