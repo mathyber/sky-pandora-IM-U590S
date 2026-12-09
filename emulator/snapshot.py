@@ -10,6 +10,7 @@ it would have done earlier is not replayed.
 """
 from collections import deque
 import io
+import json
 import pickle
 import types
 import zlib
@@ -166,12 +167,31 @@ def save(path, *, fingerprint, instructions, context, memory, cells_blob):
         pickle.dump(data, handle, protocol=pickle.HIGHEST_PROTOCOL)
 
 
-def load(path, fingerprint):
+def canonical(value):
+    """JSON text of an option value with string keys sorted as text (int keys become strings)."""
+    return json.dumps(json.loads(json.dumps(value, default=repr)), sort_keys=True)
+
+
+def load(path, fingerprint, allowed_changes=()):
+    """Load a snapshot; options other than allowed_changes must match the fingerprint."""
     with open(path, 'rb') as handle:
         data = pickle.load(handle)
     if data.get('format') != FORMAT:
         raise ValueError(f'Unsupported snapshot format {data.get("format")!r}')
-    if data['fingerprint'] != fingerprint:
-        raise ValueError('Snapshot was taken with different firmware or probe options')
+    saved = data['fingerprint']
+    if isinstance(saved, str) and isinstance(fingerprint, dict):
+        # Early snapshots kept the whole options dict as one JSON string; compare per key.
+        saved = {key: canonical(value) for key, value in json.loads(saved).items()}
+    if not isinstance(saved, dict) or not isinstance(fingerprint, dict):
+        if saved != fingerprint:
+            raise ValueError('Snapshot was taken with different firmware or probe options')
+    else:
+        unknown = set(allowed_changes) - set(fingerprint)
+        if unknown:
+            raise ValueError(f'Unknown options allowed to change: {sorted(unknown)}')
+        differing = sorted(key for key in set(saved) | set(fingerprint)
+                           if key not in allowed_changes and saved.get(key) != fingerprint.get(key))
+        if differing:
+            raise ValueError(f'Snapshot was taken with different firmware or probe options: {differing}')
     data['memory'] = [(begin, size, zlib.decompress(raw)) for begin, size, raw in data['memory']]
     return data

@@ -920,12 +920,71 @@ class ClockGateInit:
         if len(self.stmr_event_history) < 64:
             self.stmr_event_history.append(dict(offset=offset, value=value))
 
+    # Optional STMR event timer (stmr_events_modeled). Lines 0/1/2 = stmr_int0/1/2_isr
+    # (0x01EDEB66/7A/8E) via interrupt ids 0x13/0x14/0x15 -> PIC sources 1/2/3 (HAL descriptor
+    # masks 0x2/0x4/0x8). Per line: enable word (bits 0..15, stmr_enable_events via the table at
+    # 0x03269818), status read by the ISR, clear word written with the same bits by the ISR and by
+    # stmr_disable_events, and the firing-time words from the tables 0x03269940/A00/A60 (lines 1
+    # and 2 share 0x920..0x93C). Firing time (bits 8..15) counts 256-chip units, <= 0x95.
+    STMR_EVENT_LINES = (
+        dict(enable=0x8B0, status=0x890, clear=0x8A0, source=1, words=tuple(range(0x8C0, 0x900, 4))),
+        dict(enable=0x8B4, status=0x894, clear=0x8A4, source=2, words=tuple(range(0x900, 0x940, 4))),
+        dict(enable=0x8B8, status=0x898, clear=0x8A8, source=3, words=tuple(range(0x920, 0x940, 4))))
+    STMR_EVENT_CX8_UNIT = 256 * 8
+    stmr_events_modeled = False
+    stmr_event_status = (0, 0, 0)
+    stmr_event_fires = 0
+    stmr_event_clears = 0
+    stmr_event_log = ()
+
+    def stmr_event_offsets(self):
+        return {line[key] for line in self.STMR_EVENT_LINES for key in ('status', 'clear')}
+
+    def stmr_event_step(self, previous_cx8, current_cx8):
+        """Set status bits of enabled events whose firing time lies in (previous, current]."""
+        status = list(self.stmr_event_status)
+        for index, line in enumerate(self.STMR_EVENT_LINES):
+            enabled = self.stmr_events.get(line['enable'], 0) & 0xFFFF
+            for bit, word in enumerate(line['words']):
+                if not enabled >> bit & 1 or word not in self.stmr_events:
+                    continue
+                fire = (self.stmr_events[word] >> 8 & 0xFF) * self.STMR_EVENT_CX8_UNIT
+                crossed = (previous_cx8 < fire <= current_cx8 if previous_cx8 <= current_cx8
+                           else fire > previous_cx8 or fire <= current_cx8)
+                if crossed and not status[index] >> bit & 1:
+                    status[index] |= 1 << bit
+                    self.stmr_event_fires += 1
+                    if len(self.stmr_event_log) < 64:
+                        self.stmr_event_log = (*self.stmr_event_log, dict(line=index, event=bit, cx8=current_cx8))
+        self.stmr_event_status = tuple(status)
+        return self.stmr_event_status
+
+    def read_stmr_event_status(self, offset):
+        for index, line in enumerate(self.STMR_EVENT_LINES):
+            if offset == line['status']:
+                return self.stmr_event_status[index]
+        raise UnsupportedRegister(f'STMR event status {offset:#x} not readable')
+
+    def clear_stmr_event_status(self, offset, value):
+        for index, line in enumerate(self.STMR_EVENT_LINES):
+            if offset == line['clear']:
+                if value & ~0xFFFF:
+                    raise UnsupportedRegister(f'STMR event clear {offset:#x} = {value:#x} outside 16 events')
+                status = list(self.stmr_event_status)
+                status[index] &= ~value
+                self.stmr_event_status = tuple(status)
+                self.stmr_event_clears += 1
+                return
+        raise UnsupportedRegister(f'STMR event clear {offset:#x} not writable')
+
     windows = ()
 
     def owns_window(self, offset):
         return any(window.owns(self.base + offset) for window in self.windows)
 
     def read(self, offset, size):
+        if self.stmr_events_modeled and size == 4 and offset in (0x890, 0x894, 0x898):
+            return self.read_stmr_event_status(offset)
         for window in self.windows:
             if window.owns(self.base + offset):
                 return window.read(self.base + offset, size)
@@ -952,6 +1011,8 @@ class ClockGateInit:
         return 0  # representative; the value is discarded by the original code
 
     def write(self, offset, size, value):
+        if self.stmr_events_modeled and size == 4 and offset in (0x8A0, 0x8A4, 0x8A8):
+            return self.clear_stmr_event_status(offset, value)
         for window in self.windows:
             if window.owns(self.base + offset):
                 return window.write(self.base + offset, size, value)
@@ -990,7 +1051,7 @@ class ClockGateInit:
                     clear_writes=self.clear_writes, wcdma_stmr_enable_writes=self.stmr_enable_writes,
                     stmr_event_words={hex(k): v for k, v in self.stmr_events.items()},
                     stmr_event_writes=self.stmr_event_writes, stmr_event_history=self.stmr_event_history,
-                    stmr_events_modeled=False, stmr_running_modeled=self.stmr_clock is not None,
+                    stmr_events_modeled=self.stmr_events_modeled, stmr_event_status=list(self.stmr_event_status), stmr_event_fires=self.stmr_event_fires, stmr_event_clears=self.stmr_event_clears, stmr_event_log=list(self.stmr_event_log), stmr_running_modeled=self.stmr_clock is not None,
                     stmr_latches=self.stmr_latches, stmr_live_chip_reads=self.stmr_live_reads, stmr_command_writes=list(self.stmr_commands), stmr_last_latched_cx8=self.stmr_latched,
                     rxf_discarded_reads=self.rxf_discarded_reads, rxf_clear_writes=self.rxf_clear_writes,
                     discarded_initial_read_representative=0,

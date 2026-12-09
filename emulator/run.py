@@ -37,18 +37,17 @@ DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
 # probe options that do not change guest behaviour; a snapshot may be resumed with other values.
 SNAPSHOT_TOOLING_OPTIONS = frozenset({
     'limit', 'seconds', 'observer', 'observer_every', 'watch_pcs', 'stop_at_pcs', 'event_log',
-    'progress_every', 'snapshot_at', 'snapshot_path', 'resume_from'})
+    'progress_every', 'snapshot_at', 'snapshot_path', 'resume_from', 'resume_option_changes'})
 # Probe locals that belong to the current run, never to a snapshot.
 SNAPSHOT_RUN_LOCALS = SNAPSHOT_TOOLING_OPTIONS | {
     'started', 'watch_hits', 'live_file', 'progress_next', 'observer_next', 'firmware',
     'snapshot_state', 'snapshot_fingerprint', 'mmio_ranges', 'mmio_callbacks'}
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None, usb2_capability=None, usb2_controller_reset=False, usb2_host_operational=False, usb2_portsc_status=None, usb_ahb_config=None, usb_phy_interface_control=None, usb_lpm_command_bits=False, uim_no_card=False, uim_status_word=None, i2c_tsc2007_result=None, rf_pdm_control_word=None, rtr6285_registers=None, sleepctl_status=None, mdsp_control=False, mdsp_start_ack=None, mdsp_mailbox_ack=False, nv_dump=None, co_host_status=False, ma_registers=None, adie_adc_codes=None, mdsp_module_ack=False, mdsp_gsm_ready=None, gstmr_count_word=None, pic_raw_status=False, rf_lna_writes=False, rf_rxfe_latches=None, sbi_hw_request=False, adie_registers=None, gstmr_frame_irq=None, mdsp_wcdma_ready=None, gstmr_running=False, wcdma_stmr_running=False, wcdma_dl_latches=None, mdsp_sync_done=False, observer=None, observer_every=1_000_000, watch_pcs=None, stop_at_pcs=None, event_log=None, progress_every=None, snapshot_at=None, snapshot_path=None, resume_from=None):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None, usb2_capability=None, usb2_controller_reset=False, usb2_host_operational=False, usb2_portsc_status=None, usb_ahb_config=None, usb_phy_interface_control=None, usb_lpm_command_bits=False, uim_no_card=False, uim_status_word=None, i2c_tsc2007_result=None, rf_pdm_control_word=None, rtr6285_registers=None, sleepctl_status=None, mdsp_control=False, mdsp_start_ack=None, mdsp_mailbox_ack=False, nv_dump=None, co_host_status=False, ma_registers=None, adie_adc_codes=None, mdsp_module_ack=False, mdsp_gsm_ready=None, gstmr_count_word=None, pic_raw_status=False, rf_lna_writes=False, rf_rxfe_latches=None, sbi_hw_request=False, adie_registers=None, gstmr_frame_irq=None, mdsp_wcdma_ready=None, gstmr_running=False, wcdma_stmr_running=False, wcdma_dl_latches=None, mdsp_sync_done=False, wcdma_stmr_events=False, observer=None, observer_every=1_000_000, watch_pcs=None, stop_at_pcs=None, event_log=None, progress_every=None, snapshot_at=None, snapshot_path=None, resume_from=None, resume_option_changes=()):
     # Snapshot fingerprint: every option that shapes the guest, not the tooling around the run.
-    snapshot_fingerprint = json.dumps(
-        {key: (firmware.sha256 if key == 'firmware' else value) for key, value in locals().items()
-         if key not in SNAPSHOT_TOOLING_OPTIONS}, sort_keys=True, default=repr)
+    snapshot_fingerprint = {key: snapshots.canonical(firmware.sha256 if key == 'firmware' else value)
+                            for key, value in locals().items() if key not in SNAPSHOT_TOOLING_OPTIONS}
     if (snapshot_at is None) != (snapshot_path is None):
         raise ValueError('snapshot_at and snapshot_path go together')
     if usb_ahb_config and not usb_controller:
@@ -431,7 +430,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                     raise UnsupportedRegister('PIC source/next-vector read outside verified sites')
                 if device is counter and offset == 0x4C0 and (event['pc'] != 0x2EE94D8 or firmware.sha256 != S0189128_SHA):
                     raise UnsupportedRegister('Timer status read outside verified post-write site')
-                if device is clock_gate and offset not in clock_gate.STMR_EVENT_WORDS and not clock_gate.owns_window(offset) and not (wcdma_stmr_running and offset in clock_gate.STMR_LATCH_WORDS) and event['pc'] not in (0x180F29A, 0x01E3C42C, 0x01E3C4D4):
+                if device is clock_gate and offset not in clock_gate.STMR_EVENT_WORDS and not (wcdma_stmr_events and offset in clock_gate.stmr_event_offsets()) and not clock_gate.owns_window(offset) and not (wcdma_stmr_running and offset in clock_gate.STMR_LATCH_WORDS) and event['pc'] not in (0x180F29A, 0x01E3C42C, 0x01E3C4D4):
                     raise UnsupportedRegister('Clock-gate read outside verified discarded-load site')
                 if device is irq and offset == 0x494 and (event['pc'] != 0xFC2176 or firmware.sha256 != S0189128_SHA):
                     raise UnsupportedRegister('SBI completion status read outside verified poll site')
@@ -525,7 +524,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                     raise UnsupportedRegister('USB startup write outside verified HAL_hsusb_Write32')
                 if device is counter and offset == 0x4C4 and (event['pc'] != 0x2EE94D6 or firmware.sha256 != S0189128_SHA):
                     raise UnsupportedRegister('Timer compare write outside verified site')
-                if device is clock_gate and offset not in clock_gate.STMR_EVENT_WORDS and not clock_gate.owns_window(offset) and not (wcdma_stmr_running and offset in clock_gate.STMR_LATCH_WORDS) and event['pc'] not in ((0x180F3F0, 0x01E3C91E, 0x01E3C92C) if offset == 0x970 else (0x180F2A0, 0x01E3C42E, 0x01E3C4D6)):
+                if device is clock_gate and offset not in clock_gate.STMR_EVENT_WORDS and not (wcdma_stmr_events and offset in clock_gate.stmr_event_offsets()) and not clock_gate.owns_window(offset) and not (wcdma_stmr_running and offset in clock_gate.STMR_LATCH_WORDS) and event['pc'] not in ((0x180F3F0, 0x01E3C91E, 0x01E3C92C) if offset == 0x970 else (0x180F2A0, 0x01E3C42E, 0x01E3C4D6)):
                     raise UnsupportedRegister('Clock-gate write outside verified full-store site')
                 if device is auxiliary_clock and offset == 0xC and (
                         event['pc'] not in (0x56DD5A, 0x56DD6A) or firmware.sha256 != S0189128_SHA):
@@ -745,6 +744,16 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             raise ValueError('--wcdma-stmr-running needs the clock-gate model and the slow counter time base')
         # 128 instructions per 32.768 kHz tick: 10 ms frame = 41943.04 instructions.
         clock_gate.stmr_clock = lambda: report['instructions'] * 307200 * 100 // (128 * 32768) % 307200
+    # WCDMA STMR events: enabled events whose firing time the running chip count passes set their
+    # line's status and request PIC source 1/2/3; checked every 256 instructions (< one 256-chip
+    # unit of about 280 instructions), so no firing time is skipped.
+    STMR_EVENT_CHECK = 256
+    stmr_event_state = dict(cx8=None, next_check=0, requests=[0, 0, 0], entries=[0, 0, 0], first_entry=None)
+    stmr_event_sources = tuple(line['source'] for line in ClockGateInit.STMR_EVENT_LINES)
+    if wcdma_stmr_events:
+        if not wcdma_stmr_running or not early_irq or not pic_raw_status:
+            raise ValueError('--wcdma-stmr-events needs --wcdma-stmr-running, --early-irq and --pic-raw-status')
+        clock_gate.stmr_events_modeled = True
     if gstmr_running:
         if not gstmr_frame_irq or gstmr_count_word is not None or not cgc_banks:
             raise ValueError('--gstmr-running needs --gstmr-frame-irq and the CGC banks, and replaces --gstmr-count-word')
@@ -841,6 +850,31 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 event.update(instruction_count=report['instructions'], source='mdsp_module_ack',
                              controller_source_known=True, pic_source_hypothesis=mdsp.PIC_VECTOR)
                 mddi_irq_events.append(event)
+                resume_exception = True
+                engine.emu_stop()
+                return
+        if wcdma_stmr_events:
+            if report['instructions'] >= stmr_event_state['next_check']:
+                stmr_event_state['next_check'] = report['instructions'] + STMR_EVENT_CHECK
+                now = clock_gate.stmr_clock()
+                if stmr_event_state['cx8'] is not None:
+                    clock_gate.stmr_event_step(stmr_event_state['cx8'], now)
+                stmr_event_state['cx8'] = now
+            status = clock_gate.stmr_event_status
+            pic = irq.single_pending
+            if any(status) and pic.pending is None and pic.active is None:
+                for index, source in enumerate(stmr_event_sources):
+                    bank, bit = pic_source_location(source)
+                    if status[index] and irq.enable[bank] & (1 << bit):
+                        pic.request(source)
+                        stmr_event_state['requests'][index] += 1
+                        break
+            if (pic.pending in stmr_event_sources and pic.active is None and pic.asserted()
+                    and not engine.reg_read(UC_ARM_REG_CPSR) & 0x80):
+                enter_irq(engine)
+                stmr_event_state['entries'][stmr_event_sources.index(pic.pending)] += 1
+                if stmr_event_state['first_entry'] is None:
+                    stmr_event_state['first_entry'] = report['instructions']
                 resume_exception = True
                 engine.emu_stop()
                 return
@@ -1082,7 +1116,9 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
 
     begin = firmware.entry_physical
     if resume_from is not None:
-        saved = snapshots.load(resume_from, snapshot_fingerprint)
+        saved = snapshots.load(resume_from, snapshot_fingerprint, resume_option_changes)
+        for option in resume_option_changes:
+            report['assumptions'].append(f'Resumed from a snapshot at {saved["instructions"]} instructions taken without the current value of {option}; its effect before that point is not replayed')
         live_regions = {(b, e - b + 1) for b, e, _ in uc.mem_regions()}
         for address, size, raw in saved['memory']:
             if (address, size) not in live_regions:
@@ -1163,6 +1199,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['assumptions'].append('Unverified ADIE ADC 8-bit codes per PMIC AMUX channel: ' + ', '.join(f'ch{c}={v:#x}' for c, v in sorted(adie_adc_codes.items())) + '; conversion done at once (0x54 bit 0); analog inputs not modeled')
     if nv_override:
         report['assumptions'].append('NV items from a real-phone dump (S0189123, DIAG NV_READ, index 0 only): nvio_read_item 0x593DA4 returns the dump value or not-active without running; item numbers assumed equal to S0189128; items the firmware writes fall back to its own EFS')
+    if wcdma_stmr_events:
+        report['assumptions'].append('Experimental WCDMA STMR events: for each line (int0/1/2, enable words 0x900048B0/B4/B8 bits 0..15) an enabled event whose firing word (0x8C0..0x93C per the firmware tables, bits 8..15 x 256 chips) is passed by the running chip x 8 count sets its status bit in 0x90004890/894/898 once per frame; writes to 0x900048A0/A4/A8 clear those bits; a non-zero status requests PIC source 1/2/3 when the PIC is free and the source enabled, entered when CPU IRQs are unmasked. Frame and counter-source fields (0x1F000000 / 0xFF0000 of the enable words) are ignored: every event follows the frame reference count')
     if mdsp_sync_done:
         report['assumptions'].append('Experimental mDSP sync-command completion: after each store of 1 to 0x91C00004 (mdsp_sync_deliver_dsp_cmd) the DSP sets WCDMA L1 event-0 halfword [[0x059859BC]+0x10C] (DSP virtual, minus 0x6AD00000) to 1 and raises PIC vector 15, so mdsp_services_isr -> mdsp_wcdma_l1_event_isr_handler -> mdsp_sync_cmd_done_isr runs; command status halfword [[0x059859BC]+0x460] left as the ARM wrote it; no DSP command is executed and its results are not produced')
     if mdsp_module_ack:
@@ -1284,6 +1322,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['i2c_control'] = i2c_control.state()
     if gstmr_frame_irq:
         report['gstmr_frame_irq'] = gstmr_irq_state
+    if wcdma_stmr_events:
+        report['wcdma_stmr_events'] = stmr_event_state
     if timer_irq:
         report['timer_irq'] = dict(events=timer_irq_events, **timer_irq_state)
     if undefined_events or exceptions:
@@ -1499,6 +1539,8 @@ def main():
     parser.add_argument('--snapshot-at', type=int, default=None, metavar='N', help='Save guest memory, CPU and model state to --snapshot after N instructions, then go on')
     parser.add_argument('--snapshot', default=None, metavar='FILE', help='Snapshot file written at --snapshot-at')
     parser.add_argument('--resume', default=None, metavar='FILE', help='Start from a snapshot taken with the same firmware and guest options (tooling flags may differ)')
+    parser.add_argument('--wcdma-stmr-events', action='store_true', help='Experimental: WCDMA STMR events fire from the running chip count and raise PIC sources 1/2/3 (needs --wcdma-stmr-running, --early-irq, --pic-raw-status)')
+    parser.add_argument('--resume-option-change', action='append', default=[], metavar='OPTION', help='probe option allowed to differ from the snapshot given to --resume (recorded as an assumption)')
     parser.add_argument('--mdsp-sync-done', action='store_true', help='Experimental: DSP completes each sync command at once (event-0 flag + PIC vector 15); needs --mdsp-module-ack')
     parser.add_argument('--mdsp-module-ack', action='store_true', help='Experimental: DSP confirms module enable (mask copy to 0x91400384) with PIC vector 15')
     parser.add_argument('--mdsp-mailbox-ack', action='store_true', help='Experimental: control +8 strobe (bit 31) makes the DSP clear mailbox flag 0x912000B4 at once')
@@ -1534,11 +1576,12 @@ def main():
     regions = [tuple(int(v, 0) for v in item.split(':')) for item in args.ram]
     if any(len(region) != 2 for region in regions):
         parser.error('--ram requires ADDRESS:SIZE')
-    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode, args.mclk_initial_word, args.mclk_divider_bits, args.aux_clock94_bits, args.aux_clock90_bits, args.clock_inversion_word, args.cgc_initial_word, args.aux_clock04_bits, args.clock_a00_bit0, args.pic_control_bits, args.pic_trigger_word, args.mao_irq_word, args.dmov_clock_bits, args.dmov_bus_bits, args.dmov_debug_bit0, args.dmov_start_status_bits, args.timer_write_status_bit0, args.hw_misc_word, args.ssbi_busy_bit0, None if args.pmic_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.pmic_reg)}, args.pmic_fill, args.adie_a04_bits, None if args.bbrx_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.bbrx_reg)}, args.clock_reset_word, None if args.i2c_control_word is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.i2c_control_word)}, args.probe_idle_irq, args.probe_idle_irq_source, args.probe_idle_irq_count, args.probe_idle_irq_spacing, None if args.co_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.co_reg)}, args.hw_revision_word, None if args.mddi_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mddi_reg)}, None if args.mddi_client_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mddi_client_reg)}, None if args.gpio_input_bits is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.gpio_input_bits)}, None if args.mdp_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mdp_reg)}, None if args.mdp_debug_bus is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mdp_debug_bus)}, args.flash_type_bit0, args.nand_controller, args.nand_select_word, None if args.nand_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.nand_reg)}, args.nand_erased, args.nand_mibib_from_pdl, args.nand_pdl_payloads, args.trace_every, args.i2c_status_word, args.qdsp_control, args.mdsp_clocks_off, args.clock_reset_c_word, args.timer_irq, args.sdcc_controller, args.qdsp_boot_handshake, args.usb_controller, args.usb_phy_a68_bits, None if args.usb_phy_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.usb_phy_reg)}, args.usb_phy_function_control, args.usb_controller_reset, args.usb_secondary_command_word, args.usb_otgsc_word, args.usb_mode_register, args.usb_portsc_controls, args.usb_phy_vendor_writes, args.usb_interrupt_mask, args.usb_caplength_byte, args.usb_hciversion_halfword, args.usb_hcsparams_word, args.sdcc_no_card, args.usb_hwdevice_word, args.usb_portsc_status, None if args.usb2_cap is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.usb2_cap)}, args.usb2_controller_reset, args.usb2_host_operational, args.usb2_portsc_status, None if args.usb_ahb_config is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.usb_ahb_config)}, args.usb_phy_interface_control, args.usb_lpm_command_bits, args.uim_no_card, args.uim_status_word, args.i2c_tsc2007_result, args.rf_pdm_control_word, None if args.rtr6285_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.rtr6285_reg if item != 'none')}, args.sleepctl_status, args.mdsp_control, args.mdsp_start_ack, args.mdsp_mailbox_ack, args.nv_dump, args.co_host_status, None if args.ma_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.ma_reg)}, None if args.adie_adc_code is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.adie_adc_code)}, args.mdsp_module_ack, args.mdsp_gsm_ready, args.gstmr_count_word, args.pic_raw_status, args.rf_lna_writes, args.rf_rxfe_latches, args.sbi_hw_request, None if args.adie_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.adie_reg)}, args.gstmr_frame_irq, args.mdsp_wcdma_ready, args.gstmr_running, args.wcdma_stmr_running, args.wcdma_dl_latches, args.mdsp_sync_done,
+    result = probe(Firmware(path), args.instructions, args.seconds, regions, args.early_irq, args.timer_setup, args.exceptions, args.slow_counter, args.bootinfo_ram, args.watchdog, args.diagnostics, args.boot_config, args.boot_pboot, args.boot_reset, args.gpio_setup, args.gpio_drive_reset, args.clock_misc_reset, args.clock_boot_bits, args.pll_initial_mode, args.mclk_initial_word, args.mclk_divider_bits, args.aux_clock94_bits, args.aux_clock90_bits, args.clock_inversion_word, args.cgc_initial_word, args.aux_clock04_bits, args.clock_a00_bit0, args.pic_control_bits, args.pic_trigger_word, args.mao_irq_word, args.dmov_clock_bits, args.dmov_bus_bits, args.dmov_debug_bit0, args.dmov_start_status_bits, args.timer_write_status_bit0, args.hw_misc_word, args.ssbi_busy_bit0, None if args.pmic_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.pmic_reg)}, args.pmic_fill, args.adie_a04_bits, None if args.bbrx_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.bbrx_reg)}, args.clock_reset_word, None if args.i2c_control_word is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.i2c_control_word)}, args.probe_idle_irq, args.probe_idle_irq_source, args.probe_idle_irq_count, args.probe_idle_irq_spacing, None if args.co_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.co_reg)}, args.hw_revision_word, None if args.mddi_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mddi_reg)}, None if args.mddi_client_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mddi_client_reg)}, None if args.gpio_input_bits is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.gpio_input_bits)}, None if args.mdp_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mdp_reg)}, None if args.mdp_debug_bus is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.mdp_debug_bus)}, args.flash_type_bit0, args.nand_controller, args.nand_select_word, None if args.nand_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.nand_reg)}, args.nand_erased, args.nand_mibib_from_pdl, args.nand_pdl_payloads, args.trace_every, args.i2c_status_word, args.qdsp_control, args.mdsp_clocks_off, args.clock_reset_c_word, args.timer_irq, args.sdcc_controller, args.qdsp_boot_handshake, args.usb_controller, args.usb_phy_a68_bits, None if args.usb_phy_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.usb_phy_reg)}, args.usb_phy_function_control, args.usb_controller_reset, args.usb_secondary_command_word, args.usb_otgsc_word, args.usb_mode_register, args.usb_portsc_controls, args.usb_phy_vendor_writes, args.usb_interrupt_mask, args.usb_caplength_byte, args.usb_hciversion_halfword, args.usb_hcsparams_word, args.sdcc_no_card, args.usb_hwdevice_word, args.usb_portsc_status, None if args.usb2_cap is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.usb2_cap)}, args.usb2_controller_reset, args.usb2_host_operational, args.usb2_portsc_status, None if args.usb_ahb_config is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.usb_ahb_config)}, args.usb_phy_interface_control, args.usb_lpm_command_bits, args.uim_no_card, args.uim_status_word, args.i2c_tsc2007_result, args.rf_pdm_control_word, None if args.rtr6285_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.rtr6285_reg if item != 'none')}, args.sleepctl_status, args.mdsp_control, args.mdsp_start_ack, args.mdsp_mailbox_ack, args.nv_dump, args.co_host_status, None if args.ma_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.ma_reg)}, None if args.adie_adc_code is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.adie_adc_code)}, args.mdsp_module_ack, args.mdsp_gsm_ready, args.gstmr_count_word, args.pic_raw_status, args.rf_lna_writes, args.rf_rxfe_latches, args.sbi_hw_request, None if args.adie_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.adie_reg)}, args.gstmr_frame_irq, args.mdsp_wcdma_ready, args.gstmr_running, args.wcdma_stmr_running, args.wcdma_dl_latches, args.mdsp_sync_done, args.wcdma_stmr_events,
                    watch_pcs=None if args.watch_pc is None else dict(
                        (int(item.split('=')[0], 0), item.split('=', 1)[1] if '=' in item else item) for item in args.watch_pc),
                    stop_at_pcs=args.stop_at_pc, event_log=args.event_log, progress_every=args.progress_every,
-                   snapshot_at=args.snapshot_at, snapshot_path=args.snapshot, resume_from=args.resume)
+                   snapshot_at=args.snapshot_at, snapshot_path=args.snapshot, resume_from=args.resume,
+                   resume_option_changes=tuple(args.resume_option_change))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
     print(f"Stop: {result['stop']}; instructions: {result['instructions']}; PC: {result['registers']['pc']:#x}")

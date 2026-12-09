@@ -32,6 +32,30 @@ class WcdmaClockTests(unittest.TestCase):
         self.assertEqual(gate.state()['stmr_event_writes'], 1)
 
 
+    def test_stmr_events_fire_once_per_frame_when_enabled(self):
+        gate = ClockGateInit()
+        gate.write(0x8C4, 4, 0x10 << 8)          # line 0 event 1 at 16 x 256 chips
+        gate.write(0x920, 4, 0x20 << 8)          # shared: line 1 event 8 / line 2 event 0
+        fire0 = 0x10 * 256 * 8
+        self.assertEqual(gate.stmr_event_step(0, fire0 + 10), (0, 0, 0))  # nothing enabled
+        gate.write(0x8B0, 4, 0x2)
+        gate.write(0x8B8, 4, 0x1)
+        with self.assertRaises(UnsupportedRegister):
+            gate.read(0x890, 4)                  # status only with the event model
+        gate.stmr_events_modeled = True
+        self.assertEqual(gate.stmr_event_step(0, fire0 - 1), (0, 0, 0))
+        self.assertEqual(gate.stmr_event_step(fire0 - 1, fire0), (0x2, 0, 0))
+        self.assertEqual(gate.read(0x890, 4), 0x2)
+        gate.write(0x8A0, 4, 0x2)                # ISR clears what it read
+        self.assertEqual(gate.read(0x890, 4), 0)
+        fire2 = 0x20 * 256 * 8
+        # frame wrap: previous near the end, current past the next firing time
+        self.assertEqual(gate.stmr_event_step(307000, fire2), (0x2, 0, 0x1))
+        self.assertEqual(gate.read(0x894, 4), 0)  # line 1 event 8 not enabled
+        with self.assertRaises(UnsupportedRegister):
+            gate.write(0x8A8, 4, 0x10000)
+        self.assertEqual(gate.state()['stmr_event_fires'], 3)
+
     def test_stmr_latch_running_model(self):
         from emulator.devices import ClockGateInit, UnsupportedRegister
         gate = ClockGateInit()

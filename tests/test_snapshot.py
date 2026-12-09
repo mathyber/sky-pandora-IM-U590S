@@ -90,6 +90,25 @@ class SnapshotStateTests(unittest.TestCase):
                 snapshots.load(path, 'two')
 
 
+class SnapshotOptionTests(unittest.TestCase):
+    def test_allowed_option_changes_and_old_string_fingerprints(self):
+        import json
+        saved = {'a': snapshots.canonical(1), 'regs': snapshots.canonical({14: 16, 2: 0})}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'b.snap'
+            snapshots.save(path, fingerprint=saved, instructions=1, context=None, memory=[], cells_blob=b'')
+            current = dict(saved, new=snapshots.canonical(True))
+            with self.assertRaises(ValueError):
+                snapshots.load(path, current)
+            snapshots.load(path, current, ('new',))
+            with self.assertRaises(ValueError):
+                snapshots.load(path, current, ('missing',))
+            old = Path(folder) / 'old.snap'
+            snapshots.save(old, fingerprint=json.dumps({'a': 1, 'regs': {14: 16, 2: 0}}, sort_keys=True),
+                           instructions=1, context=None, memory=[], cells_blob=b'')
+            snapshots.load(old, saved)
+
+
 class _Cell:
     def __init__(self, value):
         self.cell_contents = value
