@@ -74,6 +74,24 @@ class GSMClockResourceTests(unittest.TestCase):
             ClockCGCRegisters(0x90001000, 0).set_gstmr_count(0)
 
 
+    def test_gstmr_running_clock(self):
+        bank = ClockCGCRegisters(0x90006000, 0)
+        state = {'q': 156, 'frame': 3}
+        bank.set_gstmr_running(lambda: (state['q'], state['frame']))
+        self.assertEqual(bank.read(0, 4), 156 << 4 | 1 << 18)
+        state['q'] = 5000
+        with self.assertRaises(UnsupportedRegister):
+            bank.read(0, 4)
+        bank.write(4, 4, 0x182710)
+        self.assertEqual(bank.state()['gstmr_delay_requests'], [0x271])
+        with self.assertRaises(UnsupportedRegister):
+            bank.write(4, 4, 0x1D4C00 | 0x180000)  # 5000 quarter symbols
+        fixed = ClockCGCRegisters(0x90006000, 0)
+        fixed.set_gstmr_count(0)
+        with self.assertRaises(ValueError):
+            fixed.set_gstmr_running(lambda: (0, 0))
+
+
 if __name__ == '__main__':
     unittest.main()
 

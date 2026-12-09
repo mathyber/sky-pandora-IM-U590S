@@ -1078,12 +1078,28 @@ class ClockCGCRegisters:
             raise ValueError('GSTMR count word: bits 4..18 only, quarter symbols below 5000')
         self.gstmr_count = word
 
+    def set_gstmr_running(self, clock):
+        """clock() -> (quarter symbols into the frame, frame number); the status word follows it."""
+        if self.base != 0x90006000 or self.gstmr_count is not None:
+            raise ValueError('GSTMR runs in bank 0x90006000 and excludes a constant count word')
+        self.gstmr_clock = clock
+        self.gstmr_delays = []
+
+    gstmr_clock = None
+    gstmr_delays = ()
+
     windows = ()  # extra register models (RXFELatches, SBIHwRequestEnable) checked first
 
     def read(self, offset, size):
         for window in self.windows:
             if window.owns(self.base + offset):
                 return window.read(self.base + offset, size)
+        if (size, offset) == (4, self.GSTMR_STATUS) and self.gstmr_clock is not None:
+            self.gstmr_count_reads += 1
+            qsymbols, frame = self.gstmr_clock()
+            if not 0 <= qsymbols < self.GSTMR_QSYMBOLS:
+                raise UnsupportedRegister(f'GSTMR quarter-symbol count {qsymbols} out of range')
+            return qsymbols << 4 | (frame & 1) << 18
         if (size, offset) == (4, self.GSTMR_STATUS) and self.gstmr_count is not None:
             self.gstmr_count_reads += 1
             return self.gstmr_count
@@ -1128,6 +1144,15 @@ class ClockCGCRegisters:
             raise UnsupportedRegister(f'Unknown CGC write {self.base+offset:#x}/{size}')
         if self.base == 0x90003000 and value != 0:
             raise UnsupportedRegister('Only observed CGC zero writes are supported')
+        if (self.base == 0x90006000 and offset == 0x004 and self.gstmr_clock is not None
+                and value & ~0x3FFF0 == 0x180000 and (value >> 4) & 0x3FFF < self.GSTMR_QSYMBOLS):
+            # gstmr_delay_interrupt (0x00585BB2): 3 << 19 | quarter symbols << 4; the shift is
+            # logged only, the modeled frame tick keeps its period.
+            if len(self.gstmr_delays) < 64:
+                self.gstmr_delays.append((value >> 4) & 0x3FFF)
+            self.values[offset] = value
+            self.writes += 1
+            return
         if self.base == 0x90006000 and offset == 0x004 and value != 0x180000:
             # gstmr_init (0x00585A68): single constant store 3 << 19; timer effects not modeled.
             raise UnsupportedRegister(f'GSTMR control word {value:#x} not observed')
@@ -1149,7 +1174,8 @@ class ClockCGCRegisters:
                     lna_writes_modeled=self.lna, lna_history=self.lna_history,
                     lna_discarded_reads=self.lna_discarded_reads, lna_effects_modeled=False,
                     gstmr_count_hypothesis=self.gstmr_count, gstmr_count_reads=self.gstmr_count_reads,
-                    gstmr_running_modeled=False,
+                    gstmr_running_modeled=self.gstmr_clock is not None, gstmr_delay_requests=list(self.gstmr_delays),
+                    gstmr_delay_effect_modeled=False,
                     pdm_modeled=self.pdm, pdm_history=self.pdm_history, pdm_output_effects_modeled=False)
 
 
