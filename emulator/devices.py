@@ -2734,8 +2734,9 @@ class MDSPControl:
             raise UnsupportedRegister('mDSP mailbox model needs guest memory bindings')
         before = int.from_bytes(self.memory_read(self.MAILBOX_FLAG, 2), 'little')
         # 1: mdsp_start_modules_on_dsp; 4: mdsp_clocks_disable (0x01B824EE) before the clocks
-        # go off, polled for up to 1000 ms before mdsp_recover_from_dsp_failure.
-        if before not in (0, 1, 4):
+        # go off, 5: mdsp_clocks_enable (0x01B82092) after they are back; 4 and 5 are polled
+        # for up to 1000 ms.
+        if before not in (0, 1, 4, 5):
             raise UnsupportedRegister(f'Unknown mDSP mailbox flag {before:#x}')
         if before:
             self.memory_write(self.MAILBOX_FLAG, b'\0\0')

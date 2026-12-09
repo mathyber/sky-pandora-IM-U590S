@@ -90,15 +90,16 @@ class MDSPControlTests(unittest.TestCase):
 
 
     def test_mailbox_clears_clocks_off_request_without_module_ack(self):
-        memory = {0x912000B4: (4).to_bytes(2, 'little'), 0x9140035C: (0x20).to_bytes(4, 'little')}
-        mdsp = MDSPControl(ack_value=1, mailbox_ack=True, module_ack=True)
-        mdsp.memory_read = lambda address, size: memory[address]
-        mdsp.memory_write = lambda address, data: memory.__setitem__(address, data)
-        mdsp.write(8, 4, 0x80020000)
-        mdsp.service_mailbox()
-        self.assertEqual(memory[0x912000B4], bytes(2))
-        self.assertFalse(mdsp.irq_pending)
-        self.assertNotIn(0x91400384, memory)
+        for flag in (4, 5):
+            memory = {0x912000B4: flag.to_bytes(2, 'little'), 0x9140035C: (0x20).to_bytes(4, 'little')}
+            mdsp = MDSPControl(ack_value=1, mailbox_ack=True, module_ack=True)
+            mdsp.memory_read = lambda address, size: memory[address]
+            mdsp.memory_write = lambda address, data: memory.__setitem__(address, data)
+            mdsp.write(8, 4, 0x80020000)
+            mdsp.service_mailbox()
+            self.assertEqual(memory[0x912000B4], bytes(2))
+            self.assertFalse(mdsp.irq_pending)
+            self.assertNotIn(0x91400384, memory)
 
 
 if __name__ == '__main__':

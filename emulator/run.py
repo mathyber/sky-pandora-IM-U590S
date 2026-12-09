@@ -1033,7 +1033,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     if mdsp_control:
         report['assumptions'].append('mDSP control word 0x91C00000: only word writes 3 (hold for download) and 2 (start) to +0 accepted and logged; meaning inferred from mdsp_fw_ctrl_func; DSP not executed; banks 0x91000000.. must be RAM')
     if mdsp_mailbox_ack:
-        report['assumptions'].append('Experimental abstract mDSP mailbox: word writes to 0x91C00008 with low half zero are logged as ARM-to-DSP interrupts; with bit 31 set the DSP takes the command at once and mailbox flag 0x912000B4 (1 module start, 4 clocks-off request) becomes 0; no DSP results or DSP-to-ARM interrupts')
+        report['assumptions'].append('Experimental abstract mDSP mailbox: word writes to 0x91C00008 with low half zero are logged as ARM-to-DSP interrupts; with bit 31 set the DSP takes the command at once and mailbox flag 0x912000B4 (1 module start, 4 clocks-off, 5 clocks-on request) becomes 0; no DSP results or DSP-to-ARM interrupts')
     if adie_adc_codes is not None:
         report['assumptions'].append('Unverified ADIE ADC 8-bit codes per PMIC AMUX channel: ' + ', '.join(f'ch{c}={v:#x}' for c, v in sorted(adie_adc_codes.items())) + '; conversion done at once (0x54 bit 0); analog inputs not modeled')
     if nv_override:
