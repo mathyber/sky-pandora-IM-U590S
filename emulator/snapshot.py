@@ -117,9 +117,25 @@ def merge(live, saved, memo=None):
         live[:] = [merge(live[i] if i < len(live) else None, value, memo) for i, value in enumerate(saved)]
         return live
     if type(saved) is tuple:
-        # Immutable: rebuilt, taking skipped items (e.g. NAND windows) from the live tuple.
-        live_items = live if type(live) is tuple and len(live) == len(saved) else (None,) * len(saved)
-        result = tuple(merge(old, value, memo) for old, value in zip(live_items, saved))
+        # Immutable: rebuilt item by item, skipped items (e.g. NAND windows) taken from the live
+        # tuple. Live items past the saved length stay: tuples grown with += by options switched on
+        # at the snapshot point (device windows) keep their new members.
+        live_items = tuple(live) if type(live) is tuple else ()
+        if len(live_items) == len(saved):
+            result = tuple(merge(old, value, memo) for old, value in zip(live_items, saved))
+        else:
+            # Lengths differ: pair each saved item with the first unused live item of its type,
+            # keep the live order and append saved items that found no partner.
+            result, used, extra = list(live_items), set(), []
+            for value in saved:
+                index = next((i for i, old in enumerate(live_items)
+                              if i not in used and type(old) is type(value)), None)
+                if index is None:
+                    extra.append(merge(None, value, memo))
+                else:
+                    used.add(index)
+                    result[index] = merge(live_items[index], value, memo)
+            result = tuple(result + extra)
         memo[id(saved)] = result
         return result
     if isinstance(saved, deque) and isinstance(live, deque) and live.maxlen == saved.maxlen:

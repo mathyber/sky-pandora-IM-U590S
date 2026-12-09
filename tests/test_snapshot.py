@@ -80,6 +80,29 @@ class SnapshotStateTests(unittest.TestCase):
         snapshots.restore_cells(snapshots.closure_cells([hook]), blob, ())
         self.assertIs(regions[0][1], live_window)
 
+    def test_tuple_grown_by_new_option_keeps_new_members(self):
+        first, added = Device(), Device()
+        holder = Device()
+        holder.windows = (first,)
+
+        def hook():
+            return holder
+
+        blob = snapshots.dump_cells(snapshots.closure_cells([hook]), ())
+        first.count = 0
+        holder.windows = (first, added)
+        snapshots.restore_cells(snapshots.closure_cells([hook]), blob, ())
+        self.assertEqual(holder.windows, (first, added))
+        # a new member inserted before an old one of another type keeps its place
+        other = _Cell(None)
+        holder.windows = (other,)
+        blob = snapshots.dump_cells(snapshots.closure_cells([hook]), ())
+        holder.windows = (added, other)
+        snapshots.restore_cells(snapshots.closure_cells([hook]), blob, ())
+        self.assertEqual(len(holder.windows), 2)
+        self.assertIs(holder.windows[0], added)
+        self.assertIs(holder.windows[1], other)
+
     def test_fingerprint_must_match(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'a.snap'

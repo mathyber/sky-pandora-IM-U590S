@@ -1109,6 +1109,29 @@ class RXFELatches:
                     effects_modeled=False)
 
 
+class ReadOnlyWord:
+    """One explicitly given read-only word; writes are unsupported."""
+
+    def __init__(self, address, value):
+        self.address, self.value = address, value
+        self.reads = 0
+
+    def owns(self, address):
+        return address == self.address
+
+    def read(self, address, size):
+        if size != 4:
+            raise UnsupportedRegister(f'{self.address:#x} read size {size}')
+        self.reads += 1
+        return self.value
+
+    def write(self, address, size, value):
+        raise UnsupportedRegister(f'Write {value:#x} to read-only word {self.address:#x}')
+
+    def state(self):
+        return dict(address=self.address, value=self.value, reads=self.reads)
+
+
 class SBIHwRequestEnable:
     """HAL_sbi_HwRequestEnable (0x01923006): per SBI controller n (0x40 apart) it stores a RAM
     shadow word to 0x90005500+0x40n+0xC and 0x80004600+0x40n+4; it never reads them back.
@@ -2831,9 +2854,15 @@ class MDSPControl:
     WCDMA_READY, WCDMA_MODULE = 0x91000BBC, 0x40
 
     def __init__(self, ack_value=None, mailbox_ack=False, module_ack=False, gsm_ready_value=None,
-                 wcdma_ready_value=None, sync_done=False):
+                 wcdma_ready_value=None, sync_done=False, sync_status_ok=False, search_done=False):
         if sync_done and not module_ack:
             raise ValueError('mDSP sync-command completion needs the module/interrupt model')
+        if (sync_status_ok or search_done) and not sync_done:
+            raise ValueError('mDSP sync status / search completion need sync-command completion')
+        self.sync_status_ok = sync_status_ok
+        self.search_done = search_done
+        self.search_requests = []   # queues (1 lpq, 2 hpq) waiting for the caller to time them
+        self.search_completions = []
         self.sync_done = sync_done
         self.sync_pending = False
         self.sync_done_events = []
@@ -2960,11 +2989,44 @@ class MDSPControl:
         table = int.from_bytes(self.memory_read(self.SHARED_TABLE, 4), 'little')
         pointer = int.from_bytes(self.memory_read(table + self.SYNC_EVENT_ENTRY, 4), 'little')
         address = self.dsp_physical(pointer)
+        command = parameter = None
+        if self.sync_status_ok or self.search_done:
+            status = self.dsp_physical(int.from_bytes(self.memory_read(table + self.SYNC_STATUS_ENTRY, 4), 'little'))
+            command = int.from_bytes(self.memory_read(status, 2), 'little')
+            parameter = int.from_bytes(self.memory_read(status + 2, 2), 'little')
+        if self.search_done and command in self.SEARCH_COMMANDS:
+            if parameter not in self.SEARCH_EVENT_ENTRIES:
+                raise UnsupportedRegister(f'mDSP search command {command} with unknown queue {parameter}')
+            self.search_requests.append(parameter)
+        if self.sync_status_ok:
+            self.memory_write(status, bytes(2))
         self.memory_write(address, (1).to_bytes(2, 'little'))
         self.irq_pending = True
         self.sync_pending = False
         if len(self.sync_done_events) < 256:
-            self.sync_done_events.append(dict(command=self.sync_commands, flag=address))
+            self.sync_done_events.append(dict(command=self.sync_commands, flag=address, code=command,
+                                              parameter=parameter))
+
+    # mdsp_sync_deliver_dsp_cmd copies the command code to the halfword at entry +0x460 and the
+    # parameters after it; mdsp_sync_cmd_done_isr hands that halfword to the command's callback.
+    # srch_hpq_cmd_post_cb (0x01F10F00) resends the search unless it is 0.
+    SYNC_STATUS_ENTRY = 0x460
+    # mdsp_sync_send_srch_cmd stores codes 1..5 (by search type); its first parameter is the queue
+    # srch_resend_srch_cmd passes: 1 = lpq, 2 = hpq. search_init registers srch_lpq_isr as WCDMA
+    # L1 event 1 (flag entry +0x114) and srch_hpq_isr as event 2 (entry +0x110).
+    SEARCH_COMMANDS = (1, 2, 3, 4, 5)
+    SEARCH_EVENT_ENTRIES = {1: 0x114, 2: 0x110}
+
+    def complete_search(self, queue):
+        if self.memory_read is None or self.memory_write is None:
+            raise UnsupportedRegister('mDSP search completion needs guest memory bindings')
+        table = int.from_bytes(self.memory_read(self.SHARED_TABLE, 4), 'little')
+        pointer = int.from_bytes(self.memory_read(table + self.SEARCH_EVENT_ENTRIES[queue], 4), 'little')
+        address = self.dsp_physical(pointer)
+        self.memory_write(address, (1).to_bytes(2, 'little'))
+        self.irq_pending = True
+        if len(self.search_completions) < 256:
+            self.search_completions.append(dict(queue=queue, flag=address))
 
     def state(self):
         return dict(word=self.word, writes=self.writes, write_count=self.write_count,
@@ -2972,6 +3034,8 @@ class MDSPControl:
                     mailbox_ack_hypothesis=self.mailbox_ack, interrupt_writes=self.interrupt_writes,
                     mailbox_events=self.mailbox_events, sync_command_signals=self.sync_commands,
                     sync_command_completion_modeled=self.sync_done, sync_done_events=self.sync_done_events,
+                    sync_status_ok_hypothesis=self.sync_status_ok, search_done_hypothesis=self.search_done,
+                    search_completions=self.search_completions,
                     module_ack_hypothesis=self.module_ack, module_events=self.module_events,
                     irqs_delivered=self.irqs, gsm_ready_hypothesis=self.gsm_ready_value,
                     gsm_ready_writes=self.gsm_ready_events, wcdma_ready_hypothesis=self.wcdma_ready_value,

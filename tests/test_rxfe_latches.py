@@ -53,5 +53,17 @@ class RXFELatchTests(unittest.TestCase):
             gate.read(0xE00, 4)
 
 
+    def test_read_only_tx_status_word(self):
+        from emulator.devices import ReadOnlyWord
+        word = ReadOnlyWord(0x90001470, 0)
+        self.assertTrue(word.owns(0x90001470))
+        self.assertFalse(word.owns(0x9000146C))
+        self.assertEqual(word.read(0x90001470, 4), 0)
+        with self.assertRaises(UnsupportedRegister):
+            word.write(0x90001470, 4, 1)
+        with self.assertRaises(UnsupportedRegister):
+            word.read(0x90001470, 2)
+
+
 if __name__ == '__main__':
     unittest.main()

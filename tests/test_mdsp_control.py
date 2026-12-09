@@ -137,13 +137,39 @@ class MDSPControlTests(unittest.TestCase):
         self.assertEqual(memory[0x91203D40], (1).to_bytes(2, 'little'))
         self.assertTrue(mdsp.irq_pending)
         self.assertFalse(mdsp.sync_pending)
-        self.assertEqual(mdsp.state()['sync_done_events'], [dict(command=1, flag=0x91203D40)])
+        self.assertEqual(mdsp.state()['sync_done_events'], [dict(command=1, flag=0x91203D40, code=None, parameter=None)])
         memory[0x0600010C] = (0x01000000).to_bytes(4, 'little')
         mdsp.write(4, 4, 1)
         with self.assertRaises(UnsupportedRegister):
             mdsp.service_sync()
         with self.assertRaises(ValueError):
             MDSPControl(mailbox_ack=True, sync_done=True)
+
+    def test_sync_status_ok_and_search_completion(self):
+        memory = {0x059859BC: (0x06000000).to_bytes(4, 'little'),
+                  0x0600010C: (0xFBF03D40).to_bytes(4, 'little'),   # event 0 flag
+                  0x06000110: (0xFBF03D60).to_bytes(4, 'little'),   # event 2 (hpq) flag
+                  0x06000114: (0xFBF03D50).to_bytes(4, 'little'),   # event 1 (lpq) flag
+                  0x06000460: (0xFBF04000).to_bytes(4, 'little'),   # command/status halfword
+                  0x91204000: (1).to_bytes(2, 'little'), 0x91204002: (2).to_bytes(2, 'little')}
+        mdsp = MDSPControl(mailbox_ack=True, module_ack=True, sync_done=True, sync_status_ok=True, search_done=True)
+        mdsp.memory_read = lambda address, size: memory[address]
+        mdsp.memory_write = lambda address, data: memory.__setitem__(address, data)
+        mdsp.write(4, 4, 1)
+        mdsp.service_sync()
+        self.assertEqual(memory[0x91204000], bytes(2))        # accepted
+        self.assertEqual(mdsp.search_requests, [2])           # hpq search waits for its delay
+        self.assertNotIn(0x91203D60, memory)
+        mdsp.irq_pending = False
+        mdsp.complete_search(2)
+        self.assertEqual(memory[0x91203D60], (1).to_bytes(2, 'little'))
+        self.assertTrue(mdsp.irq_pending)
+        memory[0x91204000], memory[0x91204002] = (3).to_bytes(2, 'little'), (7).to_bytes(2, 'little')
+        mdsp.write(4, 4, 1)
+        with self.assertRaises(UnsupportedRegister):
+            mdsp.service_sync()                               # unknown queue
+        with self.assertRaises(ValueError):
+            MDSPControl(mailbox_ack=True, module_ack=True, search_done=True)
 
     def test_sync_signal_without_sync_done_is_only_counted(self):
         mdsp = MDSPControl(mailbox_ack=True, module_ack=True)
