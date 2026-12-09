@@ -195,3 +195,5 @@ l1m_init_mdsp_and_rf <-- wl1m_init <-- l1m_stopped_cmd_processor <-- ...
 **Наблюдение.** `rfi_override_pa_range_val` (`0x005AED0C`) делает read-modify-write `0x90001404`: `(old & 0xFFFE3) + 0xC` (принудительный диапазон усилителя мощности (PA), биты 2–4 = 3) или `old & 0xFFFE3` (принуждение снято). Из `0x50A12` получается `0x50A0E`.
 
 **Предположение** (в составе `--rf-lna-writes`): эти две формы принимаются от уже записанного значения `0x404`; любые другие изменения — ошибка.
+
+**Наблюдение.** Со всеми опциями выше (`--mdsp-module-ack --mdsp-gsm-ready 1 --gstmr-count-word 0 --pic-raw-status --rf-lna-writes --rf-rxfe-latches 0 --sbi-hw-request --rtr6285-reg 0x0E=0x10 --rtr6285-reg 0xE7=0 --rtr6285-reg 0x51=0x80 --adie-reg 0x00=0 --gstmr-frame-irq 19361`) загрузка доходит до 157 892 460 инструкций (1189 тиков кадра). Разведочный прогон (все обращения к окнам RF разрешены, только в скрипте) новых записей в RF не нашёл. Остановка: `mdsp_task` → `mdsp_cmd_processor` → `mdsp_enable_processing` → `mdsp_clocks_enable` кладёт в почтовый ящик флаг 5 — видимо, пара к команде 4 (такты снова включены). Ожидаемый ответ DSP **не установлен**; это следующий шаг.
