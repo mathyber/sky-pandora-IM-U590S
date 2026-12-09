@@ -2667,8 +2667,12 @@ class MDSPControl:
     # 0xFBF033F8, entry +0x14C of the table at [0x059859BC]) after the GSM download; the
     # mask gl1 enables there is 0x20. Only gl1_hw_mdsp_init reads the entry.
     GSM_READY, GSM_MODULE = 0x912033F8, 0x20
+    # l1m_init_mdsp_and_rf (0x01BE7F54) polls the low byte of virtual 0xFBD00BBC after enabling
+    # module 0x40 (1000 x 100 us, then ERROR_FATAL wl1m.c 5478 "ReadyForCmds failure").
+    WCDMA_READY, WCDMA_MODULE = 0x91000BBC, 0x40
 
-    def __init__(self, ack_value=None, mailbox_ack=False, module_ack=False, gsm_ready_value=None):
+    def __init__(self, ack_value=None, mailbox_ack=False, module_ack=False, gsm_ready_value=None,
+                 wcdma_ready_value=None):
         if ack_value is not None and not 1 <= ack_value <= 0xFFFF:
             raise ValueError('mDSP start acknowledgement must be a non-zero halfword')
         if module_ack and not mailbox_ack:
@@ -2676,6 +2680,11 @@ class MDSPControl:
         if gsm_ready_value is not None and (not module_ack or not gsm_ready_value & 0xFF
                                             or gsm_ready_value > 0xFFFF):
             raise ValueError('mDSP GSM ready value needs the module model and a halfword with a non-zero low byte')
+        if wcdma_ready_value is not None and (not module_ack or not wcdma_ready_value & 0xFF
+                                              or wcdma_ready_value > 0xFFFF):
+            raise ValueError('mDSP WCDMA ready value needs the module model and a halfword with a non-zero low byte')
+        self.wcdma_ready_value = wcdma_ready_value
+        self.wcdma_ready_events = 0
         self.gsm_ready_value = gsm_ready_value
         self.gsm_ready_events = 0
         self.module_ack = module_ack
@@ -2747,6 +2756,9 @@ class MDSPControl:
             if self.gsm_ready_value is not None and int.from_bytes(mask, 'little') & self.GSM_MODULE:
                 self.memory_write(self.GSM_READY, self.gsm_ready_value.to_bytes(2, 'little'))
                 self.gsm_ready_events += 1
+            if self.wcdma_ready_value is not None and int.from_bytes(mask, 'little') & self.WCDMA_MODULE:
+                self.memory_write(self.WCDMA_READY, self.wcdma_ready_value.to_bytes(2, 'little'))
+                self.wcdma_ready_events += 1
             if len(self.module_events) < 256:
                 self.module_events.append(dict(mask=int.from_bytes(mask, 'little')))
         self.mailbox_pending = False
@@ -2761,7 +2773,8 @@ class MDSPControl:
                     mailbox_events=self.mailbox_events,
                     module_ack_hypothesis=self.module_ack, module_events=self.module_events,
                     irqs_delivered=self.irqs, gsm_ready_hypothesis=self.gsm_ready_value,
-                    gsm_ready_writes=self.gsm_ready_events, pic_vector=self.PIC_VECTOR if self.module_ack else None,
+                    gsm_ready_writes=self.gsm_ready_events, wcdma_ready_hypothesis=self.wcdma_ready_value,
+                    wcdma_ready_writes=self.wcdma_ready_events, pic_vector=self.PIC_VECTOR if self.module_ack else None,
                     dsp_execution_modeled=False, dsp_results_modeled=False,
                     dsp_to_arm_interrupts_modeled=self.module_ack)
 

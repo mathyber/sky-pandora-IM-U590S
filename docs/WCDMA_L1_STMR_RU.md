@@ -199,3 +199,11 @@ l1m_init_mdsp_and_rf <-- wl1m_init <-- l1m_stopped_cmd_processor <-- ...
 **Наблюдение.** Со всеми опциями выше (`--mdsp-module-ack --mdsp-gsm-ready 1 --gstmr-count-word 0 --pic-raw-status --rf-lna-writes --rf-rxfe-latches 0 --sbi-hw-request --rtr6285-reg 0x0E=0x10 --rtr6285-reg 0xE7=0 --rtr6285-reg 0x51=0x80 --adie-reg 0x00=0 --gstmr-frame-irq 19361`) загрузка доходит до 157 892 460 инструкций (1189 тиков кадра). Разведочный прогон (все обращения к окнам RF разрешены, только в скрипте) новых записей в RF не нашёл. Остановка: `mdsp_task` → `mdsp_cmd_processor` → `mdsp_enable_processing` → `mdsp_clocks_enable` кладёт в почтовый ящик флаг 5 — видимо, пара к команде 4 (такты снова включены). Ожидаемый ответ DSP **не установлен**; это следующий шаг.
 
 **Наблюдение.** `mdsp_clocks_enable` (`0x01B82042`) — пара к `mdsp_clocks_disable`: кладёт в почтовый ящик 5, дёргает `+8` и до 1000 мс ждёт 0. В составе `--mdsp-mailbox-ack` флаг 5 тоже сразу обнуляется. С этим загрузка доходит до 159 148 032 инструкций (1254 тика кадра) и останавливается на `ERROR_FATAL wl1m.c 5478 "WCDMA mDSP ReadyForCmds failure!"` (`l1m_init_mdsp_and_rf` ← `wl1m_init` ← `wcdma_l1_task`). Старая остановка WCDMA `wl1m.c 5404` (тайм-аут загрузки) пройдена.
+
+## mDSP: «WCDMA готов» в 0x91000BBC (опция `--mdsp-wcdma-ready VALUE`, по умолчанию выключено)
+
+**Наблюдение.** `l1m_init_mdsp_and_rf` после включения модуля `0x40` опрашивает младший байт полуслова по вирт. `0xFBD00BBC` (физ. `0x91000BBC`, по тому же сдвигу, что `0xFBF0…` → `0x9120…`): 1000 раз по 100 мкс, затем `ERROR_FATAL wl1m.c 5478 "WCDMA mDSP ReadyForCmds failure!"`. Следом слово по указателю из таблицы `[0x059859BC]+0x478` сравнивается с `0x2955`.
+
+**Предположение.** DSP, подтверждая маску с битом `0x40`, кладёт VALUE в `0x91000BBC` (в прогоне 1).
+
+**Наблюдение.** С `--mdsp-wcdma-ready 1` ошибки `wl1m.c 5478` нет, проверка `0x2955` тоже проходит; до лимита 400 000 000 инструкций неизвестных регистров и аварий нет (13 693 тика кадра). Загрузка стоит в цикле `gl1_hw_cm_gsm_init` (`0x0057B4FC`, вызов из `l1m_init_mdsp_and_rf+0x144`): после `gstmr_init` он ждёт, пока `gstmr_rd_symbol_count` станет ≥ `0x9C`, а показание GSTMR у нас постоянное (`--gstmr-count-word 0`).
