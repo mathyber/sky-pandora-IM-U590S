@@ -1102,7 +1102,11 @@ class ClockCGCRegisters:
         for window in self.windows:
             if window.owns(self.base + offset):
                 return window.write(self.base + offset, size, value)
-        if self.lna and size == 4 and value in self.LNA_WRITES.get(offset, ()):
+        # rfi_override_pa_range_val (0x005AED0C) read-modify-writes 0x404: (old & 0xFFFE3), plus 0xC
+        # when the PA range override is on.
+        pa_range = (offset == 0x404 and offset in self.values
+                    and value in (self.values[offset] & 0xFFFE3, (self.values[offset] & 0xFFFE3) | 0xC))
+        if self.lna and size == 4 and (value in self.LNA_WRITES.get(offset, ()) or pa_range):
             self.values[offset] = value
             self.writes += 1
             if len(self.lna_history) < 64:

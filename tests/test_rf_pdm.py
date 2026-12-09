@@ -53,5 +53,17 @@ class RFPdmTests(unittest.TestCase):
             bank.write(0x400, 4, 0x400)
 
 
+    def test_lna_pa_range_override_shape(self):
+        bank = ClockCGCRegisters(0x90001000, 0, lna_writes=True)
+        with self.assertRaises(UnsupportedRegister):
+            bank.write(0x404, 4, 0x50A0E)  # no latched value yet
+        bank.write(0x404, 4, 0x50A12)
+        bank.write(0x404, 4, 0x50A0E)
+        self.assertEqual(bank.read(0x404, 4), 0x50A0E)
+        bank.write(0x404, 4, 0x50A02)
+        with self.assertRaises(UnsupportedRegister):
+            bank.write(0x404, 4, 0x50A1E)
+
+
 if __name__ == '__main__':
     unittest.main()
