@@ -1,5 +1,6 @@
 # Новые результаты исследования IM-U590S
 
+- [Снимки прогона и живой журнал событий](SNAPSHOTS_AND_EVENT_LOG_RU.md).
 - [WCDMA L1: тактирование и регистры событий STMR](WCDMA_L1_STMR_RU.md).
 - [Yamaha MA: откуда ASSERT yamaha.c 347](YAMAHA_MA_INIT_RU.md).
 - [NV из дампа реального телефона](NV_DUMP_OVERRIDE_RU.md).
