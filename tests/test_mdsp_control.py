@@ -115,5 +115,15 @@ class MDSPControlTests(unittest.TestCase):
             MDSPControl(mailbox_ack=True, wcdma_ready_value=1)
 
 
+    def test_sync_command_signal_needs_mailbox_model(self):
+        with self.assertRaises(UnsupportedRegister):
+            MDSPControl().write(4, 4, 1)
+        mdsp = MDSPControl(mailbox_ack=True)
+        mdsp.write(4, 4, 1)
+        self.assertEqual(mdsp.state()['sync_command_signals'], 1)
+        with self.assertRaises(UnsupportedRegister):
+            mdsp.write(4, 4, 2)
+
+
 if __name__ == '__main__':
     unittest.main()

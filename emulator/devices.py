@@ -882,6 +882,16 @@ class ClockGateInit:
                    **dict.fromkeys(range(0x8C0, 0x940, 4), 0xFF00)}
     STMR_EVENT_WORDS = tuple(STMR_FIELDS)
 
+    # WCDMA STMR status latch: mdsp_sync_deliver_dsp_cmd (0x027ECB72) stores 1 to +0x824 and then
+    # reads +0x830 (bits 0..18, kept as a timestamp). Optional running model: the latch captures
+    # the chip x 8 position in the 10 ms frame (307200 per frame) from stmr_clock().
+    STMR_LATCH, STMR_LATCHED_CX8 = 0x824, 0x830
+    STMR_LATCH_WORDS = (STMR_LATCH, STMR_LATCHED_CX8)
+    STMR_CX8_PER_FRAME = 307200
+    stmr_clock = None
+    stmr_latched = None
+    stmr_latches = 0
+
     def read_stmr_event(self, offset, size):
         if size != 4 or offset not in self.stmr_events:
             raise UnsupportedRegister(f'STMR event word {offset:#x} read before any write')
@@ -896,6 +906,10 @@ class ClockGateInit:
             self.stmr_event_history.append(dict(offset=offset, value=value))
 
     def read(self, offset, size):
+        if self.stmr_clock is not None and (offset, size) == (self.STMR_LATCHED_CX8, 4):
+            if self.stmr_latched is None:
+                raise UnsupportedRegister('WCDMA STMR latched count read before a latch')
+            return self.stmr_latched
         if offset in self.STMR_EVENT_WORDS:
             return self.read_stmr_event(offset, size)
         if (offset, size) != (0xD08, 4) or self.reads or self.writes:
@@ -912,6 +926,13 @@ class ClockGateInit:
         return 0  # representative; the value is discarded by the original code
 
     def write(self, offset, size, value):
+        if self.stmr_clock is not None and (offset, size, value) == (self.STMR_LATCH, 4, 1):
+            cx8 = self.stmr_clock()
+            if not 0 <= cx8 < self.STMR_CX8_PER_FRAME:
+                raise UnsupportedRegister(f'WCDMA STMR cx8 position {cx8} out of range')
+            self.stmr_latched = cx8
+            self.stmr_latches += 1
+            return
         if (offset, size, value) == (0xD08, 4, 0) and self.rxf_discarded_reads:
             self.rxf_clear_writes += 1  # clkrgm_rm_handler_rxf full store of 0
             return
@@ -934,7 +955,8 @@ class ClockGateInit:
                     clear_writes=self.clear_writes, wcdma_stmr_enable_writes=self.stmr_enable_writes,
                     stmr_event_words={hex(k): v for k, v in self.stmr_events.items()},
                     stmr_event_writes=self.stmr_event_writes, stmr_event_history=self.stmr_event_history,
-                    stmr_events_modeled=False,
+                    stmr_events_modeled=False, stmr_running_modeled=self.stmr_clock is not None,
+                    stmr_latches=self.stmr_latches, stmr_last_latched_cx8=self.stmr_latched,
                     rxf_discarded_reads=self.rxf_discarded_reads, rxf_clear_writes=self.rxf_clear_writes,
                     discarded_initial_read_representative=0,
                     written_value=1 if self.writes else None,
@@ -949,8 +971,10 @@ class RXFELatches:
     a read returns the last written value, or unwritten_value before any write
     (rflib_msm_set_rxfe_bsp read-modify-writes 0x90000404, bits 0xC1F). No effects.
     """
+    # rf_init_wcdma adds AGC words 0x90001418..424 and PA rotator words 0x90002954/958
+    # (rfi_write_pa_tx_rot_items, NV-derived).
     WINDOWS = ((0x90000400, 0x900004E4), (0x90000600, 0x900006E4), (0x90001438, 0x90001470),
-               (0x90005608, 0x9000560C))
+               (0x90005608, 0x9000560C), (0x90001418, 0x90001428), (0x90002954, 0x9000295C))
     EXCLUDED = (0x90000494, 0x900004A4, 0x90000694, 0x900006A4)  # CGC words modeled elsewhere
 
     def __init__(self, unwritten_value):
@@ -1039,7 +1063,7 @@ class ClockCGCRegisters:
     # rflib_msm_init_lna_and_mixer_range (0x0220E8A2), rfagc_init_lna_ctl (0x0123A2B4) and
     # rfagc_init_agc_ctl_for_gtow (0x0123B53C, +0x40C = 1); rflib_msm_enable_lna_and_mixer_range
     # (0x0220E8C2) stores +0x404 = 0x50A12.
-    LNA_WRITES = {0x404: (0x3060, 0x50A12), 0x408: (0x24,), 0x40C: (1,), 0x410: (0x1001,), 0x414: (0x1001,), 0x474: (0x1001,)}
+    LNA_WRITES = {0x404: (0x3060, 0x50A12), 0x408: (0x24,), 0x40C: (1, 0x1001), 0x410: (0x1001,), 0x414: (0x1001,), 0x474: (0x1001,)}
     # LDR whose result is overwritten before use (inside INTLOCK, before the STR of 0x1001).
     LNA_DISCARDED_READS = {0x0220E8B2: 0x474, 0x0123A2C6: 0x410, 0x0123A2D8: 0x414}
 
@@ -2720,6 +2744,7 @@ class MDSPControl:
         self.ack_value = ack_value
         self.mailbox_ack = mailbox_ack
         self.interrupt_writes = []
+        self.sync_commands = 0
         self.mailbox_pending = False
         self.memory_read = None
         self.mailbox_events = []
@@ -2731,7 +2756,12 @@ class MDSPControl:
         self.memory_write = None
         self.start_events = []
 
+    SYNC_COMMAND = 0x04  # mdsp_sync_deliver_dsp_cmd (0x027ECB52) stores 1 after placing a command
+
     def write(self, offset, size, value):
+        if (offset, size, value) == (self.SYNC_COMMAND, 4, 1) and self.mailbox_ack:
+            self.sync_commands += 1  # ARM-to-DSP signal only; no DSP completion is modeled
+            return
         if (offset, size) == (self.INTERRUPT, 4) and self.mailbox_ack and value & 0xFFFF == 0:
             if len(self.interrupt_writes) < 256:
                 self.interrupt_writes.append(value)
@@ -2796,7 +2826,8 @@ class MDSPControl:
         return dict(word=self.word, writes=self.writes, write_count=self.write_count,
                     start_ack_hypothesis=self.ack_value, start_events=self.start_events,
                     mailbox_ack_hypothesis=self.mailbox_ack, interrupt_writes=self.interrupt_writes,
-                    mailbox_events=self.mailbox_events,
+                    mailbox_events=self.mailbox_events, sync_command_signals=self.sync_commands,
+                    sync_command_completion_modeled=False,
                     module_ack_hypothesis=self.module_ack, module_events=self.module_events,
                     irqs_delivered=self.irqs, gsm_ready_hypothesis=self.gsm_ready_value,
                     gsm_ready_writes=self.gsm_ready_events, wcdma_ready_hypothesis=self.wcdma_ready_value,

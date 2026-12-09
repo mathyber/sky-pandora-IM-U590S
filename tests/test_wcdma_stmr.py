@@ -32,5 +32,18 @@ class WcdmaClockTests(unittest.TestCase):
         self.assertEqual(gate.state()['stmr_event_writes'], 1)
 
 
+    def test_stmr_latch_running_model(self):
+        from emulator.devices import ClockGateInit, UnsupportedRegister
+        gate = ClockGateInit()
+        with self.assertRaises(UnsupportedRegister):
+            gate.write(0x824, 4, 1)  # strict without the running model
+        gate.stmr_clock = lambda: 1234
+        with self.assertRaises(UnsupportedRegister):
+            gate.read(0x830, 4)  # no latch yet
+        gate.write(0x824, 4, 1)
+        self.assertEqual(gate.read(0x830, 4), 1234)
+        self.assertEqual(gate.state()['stmr_latches'], 1)
+
+
 if __name__ == '__main__':
     unittest.main()
