@@ -50,6 +50,8 @@ class _Pickler(pickle.Pickler):
             return (_skip, ())
         if isinstance(obj, self.unsaved_types):
             return (_skip, ())
+        if isinstance(obj, memoryview):
+            return (_skip, ())  # read-only windows into the firmware image (NAND backing), rebuilt from options
         module = type(obj).__module__ or ''
         if module.split('.')[0] in _UNSAVED_MODULES:
             return (_skip, ())
@@ -57,7 +59,10 @@ class _Pickler(pickle.Pickler):
 
 
 def closure_cells(roots):
-    """Cells reachable from the given functions' closures, by free-variable name."""
+    """Cells reachable from the given functions' closures, by free-variable name.
+
+    A name met again for a different cell gets a serial suffix; keys are stable as long as the
+    roots and the closures are built in the same order, which the same probe options ensure."""
     cells, seen = {}, set()
     pending = list(roots)
     while pending:
@@ -71,9 +76,12 @@ def closure_cells(roots):
                 value = cell.cell_contents
             except ValueError:
                 continue
-            if name in cells and cells[name] is not cell:
-                raise ValueError(f'Two closure cells share the name {name!r}')
-            cells[name] = cell
+            if any(known is cell for known in cells.values()):
+                continue
+            key, serial = name, 1
+            while key in cells:  # same name in another scope (e.g. each device's io callbacks)
+                key, serial = f'{name}#{serial}', serial + 1
+            cells[key] = cell
             if callable(value):
                 pending.append(value)
     return cells
@@ -107,6 +115,12 @@ def merge(live, saved, memo=None):
         memo[id(saved)] = live
         live[:] = [merge(live[i] if i < len(live) else None, value, memo) for i, value in enumerate(saved)]
         return live
+    if type(saved) is tuple:
+        # Immutable: rebuilt, taking skipped items (e.g. NAND windows) from the live tuple.
+        live_items = live if type(live) is tuple and len(live) == len(saved) else (None,) * len(saved)
+        result = tuple(merge(old, value, memo) for old, value in zip(live_items, saved))
+        memo[id(saved)] = result
+        return result
     if isinstance(saved, deque) and isinstance(live, deque) and live.maxlen == saved.maxlen:
         memo[id(saved)] = live
         items = [merge(None, value, memo) for value in saved]

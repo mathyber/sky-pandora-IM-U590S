@@ -41,7 +41,7 @@ SNAPSHOT_TOOLING_OPTIONS = frozenset({
 # Probe locals that belong to the current run, never to a snapshot.
 SNAPSHOT_RUN_LOCALS = SNAPSHOT_TOOLING_OPTIONS | {
     'started', 'watch_hits', 'live_file', 'progress_next', 'observer_next', 'firmware',
-    'snapshot_state', 'snapshot_fingerprint', 'mmio_ranges'}
+    'snapshot_state', 'snapshot_fingerprint', 'mmio_ranges', 'mmio_callbacks'}
 
 
 def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None, usb2_capability=None, usb2_controller_reset=False, usb2_host_operational=False, usb2_portsc_status=None, usb_ahb_config=None, usb_phy_interface_control=None, usb_lpm_command_bits=False, uim_no_card=False, uim_status_word=None, i2c_tsc2007_result=None, rf_pdm_control_word=None, rtr6285_registers=None, sleepctl_status=None, mdsp_control=False, mdsp_start_ack=None, mdsp_mailbox_ack=False, nv_dump=None, co_host_status=False, ma_registers=None, adie_adc_codes=None, mdsp_module_ack=False, mdsp_gsm_ready=None, gstmr_count_word=None, pic_raw_status=False, rf_lna_writes=False, rf_rxfe_latches=None, sbi_hw_request=False, adie_registers=None, gstmr_frame_irq=None, mdsp_wcdma_ready=None, gstmr_running=False, wcdma_stmr_running=False, wcdma_dl_latches=None, mdsp_sync_done=False, observer=None, observer_every=1_000_000, watch_pcs=None, stop_at_pcs=None, event_log=None, progress_every=None, snapshot_at=None, snapshot_path=None, resume_from=None):
@@ -176,10 +176,12 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     uc.ctl_set_cpu_model(UC_CPU_ARM_926)
     mmio_ranges = []  # snapshots skip these: reading them would call the device models
+    mmio_callbacks = []  # their closures hold device models that no other hook reaches
     backend_mmio_map = uc.mmio_map
 
     def tracked_mmio_map(address, size, *callbacks):
         mmio_ranges.append((address, size))
+        mmio_callbacks.extend(callback for callback in callbacks if callable(callback))
         return backend_mmio_map(address, size, *callbacks)
     uc.mmio_map = tracked_mmio_map
     bootinfo = BootInfo(firmware) if bootinfo_ram else None
@@ -1076,7 +1078,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         return memory
 
     def snapshot_cells():
-        return snapshots.closure_cells([instruction, unmapped, interrupt])
+        return snapshots.closure_cells([instruction, unmapped, interrupt, *mmio_callbacks])
 
     begin = firmware.entry_physical
     if resume_from is not None:

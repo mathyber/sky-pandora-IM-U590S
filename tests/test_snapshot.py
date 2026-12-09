@@ -51,6 +51,35 @@ class SnapshotStateTests(unittest.TestCase):
         self.assertEqual(live, Counter(b=2))
         self.assertEqual(excluded, {'started': 1.0})
 
+    def test_same_name_in_two_scopes_is_kept_apart(self):
+        def attach(device):
+            def io_read():
+                return device
+            return io_read
+
+        first, second = Device(), Device()
+        roots = [attach(first), attach(second)]
+        cells = snapshots.closure_cells(roots)
+        self.assertEqual(sorted(cells), ['device', 'device#1'])
+        first.count, second.count = 1, 2
+        blob = snapshots.dump_cells(cells, ())
+        first.count = second.count = 0
+        snapshots.restore_cells(snapshots.closure_cells(roots), blob, ())
+        self.assertEqual((first.count, second.count), (1, 2))
+
+    def test_skipped_items_inside_tuples_come_from_live(self):
+        window = memoryview(b'abcd')
+        regions = [(0, window)]
+
+        def hook():
+            return regions
+
+        blob = snapshots.dump_cells(snapshots.closure_cells([hook]), ())
+        regions[:] = [(0, memoryview(b'wxyz'))]
+        live_window = regions[0][1]
+        snapshots.restore_cells(snapshots.closure_cells([hook]), blob, ())
+        self.assertIs(regions[0][1], live_window)
+
     def test_fingerprint_must_match(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'a.snap'
