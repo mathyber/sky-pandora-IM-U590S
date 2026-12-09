@@ -888,6 +888,9 @@ class ClockGateInit:
     # reads +0x830 (bits 0..18, kept as a timestamp). Optional running model: the latch captures
     # the chip x 8 position in the 10 ms frame (307200 per frame) from stmr_clock().
     STMR_LATCH, STMR_LATCHED_CX8 = 0x824, 0x830
+    # +0x82C is read the same way (bits 0..18) by sleep_drv_stmr_status_dump; modeled as the same
+    # latched cx8 position (its real counter is not established).
+    STMR_LATCHED_REF = 0x82C
     # Value/command pair: l1m_send_start_agc_cmd_to_mdsp (0x01BE8D2C) stores +0x820 then +0x808 = 4,
     # as do sleep_drv_set_wall_time_modifier and drx_recover_stmr. Logged only; the running count
     # is not adjusted.
@@ -896,7 +899,7 @@ class ClockGateInit:
     # 16 bits as the chip position in the frame (window maths with 38400 chips per frame).
     # Upper bits are not used at those sites and read as 0 here.
     STMR_LIVE_CHIPS = 0x80C
-    STMR_LATCH_WORDS = (STMR_LATCH, STMR_LATCHED_CX8, STMR_MODIFIER, STMR_COMMAND, STMR_LIVE_CHIPS)
+    STMR_LATCH_WORDS = (STMR_LATCH, STMR_LATCHED_CX8, STMR_LATCHED_REF, STMR_MODIFIER, STMR_COMMAND, STMR_LIVE_CHIPS)
     stmr_commands = ()
     stmr_live_reads = 0
     STMR_CX8_PER_FRAME = 307200
@@ -917,11 +920,19 @@ class ClockGateInit:
         if len(self.stmr_event_history) < 64:
             self.stmr_event_history.append(dict(offset=offset, value=value))
 
+    windows = ()
+
+    def owns_window(self, offset):
+        return any(window.owns(self.base + offset) for window in self.windows)
+
     def read(self, offset, size):
+        for window in self.windows:
+            if window.owns(self.base + offset):
+                return window.read(self.base + offset, size)
         if self.stmr_clock is not None and (offset, size) == (self.STMR_LIVE_CHIPS, 4):
             self.stmr_live_reads += 1
             return self.stmr_clock() // 8
-        if self.stmr_clock is not None and (offset, size) == (self.STMR_LATCHED_CX8, 4):
+        if self.stmr_clock is not None and (offset, size) in ((self.STMR_LATCHED_CX8, 4), (self.STMR_LATCHED_REF, 4)):
             if self.stmr_latched is None:
                 raise UnsupportedRegister('WCDMA STMR latched count read before a latch')
             return self.stmr_latched
@@ -941,6 +952,9 @@ class ClockGateInit:
         return 0  # representative; the value is discarded by the original code
 
     def write(self, offset, size, value):
+        for window in self.windows:
+            if window.owns(self.base + offset):
+                return window.write(self.base + offset, size, value)
         if self.stmr_clock is not None and size == 4 and (
                 offset == self.STMR_MODIFIER or offset == self.STMR_COMMAND and value in self.STMR_COMMANDS):
             self.stmr_values[offset] = value
@@ -998,9 +1012,13 @@ class RXFELatches:
                (0x90005608, 0x9000560C), (0x90001418, 0x90001428), (0x90002954, 0x9000295C))
     EXCLUDED = (0x90000494, 0x900004A4, 0x90000694, 0x900006A4)  # CGC words modeled elsewhere
 
-    def __init__(self, unwritten_value):
+    def __init__(self, unwritten_value, windows=None, excluded=None):
         if not 0 <= unwritten_value <= 0xFFFFFFFF:
             raise ValueError('RXFE unwritten value must fit 32 bits')
+        if windows is not None:
+            self.WINDOWS = tuple(windows)
+        if excluded is not None:
+            self.EXCLUDED = tuple(excluded)
         self.unwritten_value = unwritten_value
         self.values = {}
         self.writes = 0
@@ -1059,6 +1077,15 @@ class SBIHwRequestEnable:
     def state(self):
         return dict(writes=self.writes, history=self.history, readback_modeled=False,
                     request_effects_modeled=False)
+
+
+# WCDMA downlink init (dl_init, eq_init, stmr ISRs) words found by a scout run that let every
+# access through; used with RXFELatches(..., WCDMA_DL_WINDOWS). 0x9000103C/1040 are CGC words
+# modeled elsewhere and stay outside.
+WCDMA_DL_WINDOWS = ((0x9000100C, 0x9000103C), (0x90001048, 0x9000104C), (0x90001050, 0x90001054),
+                    (0x9000192C, 0x90001930), (0x90002924, 0x90002954), (0x9000295C, 0x90002960),
+                    (0x900030B4, 0x900030C0), (0x90004894, 0x90004898), (0x900048A4, 0x900048A8),
+                    (0x90004970, 0x90004974), (0x90004D00, 0x90004D30))
 
 
 class ClockCGCRegisters:

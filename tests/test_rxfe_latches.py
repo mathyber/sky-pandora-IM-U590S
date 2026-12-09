@@ -40,5 +40,18 @@ class RXFELatchTests(unittest.TestCase):
         self.assertFalse(hwreq.owns(0x9000558C))
 
 
+    def test_wcdma_dl_latches_on_clock_gate(self):
+        from emulator.devices import ClockGateInit, WCDMA_DL_WINDOWS
+        dl = RXFELatches(0, WCDMA_DL_WINDOWS, ())
+        gate = ClockGateInit()
+        gate.windows = (dl,)
+        self.assertEqual(gate.read(0x894, 4), 0)
+        gate.write(0xD08, 4, 1)
+        self.assertEqual(gate.read(0xD08, 4), 1)
+        self.assertFalse(dl.owns(0x9000103C))
+        with self.assertRaises(UnsupportedRegister):
+            gate.read(0xE00, 4)
+
+
 if __name__ == '__main__':
     unittest.main()
