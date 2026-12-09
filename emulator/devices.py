@@ -904,7 +904,8 @@ class ClockGateInit:
         return 0  # overwritten by MOVS r1,#1 before the original STR
 
     def read_rxf_discarded(self, offset, size):
-        # clkrgm_rm_handler_rxf: LDR r2,[0xD08] is never used before STR 0 (0x01E3C42C/42E).
+        # clkrgm_rm_handler_rxf: LDR r2,[0xD08] is never used before the STR (0x01E3C42C/42E and,
+        # on the resource-release path, 0x01E3C4D4/4D6).
         if (offset, size) != (0xD08, 4):
             raise UnsupportedRegister('Unknown clock-gate discarded read')
         self.rxf_discarded_reads += 1
@@ -2728,11 +2729,13 @@ class MDSPControl:
         if self.memory_read is None or self.memory_write is None:
             raise UnsupportedRegister('mDSP mailbox model needs guest memory bindings')
         before = int.from_bytes(self.memory_read(self.MAILBOX_FLAG, 2), 'little')
-        if before not in (0, 1):
+        # 1: mdsp_start_modules_on_dsp; 4: mdsp_clocks_disable (0x01B824EE) before the clocks
+        # go off, polled for up to 1000 ms before mdsp_recover_from_dsp_failure.
+        if before not in (0, 1, 4):
             raise UnsupportedRegister(f'Unknown mDSP mailbox flag {before:#x}')
         if before:
             self.memory_write(self.MAILBOX_FLAG, b'\0\0')
-        if before and self.module_ack:
+        if before == 1 and self.module_ack:
             mask = self.memory_read(self.MODULE_REQUEST, 4)
             self.memory_write(self.MODULE_ENABLED, mask)
             self.irq_pending = True

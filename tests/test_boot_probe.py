@@ -35,6 +35,14 @@ class BootProbeTests(unittest.TestCase):
         if cls.firmware.sha256 != '9175746281764279dbcebf778cdc296c3b30716c0c4682eb0a579c6fe97107a2':
             raise unittest.SkipTest('Different firmware revision')
 
+    def test_gstmr_frame_irq_needs_pic_and_raw_status(self):
+        for options in (dict(gstmr_frame_irq=19361), dict(gstmr_frame_irq=19361, early_irq=True),
+                        dict(gstmr_frame_irq=0, early_irq=True, pic_raw_status=True)):
+            with self.assertRaises(ValueError):
+                probe(self.firmware, 24, 5, **options)
+        result = probe(self.firmware, 24, 5, early_irq=True, pic_raw_status=True, gstmr_frame_irq=19361)
+        self.assertEqual(result['gstmr_frame_irq']['requests'], 0)
+
     def test_idle_irq_probe_requires_exception_adapter_and_stays_armed_before_idle(self):
         for options in ({}, dict(early_irq=True), dict(exceptions=True)):
             with self.assertRaises(ValueError):
