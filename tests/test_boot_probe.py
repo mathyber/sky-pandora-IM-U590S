@@ -121,6 +121,24 @@ class BootProbeTests(unittest.TestCase):
         self.assertEqual(events[-3]['label'], 'target')
         self.assertEqual(result['watch_hits'][hex(target)]['hits'], 1)
 
+    def test_snapshot_resume_matches_uninterrupted_run(self):
+        import tempfile
+        ram = [(0x100000, 0x100000)]
+        straight = probe(self.firmware, 100000, 30, ram)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'early.snap'
+            taken = probe(self.firmware, 100000, 30, ram, snapshot_at=20000, snapshot_path=str(path))
+            resumed = probe(self.firmware, 100000, 30, ram, resume_from=str(path))
+            with self.assertRaises(ValueError):
+                probe(self.firmware, 100000, 30, ram, watchdog=True, resume_from=str(path))
+        self.assertEqual(taken['snapshot_saved']['instructions'], 20000)
+        self.assertEqual(resumed['resumed_from']['instructions'], 20000)
+        for result in (taken, resumed):
+            self.assertEqual(result['stop'], straight['stop'])
+            self.assertEqual(result['instructions'], straight['instructions'])
+            self.assertEqual(result['registers'], straight['registers'])
+            self.assertEqual(result['unmapped'], straight['unmapped'])
+
     def test_guest_enables_mmu_before_missing_ram(self):
         result = probe(self.firmware, 100000, 30)
         self.assertEqual(result['stop'], 'unmapped_memory')
