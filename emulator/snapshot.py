@@ -188,8 +188,11 @@ def canonical(value):
     return json.dumps(json.loads(json.dumps(value, default=repr)), sort_keys=True)
 
 
-def load(path, fingerprint, allowed_changes=()):
-    """Load a snapshot; options other than allowed_changes must match the fingerprint."""
+def load(path, fingerprint, allowed_changes=(), defaults=None):
+    """Load a snapshot; options other than allowed_changes must match the fingerprint.
+
+    An option the snapshot does not know (added later) matches when its current value is its
+    default from `defaults` (canonical JSON by name)."""
     with open(path, 'rb') as handle:
         data = pickle.load(handle)
     if data.get('format') != FORMAT:
@@ -205,8 +208,10 @@ def load(path, fingerprint, allowed_changes=()):
         unknown = set(allowed_changes) - set(fingerprint)
         if unknown:
             raise ValueError(f'Unknown options allowed to change: {sorted(unknown)}')
+        defaults = defaults or {}
         differing = sorted(key for key in set(saved) | set(fingerprint)
-                           if key not in allowed_changes and saved.get(key) != fingerprint.get(key))
+                           if key not in allowed_changes and saved.get(key) != fingerprint.get(key)
+                           and not (key not in saved and key in defaults and fingerprint.get(key) == defaults[key]))
         if differing:
             raise ValueError(f'Snapshot was taken with different firmware or probe options: {differing}')
     data['memory'] = [(begin, size, zlib.decompress(raw)) for begin, size, raw in data['memory']]

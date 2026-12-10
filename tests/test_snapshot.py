@@ -126,6 +126,10 @@ class SnapshotOptionTests(unittest.TestCase):
             snapshots.load(path, current, ('new',))
             with self.assertRaises(ValueError):
                 snapshots.load(path, current, ('missing',))
+            later = dict(saved, added=snapshots.canonical(None))   # option added after the snapshot
+            snapshots.load(path, later, (), {'added': snapshots.canonical(None)})
+            with self.assertRaises(ValueError):
+                snapshots.load(path, dict(saved, added=snapshots.canonical(5)), (), {'added': snapshots.canonical(None)})
             old = Path(folder) / 'old.snap'
             snapshots.save(old, fingerprint=json.dumps({'a': 1, 'regs': {14: 16, 2: 0}}, sort_keys=True),
                            instructions=1, context=None, memory=[], cells_blob=b'')

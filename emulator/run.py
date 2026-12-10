@@ -3,6 +3,7 @@
 python -m emulator.run --out analysis/first-run.json
 """
 import argparse
+import inspect
 from collections import deque, Counter
 from dataclasses import asdict
 import json
@@ -1140,7 +1141,10 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
 
     begin = firmware.entry_physical
     if resume_from is not None:
-        saved = snapshots.load(resume_from, snapshot_fingerprint, resume_option_changes)
+        option_defaults = {name: snapshots.canonical(parameter.default)
+                           for name, parameter in inspect.signature(probe).parameters.items()
+                           if parameter.default is not inspect.Parameter.empty}
+        saved = snapshots.load(resume_from, snapshot_fingerprint, resume_option_changes, option_defaults)
         for option in resume_option_changes:
             report['assumptions'].append(f'Resumed from a snapshot at {saved["instructions"]} instructions taken without the current value of {option}; its effect before that point is not replayed')
         live_regions = {(b, e - b + 1) for b, e, _ in uc.mem_regions()}
