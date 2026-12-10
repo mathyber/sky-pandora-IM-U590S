@@ -119,6 +119,7 @@ class BootProbeTests(unittest.TestCase):
         self.assertIn('progress', kinds)
         self.assertEqual(kinds[-3:], ['pc', 'stop_at_pc', 'end'])
         self.assertEqual(events[-3]['label'], 'target')
+        self.assertEqual(len(events[-3]['args']), 4)
         self.assertEqual(result['watch_hits'][hex(target)]['hits'], 1)
 
     def test_snapshot_resume_matches_uninterrupted_run(self):

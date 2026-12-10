@@ -627,6 +627,23 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     def guest_bytes(address, size):
         return bytes(uc.mem_read(instruction_physical(address+i), 1)[0] for i in range(size))
 
+    def guest_text(address, limit=80):
+        # Log helper only: a printable NUL-terminated string at a guest pointer, else None.
+        if address < 0x1000:
+            return None
+        out = bytearray()
+        try:
+            for i in range(limit):
+                byte = uc.mem_read(instruction_physical(address+i), 1)[0]
+                if byte == 0:
+                    break
+                if not 32 <= byte < 127:
+                    return None
+                out.append(byte)
+        except (UcError, ValueError):
+            return None
+        return out.decode('ascii') if len(out) >= 2 else None
+
     if mdsp:
         mdsp.memory_write = lambda address, data: uc.mem_write(address, data)
         mdsp.memory_read = lambda address, size: bytes(uc.mem_read(address, size))
@@ -979,8 +996,10 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         if address in watch_pcs:
             hits = watch_hits[address] = watch_hits.get(address, 0) + 1
             if hits <= 16 or hits & (hits - 1) == 0:  # first 16, then powers of two
+                arguments = [engine.reg_read(UC_ARM_REG_R0+i) for i in range(4)]
                 live('pc', pc=hex(address), label=watch_pcs[address], hit=hits,
-                     lr=hex(engine.reg_read(UC_ARM_REG_LR)))
+                     lr=hex(engine.reg_read(UC_ARM_REG_LR)), args=[hex(x) for x in arguments],
+                     **{f'text{i}': text for i, text in enumerate(map(guest_text, arguments)) if text})
         if address in stop_at_pcs:
             report['stop'] = 'stop_at_pc'
             report['stop_at_pc'] = address
