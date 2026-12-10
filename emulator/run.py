@@ -972,7 +972,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             lr = engine.reg_read(UC_ARM_REG_LR)
             engine.reg_write(UC_ARM_REG_R0, function_returns[address])
             cpsr = engine.reg_read(UC_ARM_REG_CPSR)
-            engine.reg_write(UC_ARM_REG_CPSR, cpsr | 0x20 if lr & 1 else cpsr & ~0x20)
+            engine.reg_write(UC_ARM_REG_CPSR, (cpsr | 0x20) if lr & 1 else (cpsr & ~0x20))
             engine.reg_write(UC_ARM_REG_PC, lr & ~1)
             live('function_return', pc=hex(address), value=function_returns[address], lr=hex(lr))
             resume_exception = True
