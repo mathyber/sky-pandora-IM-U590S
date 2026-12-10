@@ -34,6 +34,7 @@ TIMER_IRQ_SOURCE = 27  # timer_task logical 34 -> L1 table 0x030CDDA0 entry 27
 # Touch: tsc_install_pen_isr registers GPIO 0x41 (bank 3 bit 10 of table 0x02C9A5C4); HAL
 # gpioint group 3 (status +0x5E8) belongs to group id 1 -> tramp 0x3D -> HAL 0x3A -> vector 43.
 TSC_ADDRESS, TOUCH_PEN_BIT, TOUCH_GPIO_STATUS, GPIO_GROUP1_VECTOR = 0x48, 0x400, 0x5E8, 43
+TOUCH_TRIGGER_EDGE, TOUCH_TRIGGER_POLARITY = 0x5D4, 0x5C0  # group 3 descriptor +0x1C, +0x20
 DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
                     0x02DE71BC: 'AMSS terminal routine (inferred)'}
 
@@ -317,7 +318,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         irq.i2c_slaves.slaves[TSC_ADDRESS].press(*(touch_press[k] for k in ('x', 'y', 'z1', 'z2')))
         irq.i2c_slaves.slaves[TSC_ADDRESS].release()  # values validated; held from 'at' on
         secondary_pic.gpio_interrupt.enable_pending()
-        touch_state = dict(phase='waiting', pressed_at=None, released_at=None, irq_entries=0)
+        touch_state = dict(phase='waiting', pressed_at=None, released_at=None, irq_entries=0, level=None)
     if mdp_script_done:
         if not (irq and irq.mdp):
             raise ValueError('--mdp-script-done needs the MDP window (--mdp-reg)')
@@ -919,12 +920,23 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 tsc = irq.i2c_slaves.slaves[TSC_ADDRESS]
                 tsc.press(*(touch_press[k] for k in ('x', 'y', 'z1', 'z2')))
                 secondary_gpio.input_bits[3] &= ~TOUCH_PEN_BIT  # PENIRQ low: pen down
-                secondary_pic.gpio_interrupt.raise_pending(TOUCH_GPIO_STATUS, TOUCH_PEN_BIT)
                 touch_state.update(phase='down', pressed_at=now)
             elif touch_state['phase'] == 'down' and now >= touch_press['release']:
                 irq.i2c_slaves.slaves[TSC_ADDRESS].release()
                 secondary_gpio.input_bits[3] |= TOUCH_PEN_BIT
                 touch_state.update(phase='up', released_at=now)
+            # HAL_gpioint_SetTrigger: +0x5D4 bit = edge (else level), +0x5C0 bit = high/rising.
+            # After a press the driver hooks tsc_install_pen_isr on a high level (pen up),
+            # which re-arms tsc_pen_isr_handler on a low level for the next press.
+            gpio_irq = secondary_pic.gpio_interrupt
+            level = bool(secondary_gpio.input_bits[3] & TOUCH_PEN_BIT)
+            high = bool(gpio_irq.values.get(TOUCH_TRIGGER_POLARITY, 0) & TOUCH_PEN_BIT)
+            if gpio_irq.values.get(TOUCH_TRIGGER_EDGE, 0) & TOUCH_PEN_BIT:
+                if touch_state['level'] is not None and level != touch_state['level'] and level == high:
+                    gpio_irq.raise_pending(TOUCH_GPIO_STATUS, TOUCH_PEN_BIT)
+            elif level == high and not gpio_irq.pending[TOUCH_GPIO_STATUS] & TOUCH_PEN_BIT:
+                gpio_irq.raise_pending(TOUCH_GPIO_STATUS, TOUCH_PEN_BIT)
+            touch_state['level'] = level
             pic = irq.single_pending
             bank, bit = pic_source_location(GPIO_GROUP1_VECTOR)
             if (secondary_pic.gpio_interrupt.irq_pending() and pic.pending is None and pic.active is None
@@ -1288,6 +1300,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             irq.mdp.enable_script_done()
         if 'co_registers' in resume_option_changes and co_registers is not None and external_co:
             external_co.add_hypotheses(co_registers)
+        if 'ma_registers' in resume_option_changes and ma_registers is not None and external_co:
+            external_co.internal = {**dict(ma_registers), **(external_co.internal or {})}
         if 'ma_power_ready' in resume_option_changes and ma_power_ready:
             external_co.power_ready = True
         if 'ma_intermediate_registers' in resume_option_changes and ma_intermediate_registers is not None:
@@ -1296,6 +1310,9 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             external_co.intermediate_log = getattr(external_co, 'intermediate_log', [])
         if touch_press is not None and secondary_pic.gpio_interrupt.pending is None:
             secondary_pic.gpio_interrupt.enable_pending()
+        if 'touch_press' in resume_option_changes and touch_press is not None:
+            # A changed press starts over; the saved one (if any) has already been released.
+            touch_state = dict(phase='waiting', pressed_at=None, released_at=None, irq_entries=0, level=None)
         if 'gpio_input_bits' in resume_option_changes and gpio_input_bits is not None:
             if irq:
                 irq.gpio_input_bits = {b: v for b, v in gpio_input_bits.items() if b in irq.gpio_in_banks.values()}
@@ -1394,7 +1411,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     if ma_power_ready:
         report['assumptions'].append('Yamaha MA power-ready status: Co 0x80 reads are derived from Co 0x66 (bit 0 = Vref on, 0x66 bit 0 clear; bit 1 = amp on, 0x66 bit 4 clear; bit 2 = amp off, 0x66 bit 4 set), inferred from machdep_PmEx_A_Vref/A_Hp polls; settling time and other bits unmodeled')
     if touch_press is not None:
-        report['assumptions'].append(f'Experimental touch: from {touch_press["at"]} to {touch_press["release"]} instructions GPIO 65 (bank 3 bit 10, PENIRQ) reads low and TSC2007 conversions return X={touch_press["x"]}, Y={touch_press["y"]}, Z1={touch_press["z1"]}, Z2={touch_press["z2"]} (other commands keep the seed); at press the GPIO group 3 status 0x840005E8 latches bit 0x400 (cleared by writing 0x84000598) and, enabled in 0x840005AC, requests PIC vector 43 (tramp 0x3D -> HAL 0x3A) as a level request. Trigger type, debounce, release interrupt and conversion timing are not modeled')
+        report['assumptions'].append(f'Experimental touch: from {touch_press["at"]} to {touch_press["release"]} instructions GPIO 65 (bank 3 bit 10, PENIRQ) reads low and TSC2007 conversions return X={touch_press["x"]}, Y={touch_press["y"]}, Z1={touch_press["z1"]}, Z2={touch_press["z2"]} (other commands keep the seed); the GPIO group 3 status 0x840005E8 bit 0x400 follows the pin and the guest trigger setting (0x840005D4 bit set = edge, 0x840005C0 bit set = high/rising; a level re-latches after a clear write to 0x84000598, an edge latches on the matching transition) and, enabled in 0x840005AC, requests PIC vector 43 (tramp 0x3D -> HAL 0x3A) as a level request. Trigger type, debounce and conversion timing are not modeled')
         report['touch_press'] = dict(touch_state)
     if mdp_script_done:
         report['assumptions'].append('Experimental MDP script completion: writing 1 to 0x80000E04 (script at +0x08) sets status bit 1 of +0x24 at once and, with that bit enabled in +0x20, requests PIC vector 35 (tramp 0x99 -> HAL 0x8E); writes to +0x28 clear status bits. The script itself (DMA, MDDI output) is not executed')
