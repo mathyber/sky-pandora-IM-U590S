@@ -641,7 +641,10 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         out = bytearray()
         try:
             for i in range(limit):
-                byte = uc.mem_read(instruction_physical(address+i), 1)[0]
+                physical = instruction_physical(address+i)
+                if any(start <= physical < start + size for start, size in mmio_ranges):
+                    return None  # never touch device models from a log helper
+                byte = uc.mem_read(physical, 1)[0]
                 if byte == 0:
                     break
                 if not 32 <= byte < 127:
