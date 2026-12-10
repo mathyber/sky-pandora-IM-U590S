@@ -45,7 +45,7 @@ SNAPSHOT_RUN_LOCALS = SNAPSHOT_TOOLING_OPTIONS | {
     'snapshot_state', 'snapshot_fingerprint', 'mmio_ranges', 'mmio_callbacks'}
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None, usb2_capability=None, usb2_controller_reset=False, usb2_host_operational=False, usb2_portsc_status=None, usb_ahb_config=None, usb_phy_interface_control=None, usb_lpm_command_bits=False, uim_no_card=False, uim_status_word=None, i2c_tsc2007_result=None, rf_pdm_control_word=None, rtr6285_registers=None, sleepctl_status=None, mdsp_control=False, mdsp_start_ack=None, mdsp_mailbox_ack=False, nv_dump=None, co_host_status=False, ma_registers=None, adie_adc_codes=None, mdsp_module_ack=False, mdsp_gsm_ready=None, gstmr_count_word=None, pic_raw_status=False, rf_lna_writes=False, rf_rxfe_latches=None, sbi_hw_request=False, adie_registers=None, gstmr_frame_irq=None, mdsp_wcdma_ready=None, gstmr_running=False, wcdma_stmr_running=False, wcdma_dl_latches=None, mdsp_sync_done=False, wcdma_stmr_events=False, mdsp_sync_status_ok=False, mdsp_search_done=None, rf_tx_status=None, function_returns=None, mdp_script_done=False, mddi_irq_any_boundary=False, observer=None, observer_every=1_000_000, watch_pcs=None, stop_at_pcs=None, event_log=None, progress_every=None, snapshot_at=None, snapshot_path=None, resume_from=None, resume_option_changes=()):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None, usb2_capability=None, usb2_controller_reset=False, usb2_host_operational=False, usb2_portsc_status=None, usb_ahb_config=None, usb_phy_interface_control=None, usb_lpm_command_bits=False, uim_no_card=False, uim_status_word=None, i2c_tsc2007_result=None, rf_pdm_control_word=None, rtr6285_registers=None, sleepctl_status=None, mdsp_control=False, mdsp_start_ack=None, mdsp_mailbox_ack=False, nv_dump=None, co_host_status=False, ma_registers=None, adie_adc_codes=None, mdsp_module_ack=False, mdsp_gsm_ready=None, gstmr_count_word=None, pic_raw_status=False, rf_lna_writes=False, rf_rxfe_latches=None, sbi_hw_request=False, adie_registers=None, gstmr_frame_irq=None, mdsp_wcdma_ready=None, gstmr_running=False, wcdma_stmr_running=False, wcdma_dl_latches=None, mdsp_sync_done=False, wcdma_stmr_events=False, mdsp_sync_status_ok=False, mdsp_search_done=None, rf_tx_status=None, function_returns=None, mdp_script_done=False, mddi_irq_any_boundary=False, mddi_list_delay=None, observer=None, observer_every=1_000_000, watch_pcs=None, stop_at_pcs=None, event_log=None, progress_every=None, snapshot_at=None, snapshot_path=None, resume_from=None, resume_option_changes=()):
     # Snapshot fingerprint: every option that shapes the guest, not the tooling around the run.
     snapshot_fingerprint = {key: snapshots.canonical(firmware.sha256 if key == 'firmware' else value)
                             for key, value in locals().items() if key not in SNAPSHOT_TOOLING_OPTIONS}
@@ -296,6 +296,10 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         for device in (*cgc_banks, auxiliary_clock):
             device.windows += (rxfe,)
     tx_status = None
+    if mddi_list_delay is not None:
+        if not (irq and irq.mddi_host):
+            raise ValueError('--mddi-list-delay needs the MDDI host model')
+        irq.mddi_host.set_list_delay(mddi_list_delay, lambda: report['instructions'])
     if mdp_script_done:
         if not (irq and irq.mdp):
             raise ValueError('--mdp-script-done needs the MDP window (--mdp-reg)')
@@ -871,6 +875,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         if nv_override and nv_override.service(engine, address):
             return
         mddi_host = irq.mddi_host if irq else None
+        if mddi_host and mddi_host.completion_due is not None:
+            mddi_host.complete_due(report['instructions'])
         if (mddi_host and (address == 0xF000816C or mddi_irq_any_boundary) and mddi_host.irq_pending()
                 and irq.single_pending.pending is None and irq.single_pending.active is None
                 and not engine.reg_read(UC_ARM_REG_CPSR) & 0x80):
@@ -1221,6 +1227,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         # Option values held inside device models were overwritten by the saved models.
         if 'adie_adc_codes' in resume_option_changes and adie_adc_codes is not None:
             counter.ssbi_channels.adie.adc_codes = dict(adie_adc_codes)
+        if 'mddi_list_delay' in resume_option_changes and mddi_list_delay is not None:
+            irq.mddi_host.set_list_delay(mddi_list_delay, lambda: report['instructions'])
         if 'mdp_script_done' in resume_option_changes and mdp_script_done:
             irq.mdp.enable_script_done()
         if 'gpio_input_bits' in resume_option_changes and gpio_input_bits is not None:
@@ -1312,6 +1320,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['assumptions'].append('Experimental mDSP sync status: on completion the DSP writes 0 (accepted; srch_hpq_cmd_post_cb resends otherwise) to the command halfword [[0x059859BC]+0x460]; real status codes unknown')
     if mdsp_search_done is not None:
         report['assumptions'].append(f'Experimental mDSP search completion: a completed sync command with code 1..5 (mdsp_sync_send_srch_cmd) and queue parameter 1/2 is finished {mdsp_search_done} instructions later by WCDMA L1 event 1 (srch_lpq_isr, flag [[0x059859BC]+0x114]) or 2 (srch_hpq_isr, +0x110) and PIC vector 15; no search is performed and DSP result memory is left as is (zero RAM reads as no peaks); code 1..5 is assumed to be a search command')
+    if mddi_list_delay is not None:
+        report['assumptions'].append(f'MDDI forward link list completes {mddi_list_delay} instructions after PRI_PTR is written (INT bit 0x8000 set then), not at once; transfer time otherwise unmodeled')
     if mddi_irq_any_boundary:
         report['assumptions'].append('MDDI host IRQ (PIC vector 40) is delivered at any instruction boundary with CPU IRQs unmasked and the PIC free, not only at the idle point 0xF000816C')
     if mdp_script_done:
@@ -1668,6 +1678,7 @@ def main():
     parser.add_argument('--mdsp-sync-status-ok', action='store_true', help='Experimental: completed sync commands get status 0 (accepted); needs --mdsp-sync-done')
     parser.add_argument('--mdsp-search-done', type=int, default=None, metavar='INSTRUCTIONS', help='Experimental: search commands (codes 1..5) complete with mDSP event 1/2 after this many instructions; needs --mdsp-sync-done')
     parser.add_argument('--mddi-irq-any-boundary', action='store_true', help='Deliver the MDDI host IRQ at any instruction boundary (default: only at the idle point 0xF000816C)')
+    parser.add_argument('--mddi-list-delay', type=int, default=None, help='MDDI forward link list completes this many instructions after PRI_PTR (default: at once)')
     parser.add_argument('--mdp-script-done', action='store_true', help='Experimental: an MDP script completes at once (status +0x24 bit 1, PIC vector 35); the script is not executed')
     parser.add_argument('--rf-tx-status', type=lambda v: int(v, 0), default=None, help='Unverified read-only word 0x90001470 (bit 0 = TX on, rfagc_is_tx_on)')
     parser.add_argument('--mdsp-sync-done', action='store_true', help='Experimental: DSP completes each sync command at once (event-0 flag + PIC vector 15); needs --mdsp-module-ack')
@@ -1709,6 +1720,7 @@ def main():
                    {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.function_return)},
                    mdp_script_done=args.mdp_script_done,
                    mddi_irq_any_boundary=args.mddi_irq_any_boundary,
+                   mddi_list_delay=args.mddi_list_delay,
                    watch_pcs=None if args.watch_pc is None else dict(
                        (int(item.split('=')[0], 0), item.split('=', 1)[1] if '=' in item else item) for item in args.watch_pc),
                    stop_at_pcs=args.stop_at_pc, event_log=args.event_log, progress_every=args.progress_every,

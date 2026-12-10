@@ -106,6 +106,22 @@ class MDDIListTests(unittest.TestCase):
         self.assertEqual(host.client_writes[0]['register'], 0x12)
         self.assertEqual(host.client_registers[0x12], 7)
 
+    def test_list_delay_keeps_new_completion_after_isr_clear(self):
+        host = MDDIHostRegisters()
+        item = struct.pack('<HHHIIH', 0x11, 14, 0, 0, 0, 0) + struct.pack('<HHHHIH', 14, 0x92, 0, 1, 0x12, 0)
+        host.memory = (lambda address, size: item[:size], None)
+        clock = [100]
+        host.set_list_delay(50, lambda: clock[0])
+        host.write(0x808, 4, 0x2000)       # ISR starts the next list ...
+        host.write(0x818, 4, 0x8000)       # ... then clears the completion it was handling
+        self.assertEqual(host.int_status, 0)
+        host.complete_due(149)
+        self.assertEqual(host.int_status, 0)
+        host.complete_due(150)
+        self.assertEqual(host.int_status, host.INT_PRI_LINK_LIST_DONE)
+        with self.assertRaises(ValueError):
+            host.set_list_delay(0, lambda: 0)
+
     def test_packed_next_pointer_reaches_second_packet(self):
         host = MDDIHostRegisters()
         first = struct.pack('<HHHIIH', 0, 26, 36, 0x12345678, 0x2100, 0)

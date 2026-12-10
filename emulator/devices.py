@@ -1997,6 +1997,20 @@ class MDDIHostRegisters:
         self.client_writes = []
         self.irqs = 0
 
+    list_delay = None
+    completion_due = None
+    now = None
+
+    def set_list_delay(self, delay, now):
+        if not isinstance(delay, int) or delay < 1:
+            raise ValueError('MDDI list delay must be a positive instruction count')
+        self.list_delay, self.now = delay, now
+
+    def complete_due(self, instructions):
+        if self.completion_due is not None and instructions >= self.completion_due:
+            self.completion_due = None
+            self.int_status |= self.INT_PRI_LINK_LIST_DONE
+
     def irq_pending(self):
         return bool(self.int_status & self.values.get(self.INTEN, 0))
 
@@ -2039,7 +2053,12 @@ class MDDIHostRegisters:
             if len(self.lists) < 128:
                 self.lists.append(value)
             self.scan_forward_list(value)
-            self.int_status |= self.INT_PRI_LINK_LIST_DONE
+            if self.list_delay is None:
+                self.int_status |= self.INT_PRI_LINK_LIST_DONE
+            else:
+                # Completion becomes visible later, after an ISR that started this list has
+                # cleared the previous completion (see complete_due).
+                self.completion_due = self.now() + self.list_delay
         if rel == self.REV_PTR:
             self.rev_write = value
 
