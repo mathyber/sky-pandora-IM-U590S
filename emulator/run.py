@@ -877,12 +877,16 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         mddi_host = irq.mddi_host if irq else None
         if mddi_host and mddi_host.completion_due is not None:
             mddi_host.complete_due(report['instructions'])
-        if (mddi_host and (address == 0xF000816C or mddi_irq_any_boundary) and mddi_host.irq_pending()
-                and irq.single_pending.pending is None and irq.single_pending.active is None
-                and not engine.reg_read(UC_ARM_REG_CPSR) & 0x80):
+        if mddi_host and (address == 0xF000816C or mddi_irq_any_boundary):
+            pic = irq.single_pending
             bank, bit = pic_source_location(mddi_host.PIC_VECTOR)
-            if irq.enable[bank] & (1 << bit):
-                irq.single_pending.request(mddi_host.PIC_VECTOR)
+            if (mddi_host.irq_pending() and pic.pending is None and pic.active is None
+                    and irq.enable[bank] & (1 << bit) and not engine.reg_read(UC_ARM_REG_CPSR) & 0x80):
+                pic.request(mddi_host.PIC_VECTOR)
+            # Level request: held until the guest reads the source. The OKL4 IRQ stub returns at
+            # once with I set when the thread's UTCB marks it non-preemptible; entry repeats later.
+            if (pic.pending == mddi_host.PIC_VECTOR and pic.active is None and pic.asserted()
+                    and not engine.reg_read(UC_ARM_REG_CPSR) & 0x80):
                 event = enter_irq(engine)
                 mddi_host.irqs += 1
                 event.update(instruction_count=report['instructions'], source='mddi_host',
