@@ -652,6 +652,13 @@ class RegisterTests(unittest.TestCase):
             secondary.write(offset, 4, 0xFFFFFFFF)
             with self.assertRaises(UnsupportedRegister):
                 secondary.read(offset, 4)
+        with self.assertRaises(UnsupportedRegister):
+            secondary.read(0x588, 4)  # GPIO bank 6 IN: no level without a hypothesis
+        keys = SecondaryPICRegisters(0, gpio_bank6_input=3)
+        self.assertEqual(keys.read(0x588, 4), 3)
+        self.assertEqual(keys.state()['gpio_bank6'], dict(input_bits_hypothesis=3, reads=1))
+        with self.assertRaises(UnsupportedRegister):
+            keys.read(0x588, 2)
 
     def test_pic_group_latches_and_priorities_reject_unknown_state(self):
         device = EarlyInterruptRegisters()
@@ -1265,7 +1272,7 @@ class RegisterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             EarlyInterruptRegisters(gpio_input_bits={5: 0})  # requires GPIO setup
         with self.assertRaises(ValueError):
-            EarlyInterruptRegisters(gpio_setup=True, gpio_input_bits={6: 0})  # no such bank
+            EarlyInterruptRegisters(gpio_setup=True, gpio_input_bits={7: 0})  # no such bank
         device = EarlyInterruptRegisters(gpio_setup=True, gpio_input_bits={5: 0x100})
         with self.assertRaises(UnsupportedRegister):
             device.read(0x940, 4)  # OUT/OE not written yet

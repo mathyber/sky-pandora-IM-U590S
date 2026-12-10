@@ -246,7 +246,10 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         raise ValueError('GPIO setup requires the early register window')
     irq = EarlyInterruptRegisters(timer_setup=timer_setup, gpio_setup=gpio_setup, gpio_drive_reset=gpio_drive_reset, clock_misc_reset=clock_misc_reset, clock_boot_bits=clock_boot_bits, pll_initial_mode=pll_initial_mode, mclk_initial_word=mclk_initial_word, mclk_divider_bits=mclk_divider_bits, clock_inversion_word=clock_inversion_word, clock_a00_bit0=clock_a00_bit0, pic_control_bits=pic_control_bits, pic_trigger_word=pic_trigger_word, adie_a04_bits=adie_a04_bits, clock_reset_word=clock_reset_word, hw_revision_word=hw_revision_word, mddi_registers=mddi_registers, mddi_client_registers=mddi_client_registers, gpio_input_bits=gpio_input_bits, mdp_registers=mdp_registers, mdp_debug_bus=mdp_debug_bus, flash_type_bit0=flash_type_bit0, nand_controller=nand_controller, nand_select_word=nand_select_word, i2c_status_word=i2c_status_word, clock_reset_c_word=clock_reset_c_word, i2c_tsc2007_result=i2c_tsc2007_result) if early_irq else None
     secondary_gpio = SecondaryGPIORegisters(gpio_input_bits) if gpio_setup else None
-    secondary_pic = SecondaryPICRegisters(pic_trigger_word) if pic_trigger_word is not None else None
+    if gpio_input_bits and 6 in gpio_input_bits and pic_trigger_word is None:
+        raise ValueError('GPIO bank 6 input lives in the secondary PIC window, which needs pic_trigger_word')
+    secondary_pic = (SecondaryPICRegisters(pic_trigger_word, (gpio_input_bits or {}).get(6))
+                     if pic_trigger_word is not None else None)
     auxiliary_clock = AuxiliaryClockInit(aux_clock94_bits, aux_clock90_bits, aux_clock04_bits, dmov_clock_bits, hw_misc_word, ssbi_busy_bit0, BbrxRegisters(bbrx_registers) if bbrx_registers is not None else None, mdsp_clocks_off, rf_pdm_control_word is not None, RTR6285Registers(rtr6285_registers) if rtr6285_registers is not None else None, sleepctl_status) if clock_boot_bits is not None else None
     dmov_bus = DMOVBusControl(dmov_bus_bits, dmov_debug_bit0, dmov_start_status_bits) if dmov_bus_bits is not None else None
     if (co_host_status or ma_registers is not None) and not early_irq:

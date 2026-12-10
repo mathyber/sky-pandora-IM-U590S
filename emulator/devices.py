@@ -1543,12 +1543,20 @@ class SecondaryPICRegisters:
     base = 0x84000000
     size = 0x1000
 
-    def __init__(self, initial_word=None):
+    # Bank 6 of GPIO bank table 0x02C9A5C4 has only an IN word (OUT/OE entries are 0).
+    GPIO_BANK6_IN = 0x588
+
+    def __init__(self, initial_word=None, gpio_bank6_input=None):
         self.trigger = PICTriggerRegisters(initial_word, (0x5F4, 0x580, 0x57C))
         self.groups = PICGroupRegisters(secondary=True)
         self.gpio_interrupt = GPIOInterruptRegisters(secondary=True)
+        self.gpio_bank6_input = gpio_bank6_input
+        self.gpio_bank6_reads = 0
 
     def read(self, offset, size):
+        if offset == self.GPIO_BANK6_IN and size == 4 and self.gpio_bank6_input is not None:
+            self.gpio_bank6_reads += 1
+            return self.gpio_bank6_input
         if offset in self.gpio_interrupt.offsets:
             return self.gpio_interrupt.read(offset, size)
         if offset in self.groups.offsets:
@@ -1563,7 +1571,10 @@ class SecondaryPICRegisters:
         self.trigger.write(offset, size, value)
 
     def state(self):
-        return dict(**self.trigger.state(), groups=self.groups.state(), gpio_interrupt=self.gpio_interrupt.state())
+        result = dict(**self.trigger.state(), groups=self.groups.state(), gpio_interrupt=self.gpio_interrupt.state())
+        if self.gpio_bank6_input is not None:
+            result['gpio_bank6'] = dict(input_bits_hypothesis=self.gpio_bank6_input, reads=self.gpio_bank6_reads)
+        return result
 
 
 class PICControlRegister:
@@ -3269,7 +3280,7 @@ class EarlyInterruptRegisters:
         if gpio_input_bits is not None and not gpio_setup:
             raise ValueError('GPIO input hypothesis requires GPIO setup')
         for bank, bits in (gpio_input_bits or {}).items():
-            known = set(self.gpio_in_banks.values()) | set(SecondaryGPIORegisters.banks)
+            known = set(self.gpio_in_banks.values()) | set(SecondaryGPIORegisters.banks) | {6}
             if bank not in known or not 0 <= bits <= 0xFFFFFFFF:
                 raise ValueError(f'Unsupported GPIO input hypothesis {bank}={bits:#x}')
         # External pin levels for bits configured as inputs (OE bit clear); explicit hypothesis.
