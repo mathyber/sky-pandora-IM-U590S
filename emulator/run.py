@@ -1027,6 +1027,10 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             engine.emu_stop()
             return
         if address in watch_pcs:
+            if observer is not None:
+                observer('watch', dict(pc=address, instructions=report['instructions'],
+                                      args=[engine.reg_read(UC_ARM_REG_R0+i) for i in range(4)],
+                                      read=guest_bytes))
             hits = watch_hits[address] = watch_hits.get(address, 0) + 1
             if hits <= 16 or hits & (hits - 1) == 0:  # first 16, then powers of two
                 arguments = [engine.reg_read(UC_ARM_REG_R0+i) for i in range(4)]

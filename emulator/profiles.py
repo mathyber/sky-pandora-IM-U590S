@@ -51,4 +51,24 @@ FULL_BOOT = dict(
     ),
 )
 
-PROFILES = {'full-boot': FULL_BOOT}
+# Experimental route documented in docs/UI_FASTPATH_RU.md. The viewer previews
+# the guest's MDP source image; this does not implement MDP DMA or panel output.
+UI_FASTPATH = dict(
+    limit=345_000_000, seconds=5000, ram_regions=list(FULL_BOOT['ram_regions']),
+    display_source='mdp-source',
+    options={**FULL_BOOT['options'],
+        'mdsp_module_ack': True, 'mdsp_gsm_ready': 1, 'mdsp_wcdma_ready': 1,
+        'gstmr_running': True, 'wcdma_stmr_running': True, 'wcdma_dl_latches': 0,
+        'pic_raw_status': True, 'rf_lna_writes': True, 'rf_rxfe_latches': 0,
+        'sbi_hw_request': True, 'rtr6285_registers': {0x0E: 16, 0xE7: 0, 0x51: 128},
+        'adie_registers': {0: 0}, 'gstmr_frame_irq': 19361, 'mdsp_sync_done': True,
+        'wcdma_stmr_events': True,
+        'function_returns': {0x593664: 0, 0x885D88: 0, 0x1B4BD8A: 0},
+        'nv_dump': 'nv_dump.json',
+        'gpio_input_bits': {5: 0, 2: 0, 3: 0x400, 0: 4, 6: 3, 4: 1 << 25},
+        'adie_adc_codes': {1: 0x9B, 9: 0xFF, 15: 0x30},
+        'mdp_script_done': True, 'mddi_irq_any_boundary': True, 'mddi_list_delay': 5000,
+    },
+)
+
+PROFILES = {'full-boot': FULL_BOOT, 'ui-fastpath': UI_FASTPATH}

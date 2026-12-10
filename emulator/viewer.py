@@ -1,8 +1,8 @@
-"""Live window for a boot run: phone screen from MDDI packets, progress and the stop reason.
+"""Live boot window: MDDI panel traffic or an experimental MDP source preview.
 
 Optional companion to emulator.run: probe() behaves identically without an observer.
-The picture shows only pixels the guest actually sent; panel orientation is unverified
-(see docs/PANEL_GEOMETRY_AND_BOOT_RU.md), so mirroring is a toggle.
+full-boot shows pixels sent through MDDI; ui-fastpath previews RGB565 images
+passed by the guest to mdp_disp_update. MDP DMA is not implemented.
 """
 import argparse
 import json
@@ -15,6 +15,8 @@ from pathlib import Path
 from .firmware import Firmware
 from .mddi_video import decode_packet, write_png
 from .profiles import PROFILES
+from .mdp_preview import MDP_DISP_UPDATE, capture_frame
+from .bootstrap import S0189128_SHA
 from .run import probe
 from .symbols import SymbolTable, return_addresses
 
@@ -55,6 +57,13 @@ class IncrementalCanvas:
             data[offset:offset+3] = bytes(rgb)
         return b'P6\n%d %d\n255\n' % (self.width, self.height) + bytes(data)
 
+    def apply_frame(self, frame):
+        for y in range(frame['height']):
+            for x in range(frame['width']):
+                offset = (y * frame['width'] + x) * 4
+                self.pixels[frame['x'] + x, frame['y'] + y] = tuple(frame['rgba'][offset:offset+3])
+        self.active_key = self.cursor = None
+
     def rgba(self, flip_x):
         data = bytearray(self.width * self.height * 4)
         for (x, y), rgb in self.pixels.items():
@@ -93,7 +102,10 @@ class Viewer:
         self.root, self.args = root, args
         self.events = queue.Queue()
         self.canvas_model = IncrementalCanvas()
-        self.flip_x = tk.BooleanVar(value=True)
+        self.preview = PROFILES[args.profile].get('display_source') == 'mdp-source'
+        self.preview_frames = 0
+        self.preview_errors = []
+        self.flip_x = tk.BooleanVar(value=not self.preview)
         self.scale = args.scale
         self.started = time.time()
         self.symbols = None
@@ -106,6 +118,8 @@ class Viewer:
         left.pack(side=tk.LEFT, padx=10, pady=10, anchor='n')
         self.screen = tk.Label(left, bg='#101014', bd=0)
         self.screen.pack()
+        if self.preview:
+            tk.Label(left, text='MDP source preview', bg='#202028', fg='#ddd').pack()
         tk.Checkbutton(left, text='Зеркально по X (как в документах)', variable=self.flip_x,
                        command=self.mark_dirty, bg='#202028', fg='#ddd', selectcolor='#333',
                        activebackground='#202028').pack(anchor='w', pady=(6, 0))
@@ -134,9 +148,19 @@ class Viewer:
             self.symbols = SymbolTable(firmware.data)
             profile = PROFILES[self.args.profile]
             limit = self.args.instructions or profile['limit']
+            if self.preview and firmware.sha256 != S0189128_SHA:
+                raise ValueError('MDP source preview requires verified S0189128 firmware')
             sent = [0]
 
             def observer(kind, info):
+                if kind == 'watch':
+                    if self.preview and info['pc'] == MDP_DISP_UPDATE:
+                        try:
+                            frame = capture_frame(info['read'], info['args'][0])
+                            self.events.put(('frame', frame))
+                        except ValueError as error:
+                            self.events.put(('preview_error', str(error)))
+                    return
                 packets = info.get('video_packets', ())
                 new = list(packets[sent[0]:])
                 sent[0] += len(new)
@@ -150,8 +174,14 @@ class Viewer:
             options = dict(profile['options'])
             if self.args.nv_dump:
                 options['nv_dump'] = self.args.nv_dump
+            tooling = {}
+            if self.preview:
+                tooling['watch_pcs'] = {MDP_DISP_UPDATE: 'mdp_disp_update'}
+            if self.args.resume:
+                tooling['resume_from'] = self.args.resume
+                tooling['resume_option_changes'] = tuple(self.args.resume_option_change)
             probe(firmware, limit, profile['seconds'], profile['ram_regions'], **options,
-                  observer=observer, observer_every=self.args.every)
+                  observer=observer, observer_every=self.args.every, **tooling)
         except Exception as error:  # surfaced in the window instead of a silent thread death
             self.events.put(('error', f'{type(error).__name__}: {error}'))
 
@@ -162,9 +192,17 @@ class Viewer:
                 event = self.events.get_nowait()
                 if event[0] == 'tick':
                     _, instructions, pc, lr, count, new = event
-                    self.canvas_model.apply(new)
+                    if not self.preview:
+                        self.canvas_model.apply(new)
                     self.dirty = self.dirty or bool(new)
                     self.last_tick = (instructions, pc, lr, count)
+                elif event[0] == 'frame':
+                    self.canvas_model.apply_frame(event[1])
+                    self.preview_frames += 1
+                    self.dirty = True
+                elif event[0] == 'preview_error':
+                    if len(self.preview_errors) < 16:
+                        self.preview_errors.append(event[1])
                 elif event[0] == 'started':
                     self.limit = event[1]
                     self.status.configure(text=f'Символов прошивки: {event[2]}. Прогон идёт…')
@@ -191,13 +229,21 @@ class Viewer:
         self.render()
 
     def finish(self, report, stack_words, new):
-        self.canvas_model.apply(new)
+        if not self.preview:
+            self.canvas_model.apply(new)
+        report['viewer_display'] = dict(source='mdp-source' if self.preview else 'mddi',
+                                       preview_frames=self.preview_frames, errors=self.preview_errors,
+                                       panel_transfer_modeled=False if self.preview else None)
         self.dirty = True
         packets = report.get('interrupt_device', {}).get('mddi_host', {}).get('video_packet_count', 0)
         elapsed = time.time() - self.started
         self.status.configure(text=(f"Прогон завершён за {elapsed:.0f} с, видеопакетов: {packets}\n"
                                     f"Отчёт: {self.args.out}"))
         text = describe_stop(report, stack_words, self.symbols)
+        if self.preview:
+            text += f'\n\nMDP source preview: {self.preview_frames} frames (panel DMA not modeled).'
+            if self.preview_errors:
+                text += '\n' + '\n'.join(self.preview_errors)
         self.show_details(text)
         self.args.out.parent.mkdir(parents=True, exist_ok=True)
         self.args.out.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding='utf-8')
@@ -226,6 +272,9 @@ def main():
     parser.add_argument('--firmware', type=Path, default=None, help='PDL path (default: search sky-pandora-sources)')
     parser.add_argument('--profile', choices=sorted(PROFILES), default='full-boot')
     parser.add_argument('--instructions', type=int, default=None, help='Override the profile instruction budget')
+    parser.add_argument('--resume', type=Path, default=None, help='Resume a trusted local probe snapshot')
+    parser.add_argument('--resume-option-change', action='append', default=[],
+                        help='Allow a named option to differ from the snapshot (repeatable)')
     parser.add_argument('--every', type=int, default=500_000, help='Window update period in guest instructions')
     parser.add_argument('--nv-dump', type=Path, default=None,
                         help='Experimental: answer NV reads from a phone dump (tools/nv_dump.py)')
