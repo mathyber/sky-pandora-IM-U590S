@@ -1,5 +1,6 @@
 # Новые результаты исследования IM-U590S
 
+- [Быстрый путь к первому экрану интерфейса](UI_FASTPATH_RU.md).
 - [Снимки прогона и живой журнал событий](SNAPSHOTS_AND_EVENT_LOG_RU.md).
 - [WCDMA L1: тактирование и регистры событий STMR](WCDMA_L1_STMR_RU.md).
 - [Yamaha MA: откуда ASSERT yamaha.c 347](YAMAHA_MA_INIT_RU.md).
