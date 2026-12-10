@@ -1196,6 +1196,13 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         # Option values held inside device models were overwritten by the saved models.
         if 'adie_adc_codes' in resume_option_changes and adie_adc_codes is not None:
             counter.ssbi_channels.adie.adc_codes = dict(adie_adc_codes)
+        if 'gpio_input_bits' in resume_option_changes and gpio_input_bits is not None:
+            if irq:
+                irq.gpio_input_bits = {b: v for b, v in gpio_input_bits.items() if b in irq.gpio_in_banks.values()}
+            if secondary_gpio:
+                secondary_gpio.input_bits = {b: v for b, v in gpio_input_bits.items() if b in secondary_gpio.banks}
+            if secondary_pic:
+                secondary_pic.gpio_bank6_input = gpio_input_bits.get(6)
         uc.context_restore(saved['context'])
         uc.ctl_flush_tb()  # nothing has run in this engine yet; drop any translation anyway
         if hasattr(uc, 'ctl_flush_tlb'):
