@@ -68,6 +68,8 @@ UI_FASTPATH = dict(
         'gpio_input_bits': {5: 0, 2: 0, 3: 0x400, 0: 4, 6: 3, 4: 1 << 25},
         'adie_adc_codes': {1: 0x9B, 9: 0xFF, 15: 0x30},
         'mdp_script_done': True, 'mddi_irq_any_boundary': True, 'mddi_list_delay': 5000,
+        # mdp_modify_vsync_script reads the scan-line counter +0x14 (docs/UI_FASTPATH_RU.md).
+        'mdp_registers': {**FULL_BOOT['options']['mdp_registers'], 0x14: 0},
     },
 )
 
