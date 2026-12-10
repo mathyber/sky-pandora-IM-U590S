@@ -9,6 +9,11 @@ report['assumptions'] at run time; a profile only bundles them for convenient re
 
 # Values firmware MaDevDrv_VerifyRegisters expects after the MA software reset.
 MA_RESET_REGISTERS = {**{a: 0x60 for a in range(0xC0, 0xD0)}, **{a: 0x3C for a in range(0xD0, 0xE0)}}
+# Hypothesis: per-channel registers MaSndDrv_ControlSequencer reads, all zero.
+MA_SEQUENCER_CHANNEL_REGISTERS = {
+    **{base + 6 * k: 0 for base in (0x05, 0x65, 0x115, 0x175, 0x1A9, 0x1AA) for k in range(16)},
+    0x229: 0,
+}
 
 FULL_BOOT = dict(
     limit=400_000_000,
@@ -70,6 +75,14 @@ UI_FASTPATH = dict(
         'mdp_script_done': True, 'mddi_irq_any_boundary': True, 'mddi_list_delay': 5000,
         # mdp_modify_vsync_script reads the scan-line counter +0x14 (docs/UI_FASTPATH_RU.md).
         'mdp_registers': {**FULL_BOOT['options']['mdp_registers'], 0x14: 0},
+        # Yamaha MA: power-ready status, idle DSP, intermediate and sequencer
+        # channel registers read by the key-click sound (docs/UI_FASTPATH_RU.md).
+        'ma_power_ready': True,
+        'co_registers': {**FULL_BOOT['options']['co_registers'], 0x3F: 0, 0x3C: 0},
+        'ma_intermediate_registers': {0x38: 0, 0x11: 0, 0x20: 0, 0x21: 0, 0x22: 0},
+        'ma_registers': {**MA_SEQUENCER_CHANNEL_REGISTERS, **MA_RESET_REGISTERS},
+        # GSM frames ten times rarer so GSM L1 does not starve the UI task.
+        'gstmr_frame_irq': 193610,
     },
 )
 
