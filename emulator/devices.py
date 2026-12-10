@@ -1854,6 +1854,17 @@ class MDPRegisters:
     window = range(0xE00, 0xF00)
     # mdp_read_debug_bus 0x027ECA6E: save +0, write a bus index to +0, read +0x40, restore +0.
     DEBUG_SELECT, DEBUG_DATA = 0x00, 0x40
+    # Script completion (mdp_isr 0x027EC278 / mdp_start_script 0x027E7342): +0x04 = 1 starts the
+    # script at +0x08; +0x20 enables interrupts; +0x24 bit 1 = script done; +0x28 clears status.
+    # tramp 0x99 -> HAL 0x8E -> PIC vector 35 (bank 1, mask 0x400) in the AMSS tables.
+    START, SCRIPT, INTEN, STATUS, CLEAR = 0x04, 0x08, 0x20, 0x24, 0x28
+    SCRIPT_DONE = 0x2
+    PIC_VECTOR = 35
+    script_done_modeled = False
+    status = 0
+    irq_pending = False
+    scripts = irqs = 0
+    script_log = ()
 
     def __init__(self, initial=None, debug_bus=None):
         initial = dict(initial or {})
@@ -1873,10 +1884,16 @@ class MDPRegisters:
         self.writes = []
         self.reads = []
 
+    def enable_script_done(self):
+        self.script_done_modeled = True
+        self.script_log = []
+
     def read(self, offset, size):
         rel = offset - 0xE00
         if rel % size:
             raise UnsupportedRegister(f'Unaligned MDP read {offset:#x}/{size}')
+        if self.script_done_modeled and rel == self.STATUS and size in (2, 4):
+            return self.status
         if (rel, size) == (self.DEBUG_DATA, 4):
             return self.read_debug_bus()
         missing = [rel + i for i in range(size) if rel + i not in self.bytes]
@@ -1903,10 +1920,21 @@ class MDPRegisters:
             raise UnsupportedRegister(f'Unaligned MDP write {offset:#x}/{size}')
         if rel in range(self.DEBUG_DATA, self.DEBUG_DATA + 4):
             raise UnsupportedRegister(f'Unexpected MDP debug data write {offset:#x}/{size}')
+        if self.script_done_modeled and rel == self.CLEAR:
+            self.status &= ~value & 0xFFFFFFFF
         for i in range(size):
             self.bytes[rel + i] = (value >> (8*i)) & 0xFF
         if len(self.writes) < 256:
             self.writes.append((rel, size, value))
+        if self.script_done_modeled and rel == self.START and value & 1:
+            self.scripts += 1
+            if len(self.script_log) < 64:
+                self.script_log.append(self.word(self.SCRIPT))
+            self.status |= self.SCRIPT_DONE
+            self.irq_pending = bool(self.word(self.INTEN) & self.SCRIPT_DONE)
+
+    def word(self, rel):
+        return sum(self.bytes.get(rel + i, 0) << (8*i) for i in range(4))
 
     def state(self):
         words = {}
@@ -1915,7 +1943,10 @@ class MDPRegisters:
         return dict(hypotheses=self.hypotheses, debug_bus_hypotheses=self.debug_bus,
                     debug_bus_reads=self.debug_reads, words=words, first_writes=self.writes,
                     first_reads=self.reads, written_values_read_back=True,
-                    scripts_modeled=False, interrupts_modeled=False)
+                    scripts_modeled=False, interrupts_modeled=self.script_done_modeled,
+                    script_completion=dict(scripts=self.scripts, irqs=self.irqs, status=self.status,
+                                           script_addresses=list(self.script_log),
+                                           pic_vector=self.PIC_VECTOR) if self.script_done_modeled else None)
 
 
 class MDDIHostRegisters:
