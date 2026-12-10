@@ -1884,6 +1884,13 @@ class MDPRegisters:
         self.writes = []
         self.reads = []
 
+    def add_hypotheses(self, initial):
+        """Add word hypotheses after a resume; bytes the guest already wrote are kept."""
+        fresh = MDPRegisters(initial)
+        for offset, value in fresh.bytes.items():
+            self.bytes.setdefault(offset, value)
+        self.hypotheses = {**self.hypotheses, **fresh.hypotheses}
+
     def enable_script_done(self):
         self.script_done_modeled = True
         self.script_log = []

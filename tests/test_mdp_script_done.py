@@ -24,6 +24,16 @@ class MDPScriptDoneTests(unittest.TestCase):
         state = mdp.state()['script_completion']
         self.assertEqual((state['scripts'], state['script_addresses']), (2, [0x03125A00, 0x03125A00]))
 
+    def test_hypotheses_added_after_resume_keep_guest_writes(self):
+        mdp = MDPRegisters({0x00: 0})
+        mdp.write(0xE10, 4, 0xCA1)
+        with self.assertRaises(UnsupportedRegister):
+            mdp.read(0xE14, 4)
+        mdp.add_hypotheses({0x10: 0, 0x14: 0x123})
+        self.assertEqual(mdp.read(0xE10, 4), 0xCA1)
+        self.assertEqual(mdp.read(0xE14, 4), 0x123)
+        self.assertEqual(mdp.hypotheses, {0x00: 0, 0x10: 0, 0x14: 0x123})
+
 
 if __name__ == '__main__':
     unittest.main()

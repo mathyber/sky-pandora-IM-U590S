@@ -1237,6 +1237,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             counter.ssbi_channels.adie.adc_codes = dict(adie_adc_codes)
         if 'mddi_list_delay' in resume_option_changes and mddi_list_delay is not None:
             irq.mddi_host.set_list_delay(mddi_list_delay, lambda: report['instructions'])
+        if 'mdp_registers' in resume_option_changes and mdp_registers is not None and irq:
+            irq.mdp.add_hypotheses(mdp_registers)
         if 'mdp_script_done' in resume_option_changes and mdp_script_done:
             irq.mdp.enable_script_done()
         if 'gpio_input_bits' in resume_option_changes and gpio_input_bits is not None:
