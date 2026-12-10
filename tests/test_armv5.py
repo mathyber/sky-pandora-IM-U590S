@@ -329,6 +329,30 @@ class ExceptionTests(unittest.TestCase):
         self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 0x10003000)
         self.assertEqual(uc.reg_read(UC_ARM_REG_R0+1), 0x10004000)
 
+    def test_multiple_store_into_unmapped_section_reports_first_untranslated_word(self):
+        uc = self.uc
+        cp_write(uc, 2, 0x4000)
+        cp_write(uc, 3, 1)
+        cp_write(uc, 1, cp_read(uc, 1) | 1)
+        # Section 0x086 maps; 0x087 has no descriptor (demand-paged by the guest pager).
+        uc.mem_write(0x4000 + 0x086*4, struct.pack('<I', 0x08600000 | (3 << 10) | 2))
+        uc.mem_write(0x4000 + 0x087*4, struct.pack('<I', 0))
+        uc.reg_write(UC_ARM_REG_R0, 0x086FFFF8)
+        arm = Cs(CS_ARCH_ARM, CS_MODE_ARM)
+        arm.detail = True
+        store = next(arm.disasm(bytes.fromhex('0c50a0e8'), 0x1000))  # stm r0!, {r2, r3, ip, lr}
+        self.assertEqual(effective_address(uc, store), 0x08700000)
+        self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 0x086FFFF8)
+        # A crossing whose every word translates (a permission split) stays unsupported.
+        uc.mem_write(0x4000 + 0x087*4, struct.pack('<I', 0x08700000 | (3 << 10) | 2))
+        with self.assertRaises(ValueError):
+            effective_address(uc, store)
+        decrement = next(arm.disasm(bytes.fromhex('0c5020e9'), 0x1000))  # stmdb r0!, {...}
+        uc.mem_write(0x4000 + 0x087*4, struct.pack('<I', 0))
+        uc.reg_write(UC_ARM_REG_R0, 0x08700008)
+        with self.assertRaises(ValueError):
+            effective_address(uc, decrement)
+
     def test_thumb_register_offset_abort_uses_sum_without_register_changes(self):
         uc = self.uc
         uc.reg_write(UC_ARM_REG_CPSR, 0x30)

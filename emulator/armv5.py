@@ -47,6 +47,15 @@ def effective_address(uc, insn):
             raise ValueError('Unsupported multiple-transfer base')
         size = (len(insn.operands)-1)*4
         if base >> 10 != (base+size-1) >> 10:
+            # ARM926 (base-restored abort model) reports the first word that aborts.
+            # Only an increment-after transfer whose later word has no translation is
+            # decided here; permission faults across subpages stay unsupported.
+            if insn.mnemonic.split('.')[0] not in ('ldm', 'stm', 'ldmia', 'stmia'):
+                raise ValueError('Multiple transfer crosses a permission subpage')
+            for offset in range(0, size, 4):
+                word = (base + offset) & 0xFFFFFFFF
+                if _untranslated(uc, word):
+                    return word
             raise ValueError('Multiple transfer crosses a permission subpage')
         return base
     if not insn.mnemonic.startswith(('ldr', 'str')):
@@ -84,6 +93,20 @@ def effective_address(uc, insn):
     if reg == UC_ARM_REG_PC:
         base = (insn.address + (4 if uc.reg_read(UC_ARM_REG_CPSR) & 32 else 8)) & ~3
     return (base + mem.disp + index) & 0xFFFFFFFF
+
+
+def _untranslated(uc, address):
+    """True when the MMU walk for address ends in a fault (invalid) descriptor."""
+    if not cp_read(uc, 1) & 1:
+        return False
+    l1 = (cp_read(uc, 2) & 0xFFFFC000) + (address >> 20)*4
+    desc = struct.unpack('<I', uc.mem_read(l1, 4))[0]
+    if desc & 3 == 0:
+        return True
+    if desc & 3 == 1:
+        l2 = (desc & 0xFFFFFC00) + ((address >> 12) & 255)*4
+        return struct.unpack('<I', uc.mem_read(l2, 4))[0] & 3 == 0
+    return False
 
 
 def classify_fault(uc, address, access=None, force_user=False):
