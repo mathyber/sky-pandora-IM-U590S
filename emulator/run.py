@@ -1193,6 +1193,9 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         # An allowed option change keeps the value given now; models built from it are not rebuilt.
         snapshots.restore_cells(snapshot_cells(), saved['cells'],
                                 set(SNAPSHOT_RUN_LOCALS) | set(resume_option_changes))
+        # Option values held inside device models were overwritten by the saved models.
+        if 'adie_adc_codes' in resume_option_changes and adie_adc_codes is not None:
+            counter.ssbi_channels.adie.adc_codes = dict(adie_adc_codes)
         uc.context_restore(saved['context'])
         uc.ctl_flush_tb()  # nothing has run in this engine yet; drop any translation anyway
         if hasattr(uc, 'ctl_flush_tlb'):
