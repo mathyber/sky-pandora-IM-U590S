@@ -342,6 +342,8 @@ class ExceptionTests(unittest.TestCase):
         arm.detail = True
         store = next(arm.disasm(bytes.fromhex('0c50a0e8'), 0x1000))  # stm r0!, {r2, r3, ip, lr}
         self.assertEqual(effective_address(uc, store), 0x08700000)
+        conditional = next(arm.disasm(bytes.fromhex('0c50a028'), 0x1000))  # stmhs r0!, {...}
+        self.assertEqual(effective_address(uc, conditional), 0x08700000)
         self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 0x086FFFF8)
         # A crossing whose every word translates (a permission split) stays unsupported.
         uc.mem_write(0x4000 + 0x087*4, struct.pack('<I', 0x08700000 | (3 << 10) | 2))

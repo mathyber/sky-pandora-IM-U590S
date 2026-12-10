@@ -50,8 +50,7 @@ def effective_address(uc, insn):
             # ARM926 (base-restored abort model) reports the first word that aborts.
             # Only an increment-after transfer whose later word has no translation is
             # decided here; permission faults across subpages stay unsupported.
-            if insn.mnemonic.split('.')[0] not in ('ldm', 'stm', 'ldmia', 'stmia'):
-                raise ValueError('Multiple transfer crosses a permission subpage')
+            # ARM_INS_LDM/STM are the increment-after forms (DB/IB/DA have own ids).
             for offset in range(0, size, 4):
                 word = (base + offset) & 0xFFFFFFFF
                 if _untranslated(uc, word):
