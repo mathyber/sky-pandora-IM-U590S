@@ -1514,8 +1514,33 @@ class GPIOInterruptRegisters:
         self.values = {}
         self.commands = {}
         self.reads = self.writes = 0
+        self.pending = None  # status offset -> latched bits, only with enable_pending()
+
+    # Secondary block, from the S0189128 HAL_gpioint group descriptors at [0x04632998+4]
+    # (groups 2 and 3, GPIOs 39-54 and 55-66): status, clear (HAL_gpioint_Clear), enable.
+    SECONDARY_GROUPS = {0x5E4: (0x594, 0x5A8), 0x5E8: (0x598, 0x5AC)}
+
+    def enable_pending(self):
+        if self.command_offsets != (0x594, 0x598):
+            raise ValueError('GPIO interrupt pending state is modeled only for the secondary block')
+        self.pending = {status: 0 for status in self.SECONDARY_GROUPS}
+        self.offsets = self.offsets + tuple(self.SECONDARY_GROUPS)
+        self.latched = 0
+
+    def raise_pending(self, status, bits):
+        self.pending[status] |= bits
+        self.latched += 1
+
+    def irq_pending(self):
+        return self.pending is not None and any(
+            bits & self.values.get(enable, 0)
+            for status, bits in self.pending.items()
+            for _, enable in [self.SECONDARY_GROUPS[status]])
 
     def read(self, offset, size):
+        if self.pending is not None and size == 4 and offset in self.pending:
+            self.reads += 1
+            return self.pending[offset]
         if size != 4 or offset not in self.values:
             raise UnsupportedRegister(f'Unknown GPIO interrupt read {offset:#x}/{size}')
         self.reads += 1
@@ -1524,18 +1549,28 @@ class GPIOInterruptRegisters:
     def write(self, offset, size, value):
         if size != 4 or offset not in self.offsets or not 0 <= value <= 0xFFFFFFFF:
             raise UnsupportedRegister('Unknown GPIO interrupt write')
+        if self.pending is not None and offset in self.pending:
+            raise UnsupportedRegister(f'GPIO interrupt status write {offset:#x}')
         if offset in self.command_offsets:
             previous, count = self.commands.get(offset, (None, 0))
             self.commands[offset] = (value, count+1)
+            if self.pending is not None:
+                for status, (clear, _) in self.SECONDARY_GROUPS.items():
+                    if clear == offset:
+                        self.pending[status] &= ~value
         else:
             self.values[offset] = value
         self.writes += 1
 
     def state(self):
-        return dict(configuration=self.values, reads=self.reads, writes=self.writes,
-                    commands={k: dict(last_value=v[0], writes=v[1]) for k, v in self.commands.items()},
-                    configuration_readback_modeled=True,
-                    input_signals_modeled=False, pending_state_modeled=False, irq_delivery_modeled=False)
+        result = dict(configuration=self.values, reads=self.reads, writes=self.writes,
+                      commands={k: dict(last_value=v[0], writes=v[1]) for k, v in self.commands.items()},
+                      configuration_readback_modeled=True,
+                      input_signals_modeled=False, pending_state_modeled=self.pending is not None,
+                      irq_delivery_modeled=self.pending is not None)
+        if self.pending is not None:
+            result.update(pending=self.pending, latched=self.latched)
+        return result
 
 
 class SecondaryPICRegisters:

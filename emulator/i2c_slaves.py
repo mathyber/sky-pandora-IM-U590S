@@ -15,25 +15,41 @@ class TSC2007:
     """
     ADDRESS = 0x48
 
+    # Datasheet command bits C3..C0 (byte >> 4): measure X, Y, Z1, Z2.
+    MEASURE_X, MEASURE_Y, MEASURE_Z1, MEASURE_Z2 = 0xC, 0xD, 0xE, 0xF
+
     def __init__(self, result):
         if not 0 <= result <= 0xFFF:
             raise ValueError('TSC2007 conversion result must be 12-bit')
         self.result = result
         self.commands = []
         self.bytes_returned = 0
+        self.function = None
+        self.touch = None  # {function: 12-bit result} while an experimental touch is held
+
+    def press(self, x, y, z1, z2):
+        values = {self.MEASURE_X: x, self.MEASURE_Y: y, self.MEASURE_Z1: z1, self.MEASURE_Z2: z2}
+        if not all(isinstance(v, int) and 0 <= v <= 0xFFF for v in values.values()):
+            raise ValueError('TSC2007 touch conversions must be 12-bit')
+        self.touch = values
+
+    def release(self):
+        self.touch = None
 
     def command(self, byte):
+        self.function = byte >> 4
         if len(self.commands) < 128:
             self.commands.append(byte)
 
     def byte(self, index):
         self.bytes_returned += 1
-        return self.result >> 4 if index % 2 == 0 else (self.result & 0xF) << 4
+        result = self.touch.get(self.function, self.result) if self.touch else self.result
+        return result >> 4 if index % 2 == 0 else (result & 0xF) << 4
 
     def state(self):
         return dict(address=self.ADDRESS, result_hypothesis=self.result, commands=self.commands,
                     bytes_returned=self.bytes_returned, power_down_or_timing_modeled=False,
-                    pen_irq_modeled=False)
+                    touch=self.touch, pen_irq_modeled=False)  # the pen IRQ is a GPIO model
 
 
 class I2CSlaveBus:

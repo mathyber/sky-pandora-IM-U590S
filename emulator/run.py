@@ -31,6 +31,9 @@ from .nv_override import NVDumpOverride
 from . import snapshot as snapshots
 
 TIMER_IRQ_SOURCE = 27  # timer_task logical 34 -> L1 table 0x030CDDA0 entry 27
+# Touch: tsc_install_pen_isr registers GPIO 0x41 (bank 3 bit 10 of table 0x02C9A5C4); HAL
+# gpioint group 3 (status +0x5E8) belongs to group id 1 -> tramp 0x3D -> HAL 0x3A -> vector 43.
+TSC_ADDRESS, TOUCH_PEN_BIT, TOUCH_GPIO_STATUS, GPIO_GROUP1_VECTOR = 0x48, 0x400, 0x5E8, 43
 DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
                     0x02DE71BC: 'AMSS terminal routine (inferred)'}
 
@@ -45,7 +48,7 @@ SNAPSHOT_RUN_LOCALS = SNAPSHOT_TOOLING_OPTIONS | {
     'snapshot_state', 'snapshot_fingerprint', 'mmio_ranges', 'mmio_callbacks'}
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None, usb2_capability=None, usb2_controller_reset=False, usb2_host_operational=False, usb2_portsc_status=None, usb_ahb_config=None, usb_phy_interface_control=None, usb_lpm_command_bits=False, uim_no_card=False, uim_status_word=None, i2c_tsc2007_result=None, rf_pdm_control_word=None, rtr6285_registers=None, sleepctl_status=None, mdsp_control=False, mdsp_start_ack=None, mdsp_mailbox_ack=False, nv_dump=None, co_host_status=False, ma_registers=None, adie_adc_codes=None, mdsp_module_ack=False, mdsp_gsm_ready=None, gstmr_count_word=None, pic_raw_status=False, rf_lna_writes=False, rf_rxfe_latches=None, sbi_hw_request=False, adie_registers=None, gstmr_frame_irq=None, mdsp_wcdma_ready=None, gstmr_running=False, wcdma_stmr_running=False, wcdma_dl_latches=None, mdsp_sync_done=False, wcdma_stmr_events=False, mdsp_sync_status_ok=False, mdsp_search_done=None, rf_tx_status=None, function_returns=None, mdp_script_done=False, mddi_irq_any_boundary=False, mddi_list_delay=None, observer=None, observer_every=1_000_000, watch_pcs=None, stop_at_pcs=None, event_log=None, progress_every=None, snapshot_at=None, snapshot_path=None, resume_from=None, resume_option_changes=()):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None, usb2_capability=None, usb2_controller_reset=False, usb2_host_operational=False, usb2_portsc_status=None, usb_ahb_config=None, usb_phy_interface_control=None, usb_lpm_command_bits=False, uim_no_card=False, uim_status_word=None, i2c_tsc2007_result=None, rf_pdm_control_word=None, rtr6285_registers=None, sleepctl_status=None, mdsp_control=False, mdsp_start_ack=None, mdsp_mailbox_ack=False, nv_dump=None, co_host_status=False, ma_registers=None, adie_adc_codes=None, mdsp_module_ack=False, mdsp_gsm_ready=None, gstmr_count_word=None, pic_raw_status=False, rf_lna_writes=False, rf_rxfe_latches=None, sbi_hw_request=False, adie_registers=None, gstmr_frame_irq=None, mdsp_wcdma_ready=None, gstmr_running=False, wcdma_stmr_running=False, wcdma_dl_latches=None, mdsp_sync_done=False, wcdma_stmr_events=False, mdsp_sync_status_ok=False, mdsp_search_done=None, rf_tx_status=None, function_returns=None, mdp_script_done=False, mddi_irq_any_boundary=False, mddi_list_delay=None, touch_press=None, observer=None, observer_every=1_000_000, watch_pcs=None, stop_at_pcs=None, event_log=None, progress_every=None, snapshot_at=None, snapshot_path=None, resume_from=None, resume_option_changes=()):
     # Snapshot fingerprint: every option that shapes the guest, not the tooling around the run.
     snapshot_fingerprint = {key: snapshots.canonical(firmware.sha256 if key == 'firmware' else value)
                             for key, value in locals().items() if key not in SNAPSHOT_TOOLING_OPTIONS}
@@ -300,6 +303,21 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         if not (irq and irq.mddi_host):
             raise ValueError('--mddi-list-delay needs the MDDI host model')
         irq.mddi_host.set_list_delay(mddi_list_delay, lambda: report['instructions'])
+    touch_state = None
+    if touch_press is not None:
+        keys = {'at', 'release', 'x', 'y', 'z1', 'z2'}
+        if not isinstance(touch_press, dict) or set(touch_press) != keys:
+            raise ValueError(f'--touch-press needs exactly {sorted(keys)}')
+        if not 0 <= touch_press['at'] < touch_press['release']:
+            raise ValueError('--touch-press needs 0 <= at < release')
+        if not (irq and irq.i2c_slaves and TSC_ADDRESS in irq.i2c_slaves.slaves):
+            raise ValueError('--touch-press needs the TSC2007 model (--i2c-tsc2007-result)')
+        if not (secondary_gpio and 3 in secondary_gpio.input_bits and secondary_pic):
+            raise ValueError('--touch-press needs GPIO bank 3 input bits and the secondary PIC')
+        irq.i2c_slaves.slaves[TSC_ADDRESS].press(*(touch_press[k] for k in ('x', 'y', 'z1', 'z2')))
+        irq.i2c_slaves.slaves[TSC_ADDRESS].release()  # values validated; held from 'at' on
+        secondary_pic.gpio_interrupt.enable_pending()
+        touch_state = dict(phase='waiting', pressed_at=None, released_at=None, irq_entries=0)
     if mdp_script_done:
         if not (irq and irq.mdp):
             raise ValueError('--mdp-script-done needs the MDP window (--mdp-reg)')
@@ -895,6 +913,33 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 resume_exception = True
                 engine.emu_stop()
                 return
+        if touch_state is not None:
+            now = report['instructions']
+            if touch_state['phase'] == 'waiting' and now >= touch_press['at']:
+                tsc = irq.i2c_slaves.slaves[TSC_ADDRESS]
+                tsc.press(*(touch_press[k] for k in ('x', 'y', 'z1', 'z2')))
+                secondary_gpio.input_bits[3] &= ~TOUCH_PEN_BIT  # PENIRQ low: pen down
+                secondary_pic.gpio_interrupt.raise_pending(TOUCH_GPIO_STATUS, TOUCH_PEN_BIT)
+                touch_state.update(phase='down', pressed_at=now)
+            elif touch_state['phase'] == 'down' and now >= touch_press['release']:
+                irq.i2c_slaves.slaves[TSC_ADDRESS].release()
+                secondary_gpio.input_bits[3] |= TOUCH_PEN_BIT
+                touch_state.update(phase='up', released_at=now)
+            pic = irq.single_pending
+            bank, bit = pic_source_location(GPIO_GROUP1_VECTOR)
+            if (secondary_pic.gpio_interrupt.irq_pending() and pic.pending is None and pic.active is None
+                    and irq.enable[bank] & (1 << bit)):
+                pic.request(GPIO_GROUP1_VECTOR)
+            if (pic.pending == GPIO_GROUP1_VECTOR and pic.active is None and pic.asserted()
+                    and not engine.reg_read(UC_ARM_REG_CPSR) & 0x80):
+                event = enter_irq(engine)
+                touch_state['irq_entries'] += 1
+                event.update(instruction_count=now, source='gpio_group1_touch',
+                             controller_source_known=True, pic_source_hypothesis=GPIO_GROUP1_VECTOR)
+                mddi_irq_events.append(event)
+                resume_exception = True
+                engine.emu_stop()
+                return
         mdp = irq.mdp if irq else None
         if mdp and mdp.script_done_modeled and (mdp.irq_pending or irq.single_pending.pending == mdp.PIC_VECTOR):
             pic = irq.single_pending
@@ -1241,6 +1286,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             irq.mdp.add_hypotheses(mdp_registers)
         if 'mdp_script_done' in resume_option_changes and mdp_script_done:
             irq.mdp.enable_script_done()
+        if touch_press is not None and secondary_pic.gpio_interrupt.pending is None:
+            secondary_pic.gpio_interrupt.enable_pending()
         if 'gpio_input_bits' in resume_option_changes and gpio_input_bits is not None:
             if irq:
                 irq.gpio_input_bits = {b: v for b, v in gpio_input_bits.items() if b in irq.gpio_in_banks.values()}
@@ -1334,6 +1381,9 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['assumptions'].append(f'MDDI forward link list completes {mddi_list_delay} instructions after PRI_PTR is written (INT bit 0x8000 set then); starting a nonzero PRI_PTR clears the previous done bit, preserving other INT bits; transfer time otherwise unmodeled')
     if mddi_irq_any_boundary:
         report['assumptions'].append('MDDI host IRQ (PIC vector 40) is delivered at any instruction boundary with CPU IRQs unmasked and the PIC free, not only at the idle point 0xF000816C')
+    if touch_press is not None:
+        report['assumptions'].append(f'Experimental touch: from {touch_press["at"]} to {touch_press["release"]} instructions GPIO 65 (bank 3 bit 10, PENIRQ) reads low and TSC2007 conversions return X={touch_press["x"]}, Y={touch_press["y"]}, Z1={touch_press["z1"]}, Z2={touch_press["z2"]} (other commands keep the seed); at press the GPIO group 3 status 0x840005E8 latches bit 0x400 (cleared by writing 0x84000598) and, enabled in 0x840005AC, requests PIC vector 43 (tramp 0x3D -> HAL 0x3A) as a level request. Trigger type, debounce, release interrupt and conversion timing are not modeled')
+        report['touch_press'] = dict(touch_state)
     if mdp_script_done:
         report['assumptions'].append('Experimental MDP script completion: writing 1 to 0x80000E04 (script at +0x08) sets status bit 1 of +0x24 at once and, with that bit enabled in +0x20, requests PIC vector 35 (tramp 0x99 -> HAL 0x8E); writes to +0x28 clear status bits. The script itself (DMA, MDDI output) is not executed')
     if rf_tx_status is not None:
@@ -1688,6 +1738,7 @@ def main():
     parser.add_argument('--mdsp-sync-status-ok', action='store_true', help='Experimental: completed sync commands get status 0 (accepted); needs --mdsp-sync-done')
     parser.add_argument('--mdsp-search-done', type=int, default=None, metavar='INSTRUCTIONS', help='Experimental: search commands (codes 1..5) complete with mDSP event 1/2 after this many instructions; needs --mdsp-sync-done')
     parser.add_argument('--mddi-irq-any-boundary', action='store_true', help='Deliver the MDDI host IRQ at any instruction boundary (default: only at the idle point 0xF000816C)')
+    parser.add_argument('--touch-press', default=None, help='Experimental touch as JSON {"at": N, "release": M, "x": X, "y": Y, "z1": Z1, "z2": Z2} (raw 12-bit TSC2007 conversions)')
     parser.add_argument('--mddi-list-delay', type=int, default=None, help='MDDI forward link list completes this many instructions after PRI_PTR (default: at once)')
     parser.add_argument('--mdp-script-done', action='store_true', help='Experimental: an MDP script completes at once (status +0x24 bit 1, PIC vector 35); the script is not executed')
     parser.add_argument('--rf-tx-status', type=lambda v: int(v, 0), default=None, help='Unverified read-only word 0x90001470 (bit 0 = TX on, rfagc_is_tx_on)')
@@ -1731,6 +1782,7 @@ def main():
                    mdp_script_done=args.mdp_script_done,
                    mddi_irq_any_boundary=args.mddi_irq_any_boundary,
                    mddi_list_delay=args.mddi_list_delay,
+                   touch_press=None if args.touch_press is None else json.loads(args.touch_press),
                    watch_pcs=None if args.watch_pc is None else dict(
                        (int(item.split('=')[0], 0), item.split('=', 1)[1] if '=' in item else item) for item in args.watch_pc),
                    stop_at_pcs=args.stop_at_pc, event_log=args.event_log, progress_every=args.progress_every,
