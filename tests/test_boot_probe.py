@@ -139,6 +139,16 @@ class BootProbeTests(unittest.TestCase):
             self.assertEqual(result['registers'], straight['registers'])
             self.assertEqual(result['unmapped'], straight['unmapped'])
 
+    def test_function_return_shortcut_skips_to_lr(self):
+        first = probe(self.firmware, 24, 5)
+        target = first['trace_tail'][10]['pc'] & ~1
+        result = probe(self.firmware, 11, 5, function_returns={target: 0x1234})
+        self.assertEqual(result['function_returns'], {hex(target): 1})
+        self.assertTrue(any('fast-path' in item and hex(target) in item for item in result['assumptions']))
+        self.assertNotEqual(result['registers']['pc'], target)
+        with self.assertRaises(ValueError):
+            probe(self.firmware, 1, 5, function_returns={target | 1: 0})
+
     def test_guest_enables_mmu_before_missing_ram(self):
         result = probe(self.firmware, 100000, 30)
         self.assertEqual(result['stop'], 'unmapped_memory')
