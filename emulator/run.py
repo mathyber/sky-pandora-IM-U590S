@@ -1321,7 +1321,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     if mdsp_search_done is not None:
         report['assumptions'].append(f'Experimental mDSP search completion: a completed sync command with code 1..5 (mdsp_sync_send_srch_cmd) and queue parameter 1/2 is finished {mdsp_search_done} instructions later by WCDMA L1 event 1 (srch_lpq_isr, flag [[0x059859BC]+0x114]) or 2 (srch_hpq_isr, +0x110) and PIC vector 15; no search is performed and DSP result memory is left as is (zero RAM reads as no peaks); code 1..5 is assumed to be a search command')
     if mddi_list_delay is not None:
-        report['assumptions'].append(f'MDDI forward link list completes {mddi_list_delay} instructions after PRI_PTR is written (INT bit 0x8000 set then), not at once; transfer time otherwise unmodeled')
+        report['assumptions'].append(f'MDDI forward link list completes {mddi_list_delay} instructions after PRI_PTR is written (INT bit 0x8000 set then); starting a nonzero PRI_PTR clears the previous done bit, preserving other INT bits; transfer time otherwise unmodeled')
     if mddi_irq_any_boundary:
         report['assumptions'].append('MDDI host IRQ (PIC vector 40) is delivered at any instruction boundary with CPU IRQs unmasked and the PIC free, not only at the idle point 0xF000816C')
     if mdp_script_done:

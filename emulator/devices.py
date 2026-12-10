@@ -2056,8 +2056,10 @@ class MDDIHostRegisters:
             if self.list_delay is None:
                 self.int_status |= self.INT_PRI_LINK_LIST_DONE
             else:
-                # Completion becomes visible later, after an ISR that started this list has
-                # cleared the previous completion (see complete_due).
+                # Assumption: starting a list clears the done bit of the previous one (the guest
+                # ISR masks INTEN, writes PRI_PTR and unmasks; it never writes INT here).
+                # Completion becomes visible later (see complete_due).
+                self.int_status &= ~self.INT_PRI_LINK_LIST_DONE
                 self.completion_due = self.now() + self.list_delay
         if rel == self.REV_PTR:
             self.rev_write = value
@@ -2146,7 +2148,9 @@ class MDDIHostRegisters:
                     irqs_delivered=self.irqs, pic_vector=self.PIC_VECTOR,
                     client_register_hypotheses=self.client_registers, client_reads=self.client_reads,
                     pending_client_reads=self.pending_reads,
-                    readback_after_write_modeled=True, link_list_completes_immediately=True,
+                    readback_after_write_modeled=True,
+                    link_list_completes_immediately=self.list_delay is None,
+                    list_delay_instructions=self.list_delay, completion_due=self.completion_due,
                     forward_packets_executed=False, reverse_packets_modeled=True,
                     reverse_packet_crc_modeled=False,
                     other_status_bits_known=False, dma_modeled=False)

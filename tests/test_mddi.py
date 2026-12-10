@@ -122,6 +122,32 @@ class MDDIListTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             host.set_list_delay(0, lambda: 0)
 
+    def test_list_delay_clears_previous_done_before_interrupt_unmask(self):
+        host = MDDIHostRegisters()
+        item = struct.pack('<HHHIIH', 0x11, 14, 0, 0, 0, 0) + struct.pack('<HHHHIH', 14, 0x92, 0, 1, 0x12, 0)
+        host.memory = (lambda address, size: item[:size], None)
+        host.int_status = host.INT_PRI_LINK_LIST_DONE | host.INT_REV_DATA_AVAIL
+        host.set_list_delay(50, lambda: 100)
+        self.assertTrue(MDDIHostRegisters().state()['link_list_completes_immediately'])
+        # The observed ISR masks done, starts a list and unmasks without clearing INT.
+        host.write(0x81C, 4, 0)
+        host.write(0x808, 4, 0x2000)
+        host.write(0x81C, 4, host.INT_PRI_LINK_LIST_DONE)
+        self.assertEqual(host.read(0x818, 4), host.INT_REV_DATA_AVAIL)
+        self.assertFalse(host.irq_pending())
+        self.assertFalse(host.state()['link_list_completes_immediately'])
+        self.assertEqual(host.state()['list_delay_instructions'], 50)
+        self.assertEqual(host.state()['completion_due'], 150)
+        host.complete_due(149)
+        self.assertFalse(host.irq_pending())
+        host.complete_due(150)
+        self.assertTrue(host.irq_pending())
+        self.assertIsNone(host.state()['completion_due'])
+        self.assertEqual(host.int_status, host.INT_PRI_LINK_LIST_DONE | host.INT_REV_DATA_AVAIL)
+        host.write(0x818, 4, host.INT_PRI_LINK_LIST_DONE)
+        host.complete_due(151)
+        self.assertFalse(host.irq_pending())
+
     def test_packed_next_pointer_reaches_second_packet(self):
         host = MDDIHostRegisters()
         first = struct.pack('<HHHIIH', 0, 26, 36, 0x12345678, 0x2100, 0)
