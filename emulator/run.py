@@ -1187,7 +1187,9 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             if (address, size) not in live_regions:
                 raise ValueError(f'Snapshot region {address:#x}+{size:#x} is not mapped in this run')
             uc.mem_write(address, raw)
-        snapshots.restore_cells(snapshot_cells(), saved['cells'], SNAPSHOT_RUN_LOCALS)
+        # An allowed option change keeps the value given now; models built from it are not rebuilt.
+        snapshots.restore_cells(snapshot_cells(), saved['cells'],
+                                set(SNAPSHOT_RUN_LOCALS) | set(resume_option_changes))
         uc.context_restore(saved['context'])
         uc.ctl_flush_tb()  # nothing has run in this engine yet; drop any translation anyway
         if hasattr(uc, 'ctl_flush_tlb'):

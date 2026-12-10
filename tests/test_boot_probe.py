@@ -140,6 +140,17 @@ class BootProbeTests(unittest.TestCase):
             self.assertEqual(result['registers'], straight['registers'])
             self.assertEqual(result['unmapped'], straight['unmapped'])
 
+    def test_resume_applies_an_allowed_option_change(self):
+        import tempfile
+        first = probe(self.firmware, 24, 5)
+        target = first['trace_tail'][10]['pc'] & ~1
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'early.snap'
+            probe(self.firmware, 11, 5, function_returns={0x10: 0}, snapshot_at=4, snapshot_path=str(path))
+            resumed = probe(self.firmware, 11, 5, function_returns={0x10: 0, target: 0x1234},
+                            resume_from=str(path), resume_option_changes=('function_returns',))
+        self.assertEqual(resumed['function_returns'][hex(target)], 1)
+
     def test_function_return_shortcut_skips_to_lr(self):
         first = probe(self.firmware, 24, 5)
         target = first['trace_tail'][10]['pc'] & ~1
