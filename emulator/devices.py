@@ -2250,9 +2250,27 @@ class ExternalCoPorts:
     STATUS_READ_READY = 0x40   # polled by _machdep_ReceiveData before reading port +2
     READ_COMMAND = 0x80        # data byte that follows the 7-bit address chunks of a read packet
 
-    def __init__(self, initial=None, host_status=False, internal_registers=None):
+    # Power-ready status Co 0x80, from the S0189128 machdep_PmEx_* polls after Co 0x66 writes:
+    # Vref on (0x66 bit 0 cleared) waits bit 0, amp on (0x66 bit 4 cleared) waits bit 1,
+    # amp off (0x66 bit 4 set) waits bit 2.
+    POWER_STATUS, POWER_CONTROL = 0x80, 0x66
+
+    def __init__(self, initial=None, host_status=False, internal_registers=None, power_ready=False,
+                 intermediate_registers=None):
         if initial is not None and any(not 0 <= a <= 0xFF or not 0 <= v <= 0xFF for a, v in initial.items()):
             raise ValueError('External Co initial registers require byte address=byte value')
+        if power_ready and (initial is None or self.POWER_CONTROL not in initial):
+            raise ValueError('MA power-ready status needs a Co 0x66 hypothesis')
+        self.power_ready = power_ready
+        self.power_reads = 0
+        # MaDevDrv_Read/WriteIntermediateReg: status port <- register (low 6 bits), data via +2,
+        # then status <- 0x80. Index 3 is the packet channel of _machdep_ReceiveData.
+        if intermediate_registers is not None and (not host_status or any(
+                not 0 <= a <= 0x3F or a == 3 or not 0 <= v <= 0xFF for a, v in intermediate_registers.items())):
+            raise ValueError('MA intermediate registers need the host status model and index 0..0x3F (not 3)=byte')
+        self.intermediate = None if intermediate_registers is None else dict(intermediate_registers)
+        self.intermediate_selected = None
+        self.intermediate_log = []
         if internal_registers is not None and (not host_status or any(not 0 <= a < 0x6000 or not 0 <= v <= 0xFF for a, v in internal_registers.items())):
             raise ValueError('MA internal registers need the host status model and address<0x6000=byte')
         self.initial = None if initial is None else dict(initial)
@@ -2274,10 +2292,26 @@ class ExternalCoPorts:
         self.history = []
         self.register_writes = {}
 
+    def add_hypotheses(self, initial):
+        """Add Co register hypotheses after a resume; values the guest already wrote are kept."""
+        if any(not 0 <= a <= 0xFF or not 0 <= v <= 0xFF for a, v in initial.items()):
+            raise ValueError('External Co initial registers require byte address=byte value')
+        self.initial = {**(self.initial or {}), **initial}
+        for address, value in initial.items():
+            self.registers.setdefault(address, value)
+
     def read(self, offset, size):
         if self.host_status and size == 1 and offset == 0:
             self.status_reads += 1
             return self.STATUS_FIFOS_EMPTY | (self.STATUS_READ_READY if self.read_ready else 0)
+        if (self.host_status and size == 1 and offset == 2 and self.intermediate is not None
+                and self.intermediate_selected is not None):
+            if self.intermediate_selected not in self.intermediate:
+                raise UnsupportedRegister(f'Unknown MA intermediate register read {self.intermediate_selected:#x}; use --ma-intermediate-reg')
+            value = self.intermediate[self.intermediate_selected]
+            if len(self.intermediate_log) < 128:
+                self.intermediate_log.append(dict(op='read', index=self.intermediate_selected, value=value))
+            return value
         if self.host_status and size == 1 and offset == 2:
             if not self.read_ready or self.internal is None or self.packet_address not in self.internal:
                 raise UnsupportedRegister(f'Unknown MA internal register read {self.packet_address!r}; use --ma-reg explicitly')
@@ -2286,6 +2320,11 @@ class ExternalCoPorts:
             if len(self.packet_reads) < 128:
                 self.packet_reads.append(dict(address=self.packet_address, value=value))
             return value
+        if self.power_ready and (offset, size) == (6, 1) and self.selected == self.POWER_STATUS:
+            control = self.registers[self.POWER_CONTROL]
+            self.power_reads += 1
+            return ((0 if control & 0x01 else 0x01) | (0 if control & 0x10 else 0x02)
+                    | (0x04 if control & 0x10 else 0))
         if offset != 6 or size != 1 or self.initial is None or self.selected not in self.registers:
             raise UnsupportedRegister(f'Unknown external Co port read {offset:#x}/{size}; selected={self.selected!r}, use --co-reg explicitly')
         value = self.registers[self.selected]
@@ -2306,6 +2345,14 @@ class ExternalCoPorts:
                 self.packet_done = self.read_ready = False
             elif value & 0x7F == 0:
                 self.read_mode = False
+            if self.intermediate is not None:
+                index = value & 0x7F
+                self.intermediate_selected = index if 0 < index <= 0x3F and index != 3 else None
+        elif (self.host_status and offset == 2 and self.intermediate is not None
+                and self.intermediate_selected is not None):
+            self.intermediate[self.intermediate_selected] = value
+            if len(self.intermediate_log) < 128:
+                self.intermediate_log.append(dict(op='write', index=self.intermediate_selected, value=value))
         elif self.host_status and offset == 2 and self.read_mode:
             if not self.packet_done:
                 self.packet_address |= (value & 0x7F) << self.packet_shift
@@ -2334,7 +2381,9 @@ class ExternalCoPorts:
                     readback_modeled=self.initial is not None, status_modeled=self.host_status,
                     status_reads=self.status_reads, internal_register_hypotheses=self.internal,
                     packet_reads=self.packet_reads, fifo_modeled=False,
-                    audio_output_modeled=False, irq_delivery_modeled=False)
+                    audio_output_modeled=False, irq_delivery_modeled=False,
+                    power_ready_modeled=self.power_ready, power_status_reads=self.power_reads,
+                    intermediate_registers=self.intermediate, intermediate_log=self.intermediate_log)
 
 
 class UIMInitializationRegisters:
