@@ -69,7 +69,9 @@ UI_FASTPATH = dict(
         'adie_registers': {0: 0}, 'gstmr_frame_irq': 19361, 'mdsp_sync_done': True,
         'wcdma_stmr_events': True,
         # 0x220AFB4 MMS_InitDefaultContents: first-boot content copy in the UI task on the first tap.
-        'function_returns': {0x593664: 0, 0x885D88: 0, 0x1B4BD8A: 0, 0x220AFB4: 0},
+        # 0x18B5FF0 sleep_ok_for_hw_tcxo_shutdown: no TCXO-shutdown sleep (MAO sleep counter and
+        # wake-up timer are not modeled); the idle phone stays in the light sleep loop.
+        'function_returns': {0x593664: 0, 0x885D88: 0, 0x1B4BD8A: 0, 0x220AFB4: 0, 0x18B5FF0: 0},
         # SAPP applet copy loop (code in RAM, loaded on the first tap): skipped only while the code
         # at that address matches (docs/UI_FASTPATH_RU.md).
         'function_returns_guarded': {0x7D49F16: (0, 'f0b501252b1c5920000187b050a25449')},

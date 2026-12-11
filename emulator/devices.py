@@ -3655,6 +3655,10 @@ class EarlyInterruptRegisters:
             self.clock_inversion.write(offset, size, value)
         elif offset in self.mclk.offsets:
             self.mclk.write(offset, size, value)
+        elif offset == 0x204 and size == 4 and value in (0, 1):
+            # Guest 0x00212364 (clk_regime_uP_sleep): store 1 then 0, then a short NOP loop.
+            # Read as a halt-until-interrupt pulse; execution simply continues (halt not modeled).
+            self.__dict__['halt_pulses'] = self.__dict__.get('halt_pulses', 0) + value
         elif offset == 0x220 and 0 < value <= 0xFFFFFFFF:
             self.pause_writes += 1
             self.pause_units += value
@@ -3843,6 +3847,7 @@ class EarlyInterruptRegisters:
         result['shadow_writes'] = dict(registers={k: v[0] for k, v in self.shadow_writes.items()},
                                        counts={k: v[1] for k, v in self.shadow_writes.items()},
                                        readback_modeled=False, hardware_effects_modeled=False)
+        result['halt_pulses'] = dict(count=self.__dict__.get('halt_pulses', 0), halt_modeled=False)
         result['clock_pause'] = dict(writes=self.pause_writes, total_requested_units=self.pause_units,
                                     last_value=self.pause_last, stall_modeled=False, units_calibrated=False)
         return result
