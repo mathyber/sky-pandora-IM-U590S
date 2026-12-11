@@ -13,6 +13,9 @@ class I2CTrace:
         if self.active is None:
             return
         self.active.update(end=reason, partial_bits=list(self.bits))
+        sink = self.__dict__.get('sink')  # optional consumer of every finished transaction
+        if sink is not None:
+            sink(self.active['bytes'])
         if len(self.transactions) < 128:
             self.transactions.append(self.active)
         self.completed += 1

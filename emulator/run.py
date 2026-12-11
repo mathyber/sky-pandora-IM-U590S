@@ -27,6 +27,7 @@ from .armv5 import enter_exception, enter_irq, effective_address, is_permanently
 from .bootinfo import BootInfo
 from .bootstrap import prepare_shared_configuration, S0189128_SHA
 from .display import DisplayTrace
+from .led_matrix import LEDMatrix
 from .nv_override import NVDumpOverride, READ_ITEM as NV_READ_ITEM, WRITE_ITEM as NV_WRITE_ITEM
 from . import snapshot as snapshots
 
@@ -91,6 +92,18 @@ FAST_SERVICE = 128
 SNAPSHOT_RUN_LOCALS = SNAPSHOT_TOOLING_OPTIONS | {
     'started', 'watch_hits', 'live_file', 'progress_next', 'observer_next', 'firmware',
     'snapshot_state', 'snapshot_fingerprint', 'mmio_ranges', 'mmio_callbacks'}
+
+
+def attach_led_matrix(irq):
+    """Feed bus-6 transactions (I2CTrace on GPIO bank 5) into the passive dot-LED model."""
+    trace = getattr(irq, 'led_i2c_trace', None) if irq else None
+    if trace is None:
+        return None
+    matrix = irq.__dict__.get('led_matrix')
+    if matrix is None:
+        matrix = irq.__dict__['led_matrix'] = LEDMatrix()
+    trace.__dict__['sink'] = matrix.transaction
+    return matrix
 
 
 def drag_position(touch_press, now):
@@ -454,6 +467,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         counter.ssbi_channels.pmic.enable_power_key()
         secondary_pic.gpio_interrupt.enable_pending()
         power_state = dict(phase='waiting', pressed_at=None, released_at=None, irq_entries=0, level=None)
+    led_matrix = attach_led_matrix(irq)
     cover_state = None
     if cover_switch is not None:
         if not isinstance(cover_switch, dict) or set(cover_switch) != {'at', 'level'} or cover_switch['level'] not in (0, 1):
@@ -1414,6 +1428,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                                   lr=engine.reg_read(UC_ARM_REG_LR), cpsr=engine.reg_read(UC_ARM_REG_CPSR),
                                   video_packets=host.video_packets if host else (),
                                   video_packet_count=host.video_packet_count if host else 0,
+                                  led_colours=led_matrix.colours() if led_matrix else None,
                                   read=guest_bytes))
 
     def instruction(engine, address, size, _):
@@ -1692,6 +1707,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         # Snapshots carry these states as closure cells: a run saved without the option restores None.
         if power_key_press is not None and (power_state is None or 'power_key_press' in resume_option_changes):
             power_state = dict(phase='waiting', pressed_at=None, released_at=None, irq_entries=0, level=None)
+        led_matrix = attach_led_matrix(irq)  # the restored GPIO model and its trace
         if cover_switch is not None and cover_state is None:
             cover_state = dict(changes=0, changed_at=None, irq_entries=0, level=None)
         if cover_switch is not None and secondary_pic.gpio_interrupt.pending is None:
@@ -1846,6 +1862,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     if touch_press is not None:
         report['assumptions'].append(f'Experimental touch: from {touch_press["at"]} to {touch_press["release"]} instructions GPIO 65 (bank 3 bit 10, PENIRQ) reads low and TSC2007 conversions return X={touch_press["x"]}, Y={touch_press["y"]}{f' moving in a straight line to X={touch_press["x2"]}, Y={touch_press["y2"]} by the release' if 'x2' in touch_press else ''}, Z1={touch_press["z1"]}, Z2={touch_press["z2"]} (other commands keep the seed); the GPIO group 3 status 0x840005E8 bit 0x400 follows the pin and the guest trigger setting (0x840005D4 bit set = edge, 0x840005C0 bit set = high/rising; a level re-latches after a clear write to 0x84000598, an edge latches on the matching transition) and, enabled in 0x840005AC, requests PIC vector 43 (tramp 0x3D -> HAL 0x3A) as a level request. Trigger type, debounce and conversion timing are not modeled')
         report['touch_press'] = dict(touch_state)
+    if led_matrix is not None:
+        report['led_matrix'] = led_matrix.state()
     if cover_switch is not None:
         report['assumptions'].append(f'Experimental camera cover (hold) switch: from {cover_switch["at"]} instructions GPIO 41 (secondary bank 2 IN 0x84004440 bit 0x4, read by sys_hs_SenseNormalSlide) is at level {cover_switch["level"]}; a change latches secondary group 2 status 0x840005E4 bit 0x4 with the guest trigger setting and requests PIC vector 43. Which level means open is not established')
         report['cover_switch'] = dict(cover_state)

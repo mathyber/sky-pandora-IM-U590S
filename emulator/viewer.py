@@ -18,6 +18,7 @@ from .profiles import PROFILES
 from .mdp_preview import MDP_DISP_UPDATE, capture_frame
 from .bootstrap import S0189128_SHA
 from .run import KEY_MATRIX, probe
+from .led_matrix import LED_COUNT, position as led_position
 from .symbols import SymbolTable, return_addresses
 from .touch_input import KEY_MS, NEVER, SWIPE_MS, TAP_MS, idle_key, idle_power, idle_press, queue_key, queue_power, queue_tap, read_calibration, screen_to_raw, tap_instructions
 
@@ -25,6 +26,9 @@ SIDE_KEYS = sorted(KEY_MATRIX)
 KEY_NAMES = {0x1C: 'громк+', 0x1D: 'громк−', 0x1E: 'камера'}  # side keys, named by the phone owner
 
 PANEL = (240, 400)
+# Dot LEDs under the screen: 23 LEDs in five staggered rows of 5, 4, 5, 4, 5 (led_matrix.position).
+LED_ROWS = 5
+LED_FULL = 0xFF  # driver byte shown at full brightness (scale not established)
 SWIPE_MIN_PIXELS = 8  # panel pixels between press and release that make a drag a swipe
 BACKGROUND = (24, 24, 32)
 
@@ -140,6 +144,10 @@ class Viewer:
             self.screen.bind('<ButtonPress-1>', self.press)
             self.screen.bind('<ButtonRelease-1>', self.tap)
             self.screen.configure(cursor='hand2')
+        self.leds = tk.Canvas(left, width=PANEL[0] * self.scale, height=26 * LED_ROWS + 8,
+                              bg='#101014', highlightthickness=0)
+        self.leds.pack(pady=(6, 0))
+        self.led_items = self.make_leds()
         if self.preview:
             tk.Label(left, text='MDP source preview', bg='#202028', fg='#ddd').pack()
         tk.Checkbutton(left, text='Зеркально по X (как в документах)', variable=self.flip_x,
@@ -173,6 +181,24 @@ class Viewer:
         self.render()
         threading.Thread(target=self.worker, daemon=True).start()
         root.after(200, self.poll)
+
+    def make_leds(self):
+        width, step, radius = PANEL[0] * self.scale, 26, 8
+        items = []
+        for led in range(LED_COUNT):
+            row, column = led_position(led)
+            x = width / 2 + (column - 4) * step * 0.9
+            y = 4 + step / 2 + row * step
+            items.append(self.leds.create_oval(x - radius, y - radius, x + radius, y + radius,
+                                               fill='#202028', outline='#333'))
+        return items
+
+    def show_leds(self, colours):
+        """Last colours written to the dot-LED driver (passive bus-6 model)."""
+        for item, rgb in zip(self.led_items, colours):
+            level = [min(255, round(255 * (v / LED_FULL) ** 0.5)) if v else 0 for v in rgb]
+            self.leds.itemconfigure(item, fill='#%02x%02x%02x' % tuple(max(0x20, v) if not any(level) else v
+                                                                       for v in level))
 
     def panel_point(self, event):
         x, y = event.x // self.scale, event.y // self.scale
@@ -249,6 +275,8 @@ class Viewer:
                             self.cover['at'] = info['instructions'] + 1
                         else:
                             queue_key(self.key, info['instructions'], code, self.key_length())
+                if kind == 'tick' and info.get('led_colours') is not None:
+                    self.events.put(('leds', info['led_colours']))
                 if kind == 'tick':
                     self.events.put(('tick', info['instructions'], info['pc'], info['lr'],
                                      info['video_packet_count'], new))
@@ -316,6 +344,8 @@ class Viewer:
                     self.status.configure(text=f'Символов прошивки: {event[2]}. Прогон идёт…')
                 elif event[0] == 'tap':
                     self.last_tap = event[1:]
+                elif event[0] == 'leds':
+                    self.show_leds(event[1])
                 elif event[0] == 'stop':
                     stop = event
                 elif event[0] == 'error':
