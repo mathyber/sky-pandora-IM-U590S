@@ -20,7 +20,7 @@ from .bootstrap import S0189128_SHA
 from .run import KEY_MATRIX, probe
 from .led_matrix import LED_COUNT, position as led_position
 from .symbols import SymbolTable, return_addresses
-from .touch_input import KEY_MS, NEVER, SWIPE_MS, TAP_MS, idle_key, idle_power, idle_press, queue_key, queue_power, queue_tap, read_calibration, screen_to_raw, tap_instructions
+from .touch_input import GESTURE_MS, KEY_MS, NEVER, SWIPE_MS, TAP_MS, idle_key, idle_power, idle_press, queue_key, queue_power, queue_tap, read_calibration, screen_to_raw, tap_instructions
 
 SIDE_KEYS = sorted(KEY_MATRIX)
 KEY_NAMES = {0x1C: 'громк+', 0x1D: 'громк−', 0x1E: 'камера'}  # side keys, named by the phone owner
@@ -30,6 +30,11 @@ PANEL = (240, 400)
 LED_ROWS = 5
 LED_FULL = 0xFF  # driver byte shown at full brightness (scale not established)
 SWIPE_MIN_PIXELS = 8  # panel pixels between press and release that make a drag a swipe
+# Jewel box (주얼박스): the resistive panel runs on below the LCD. tsc_get_position_limit_check
+# clamps Y to 0..579 and tsc_set_pen_down_region calls Y >= 430 a separate region (400..429 is a gap).
+# The LED canvas stands for that pad: its height maps onto panel Y 430..579.
+PAD_Y = (430, 579)
+GESTURE_POINTS = 32  # at most this many raw points per drawn symbol
 BACKGROUND = (24, 24, 32)
 
 
@@ -148,6 +153,11 @@ class Viewer:
                               bg='#101014', highlightthickness=0)
         self.leds.pack(pady=(6, 0))
         self.led_items = self.make_leds()
+        if self.touch is not None:
+            self.leds.bind('<ButtonPress-1>', self.pad_press)
+            self.leds.bind('<B1-Motion>', self.pad_move)
+            self.leds.bind('<ButtonRelease-1>', self.pad_release)
+            self.leds.configure(cursor='pencil')
         if self.preview:
             tk.Label(left, text='MDP source preview', bg='#202028', fg='#ddd').pack()
         right = tk.Frame(root, bg='#202028')
@@ -209,6 +219,40 @@ class Viewer:
             x = PANEL[0] - 1 - x
         return (x, y) if 0 <= x < PANEL[0] and 0 <= y < PANEL[1] else None
 
+    def pad_point(self, event):
+        """Panel point (x, 430..579) under the LED canvas, which stands for the jewel-box pad."""
+        width, height = int(self.leds['width']), int(self.leds['height'])
+        x = min(max(event.x, 0), width - 1) * PANEL[0] // width
+        if self.flip_x.get():
+            x = PANEL[0] - 1 - x
+        y = PAD_Y[0] + min(max(event.y, 0), height - 1) * (PAD_Y[1] - PAD_Y[0]) // (height - 1)
+        return x, y
+
+    def pad_press(self, event):
+        self.pad_stroke = [self.pad_point(event)]
+
+    def pad_move(self, event):
+        if getattr(self, 'pad_stroke', None) is not None:
+            self.pad_stroke.append(self.pad_point(event))
+
+    def pad_release(self, event):
+        """Jewel-box pad: a click is a tap, a drawn stroke goes to the guest point by point."""
+        stroke, self.pad_stroke = getattr(self, 'pad_stroke', None), None
+        if not stroke:
+            return
+        if self.calibration is None:
+            self.status.configure(text='Калибровка касания ещё не прочитана из памяти гостя')
+            return
+        stroke.append(self.pad_point(event))
+        xs, ys = [p[0] for p in stroke], [p[1] for p in stroke]
+        raw = [screen_to_raw(self.calibration, *p) for p in stroke]
+        if max(max(xs) - min(xs), max(ys) - min(ys)) < SWIPE_MIN_PIXELS:
+            self.taps.put((raw[0], None))
+            return
+        step = max(1, len(raw) // GESTURE_POINTS)
+        path = raw[::step] if raw[::step][-1] == raw[-1] else raw[::step] + [raw[-1]]
+        self.taps.put((path[0], path[1:]))
+
     def press(self, event):
         self.press_point = self.panel_point(event)
 
@@ -266,7 +310,8 @@ class Viewer:
                     self.calibration = read_calibration(info['read']) or self.calibration
                     while not self.taps.empty():
                         (rx, ry), end = self.taps.get_nowait()
-                        queue_tap(self.touch, info['instructions'], rx, ry, self.tap_length(end is not None), end)
+                        queue_tap(self.touch, info['instructions'], rx, ry,
+                                  self.tap_length('gesture' if isinstance(end, list) else end is not None), end)
                         self.events.put(('tap', info['instructions'], rx, ry))
                 if kind == 'tick' and self.key is not None:
                     while not self.keys.empty():
@@ -322,7 +367,7 @@ class Viewer:
         if self.args.touch_hold is not None and not swipe:
             return self.args.touch_hold
         scale = PROFILES[self.args.profile]['options'].get('counter_scale') or 128
-        return tap_instructions(SWIPE_MS if swipe else TAP_MS, scale)
+        return tap_instructions(GESTURE_MS if swipe == 'gesture' else SWIPE_MS if swipe else TAP_MS, scale)
 
     def poll(self):
         stop = None

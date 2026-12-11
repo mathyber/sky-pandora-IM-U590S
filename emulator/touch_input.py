@@ -63,15 +63,20 @@ def tap_instructions(ms, instructions_per_tick=128):
 SWIPE_MS = 300
 
 
+GESTURE_MS = 900  # a symbol drawn on the jewel-box pad: slow and continuous, as the manual asks
+
+
 def queue_tap(touch_press, now, rx, ry, hold, end=None):
     """Mutate a live touch_press dict so the probe presses at `now` for `hold` instructions.
 
-    With `end` = (rx2, ry2) the press is a drag that reaches that point at the release."""
+    With `end` = (rx2, ry2) the press is a drag that reaches that point at the release;
+    with `end` a list of raw points it follows that polyline from (rx, ry)."""
     touch_press.update(x=rx, y=ry, release=now + 1 + hold)
-    if end is None:
-        touch_press.pop('x2', None)
-        touch_press.pop('y2', None)
-    else:
+    for key in ('x2', 'y2', 'path'):
+        touch_press.pop(key, None)
+    if isinstance(end, list):
+        touch_press['path'] = [(rx, ry), *map(tuple, end)]
+    elif end is not None:
         touch_press.update(x2=end[0], y2=end[1])
     touch_press['at'] = now + 1
 

@@ -45,6 +45,14 @@ class TouchInputTest(unittest.TestCase):
         self.assertNotIn('x2', press)
         self.assertNotIn('y2', press)
 
+    def test_queue_polyline_then_swipe_drops_the_path(self):
+        press = idle_press()
+        queue_tap(press, 1000, 10, 20, 900, end=[(30, 40), (50, 60)])
+        self.assertEqual(press['path'], [(10, 20), (30, 40), (50, 60)])
+        queue_tap(press, 5000, 1, 2, 600, end=(3, 4))
+        self.assertNotIn('path', press)
+        self.assertEqual((press['x2'], press['y2']), (3, 4))
+
 
 if __name__ == '__main__':
     unittest.main()

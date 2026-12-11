@@ -53,6 +53,14 @@ class DragPositionTests(unittest.TestCase):
         self.assertEqual(drag_position(press, 200), (2000, 1500))
         self.assertEqual(drag_position(press, 400), (3000, 1000))
 
+    def test_drag_follows_a_polyline(self):
+        from emulator.run import drag_position
+        press = dict(at=0, release=400, x=0, y=0, path=[(0, 0), (100, 0), (100, 200)], z1=512, z2=2048)
+        self.assertEqual(drag_position(press, 100), (50, 0))
+        self.assertEqual(drag_position(press, 200), (100, 0))
+        self.assertEqual(drag_position(press, 300), (100, 100))
+        self.assertEqual(drag_position(press, 500), (100, 200))
+
 
 if __name__ == '__main__':
     unittest.main()
