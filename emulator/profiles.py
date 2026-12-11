@@ -95,6 +95,12 @@ UI_FASTPATH = dict(
         'ma_irq': 200_000,
         # GSM frames ten times rarer so GSM L1 does not starve the UI task.
         'gstmr_frame_irq': 193610,
+        # Guest CPU about 134 MIPS against the 32 kHz slow counter (128 = 4 MIPS): UI work fits
+        # inside the backlight and touch auto-hold timeouts (docs/UI_FASTPATH_RU.md).
+        'counter_scale': 4096,
+        # Idle costs nothing: on the halt pulse and in the sleep task's no-sleep loop exit
+        # (sleep_process_kick_sig 0x18B61EE) the clock jumps to the next modeled event.
+        'halt_skip': 50_000_000, 'idle_skip_pcs': (0x18B61EE,),
     },
 )
 
