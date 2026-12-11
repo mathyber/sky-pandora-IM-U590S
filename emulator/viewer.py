@@ -19,7 +19,7 @@ from .mdp_preview import MDP_DISP_UPDATE, capture_frame
 from .bootstrap import S0189128_SHA
 from .run import KEY_MATRIX, probe
 from .symbols import SymbolTable, return_addresses
-from .touch_input import KEY_MS, SWIPE_MS, TAP_MS, idle_key, idle_power, idle_press, queue_key, queue_power, queue_tap, read_calibration, screen_to_raw, tap_instructions
+from .touch_input import KEY_MS, NEVER, SWIPE_MS, TAP_MS, idle_key, idle_power, idle_press, queue_key, queue_power, queue_tap, read_calibration, screen_to_raw, tap_instructions
 
 SIDE_KEYS = sorted(KEY_MATRIX)
 KEY_NAMES = {0x1C: 'громк+', 0x1D: 'громк−', 0x1E: 'камера'}  # side keys, named by the phone owner
@@ -125,6 +125,9 @@ class Viewer:
         rows = 6 in (PROFILES[args.profile]['options'].get('gpio_input_bits') or {})
         self.key = idle_key() if args.touch and rows else None
         self.power = idle_power() if self.key is not None else None
+        bank2 = (PROFILES[args.profile]['options'].get('gpio_input_bits') or {}).get(2)
+        # Camera cover (hold) switch: GPIO 41 = bank 2 bit 0x4; starts at the profile's level.
+        self.cover = dict(at=NEVER, level=int(bool(bank2 & 0x4))) if self.key is not None and bank2 is not None else None
         self.keys = queue.Queue()  # side-key codes, or 'power'
 
         root.title('IM-U590S — эмулятор')
@@ -153,6 +156,9 @@ class Viewer:
                           activebackground='#444', activeforeground='#fff', bd=0, padx=6, pady=2).pack(side=tk.LEFT, padx=(4, 0))
             tk.Button(row, text='End/питание', command=lambda: self.keys.put('power'), bg='#533', fg='#eee',
                       activebackground='#644', activeforeground='#fff', bd=0, padx=6, pady=2).pack(side=tk.LEFT, padx=(8, 0))
+            if self.cover is not None:
+                tk.Button(row, text='Шторка (hold)', command=lambda: self.keys.put('cover'), bg='#335', fg='#eee',
+                          activebackground='#446', activeforeground='#fff', bd=0, padx=6, pady=2).pack(side=tk.LEFT, padx=(8, 0))
         right = tk.Frame(root, bg='#202028')
         right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 10), pady=10)
         self.status = tk.Label(right, text='Загрузка прошивки и символов…', justify=tk.LEFT, anchor='nw',
@@ -238,6 +244,9 @@ class Viewer:
                         code = self.keys.get_nowait()
                         if code == 'power':
                             queue_power(self.power, info['instructions'], self.key_length())
+                        elif code == 'cover':
+                            self.cover['level'] ^= 1  # a switch: each click flips GPIO 41
+                            self.cover['at'] = info['instructions'] + 1
                         else:
                             queue_key(self.key, info['instructions'], code, self.key_length())
                 if kind == 'tick':
@@ -258,13 +267,15 @@ class Viewer:
             if self.key is not None:
                 options['key_press'] = self.key
                 options['power_key_press'] = self.power
+            if self.cover is not None:
+                options['cover_switch'] = self.cover
             if self.args.fast:
                 tooling['fast'] = True
             tooling['snapshot_requests'] = self.snapshot_requests
             if self.args.resume:
                 tooling['resume_from'] = self.args.resume
                 changes = (set(self.args.resume_option_change) | ({'touch_press'} if self.touch is not None else set())
-                           | ({'key_press', 'power_key_press'} if self.key is not None else set()))
+                           | ({'key_press', 'power_key_press', 'cover_switch'} if self.key is not None else set()))
                 tooling['resume_option_changes'] = tuple(sorted(changes))
             probe(firmware, limit, self.args.seconds or profile['seconds'], profile['ram_regions'], **options,
                   observer=observer, observer_every=self.args.every, **tooling)
