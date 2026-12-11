@@ -117,6 +117,7 @@ class Viewer:
         self.taps = queue.Queue()
         self.calibration = None
         self.touch = idle_press() if args.touch else None
+        self.snapshot_requests = []  # read live by the probe (tooling option snapshot_requests)
 
         root.title('IM-U590S — эмулятор')
         root.configure(bg='#202028')
@@ -133,6 +134,8 @@ class Viewer:
         tk.Checkbutton(left, text='Зеркально по X (как в документах)', variable=self.flip_x,
                        command=self.mark_dirty, bg='#202028', fg='#ddd', selectcolor='#333',
                        activebackground='#202028').pack(anchor='w', pady=(6, 0))
+        tk.Button(left, text='Сохранить снимок', command=self.save_snapshot, bg='#333', fg='#eee',
+                  activebackground='#444', activeforeground='#fff', bd=0, padx=8, pady=3).pack(anchor='w', pady=(6, 0))
         right = tk.Frame(root, bg='#202028')
         right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 10), pady=10)
         self.status = tk.Label(right, text='Загрузка прошивки и символов…', justify=tk.LEFT, anchor='nw',
@@ -171,6 +174,15 @@ class Viewer:
             self.taps.put((raw, screen_to_raw(self.calibration, *end)))
         else:
             self.taps.put((raw, None))
+
+    def save_snapshot(self):
+        """Ask the running probe for a snapshot; resume it later with --resume PATH."""
+        folder = self.args.snapshot_dir
+        folder.mkdir(parents=True, exist_ok=True)
+        instructions = self.last_tick[0] if self.last_tick else 0
+        path = folder / f'viewer-{instructions // 1_000_000}M-{time.strftime("%H%M%S")}.snap'
+        self.snapshot_requests.append(str(path))
+        self.status.configure(text=f'Снимок будет сохранён: {path}')
 
     def mark_dirty(self):
         self.dirty = True
@@ -221,6 +233,7 @@ class Viewer:
                 options['touch_press'] = self.touch
             if self.args.fast:
                 tooling['fast'] = True
+            tooling['snapshot_requests'] = self.snapshot_requests
             if self.args.resume:
                 tooling['resume_from'] = self.args.resume
                 changes = set(self.args.resume_option_change) | ({'touch_press'} if self.touch is not None else set())
@@ -341,6 +354,8 @@ def main():
                         help='Experimental: a click on the screen taps the touch panel (TSC2007 + PENIRQ model)')
     parser.add_argument('--touch-hold', type=int, help=f'Tap length in guest instructions (default {TAP_MS} ms of slow-counter time)')
     parser.add_argument('--scale', type=int, choices=(1, 2, 3), default=2)
+    parser.add_argument('--snapshot-dir', type=Path, default=Path('analysis/snapshots'),
+                        help='Where the «Сохранить снимок» button writes snapshots (local; may hold device data)')
     parser.add_argument('--out', type=Path, default=Path('analysis/viewer-last.json'),
                         help='Report written at the end; the screen goes to <out>.screen.png')
     args = parser.parse_args()

@@ -140,6 +140,20 @@ class BootProbeTests(unittest.TestCase):
             self.assertEqual(result['registers'], straight['registers'])
             self.assertEqual(result['unmapped'], straight['unmapped'])
 
+    def test_snapshot_request_list_saves_at_the_next_check(self):
+        import tempfile
+        ram = [(0x100000, 0x100000)]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'asked.snap'
+            requests = [str(path)]
+            taken = probe(self.firmware, 5000, 30, ram, snapshot_requests=requests)
+            self.assertEqual(requests, [])
+            self.assertTrue(path.exists())
+            resumed = probe(self.firmware, 5000, 30, ram, resume_from=str(path))
+        self.assertEqual(taken['snapshot_saved']['path'], str(path))
+        self.assertEqual(resumed['resumed_from']['instructions'], taken['snapshot_saved']['instructions'])
+        self.assertEqual(resumed['registers'], taken['registers'])
+
     def test_resume_applies_an_allowed_option_change(self):
         import tempfile
         first = probe(self.firmware, 24, 5)
