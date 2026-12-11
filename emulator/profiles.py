@@ -85,6 +85,9 @@ UI_FASTPATH = dict(
         'co_registers': {**FULL_BOOT['options']['co_registers'], 0x3F: 0, 0x3C: 0},
         'ma_intermediate_registers': {0x38: 0, 0x11: 0, 0x20: 0, 0x21: 0, 0x22: 0},
         'ma_registers': {**MA_SEQUENCER_CHANNEL_REGISTERS, **MA_RESET_REGISTERS},
+        # MA interrupt (FIFO drain, end-of-sequence SoftInt3): without it a sound never ends and
+        # sound_SetMedia polls forever after the menu tap.
+        'ma_irq': 200_000,
         # GSM frames ten times rarer so GSM L1 does not starve the UI task.
         'gstmr_frame_irq': 193610,
     },
