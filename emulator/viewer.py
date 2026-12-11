@@ -150,15 +150,23 @@ class Viewer:
         self.led_items = self.make_leds()
         if self.preview:
             tk.Label(left, text='MDP source preview', bg='#202028', fg='#ddd').pack()
-        tk.Checkbutton(left, text='Зеркально по X (как в документах)', variable=self.flip_x,
+        right = tk.Frame(root, bg='#202028')
+        right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 10), pady=10)
+        self.status = tk.Label(right, text='Загрузка прошивки и символов…', justify=tk.LEFT, anchor='nw',
+                               font=('Consolas', 10), bg='#202028', fg='#e8e8e8')
+        self.status.pack(fill=tk.X)
+        # Controls live in the right column: under a 2x screen the left column has no room left.
+        controls = tk.Frame(right, bg='#202028')
+        controls.pack(fill=tk.X, pady=(6, 0))
+        tk.Checkbutton(controls, text='Зеркально по X (как в документах)', variable=self.flip_x,
                        command=self.mark_dirty, bg='#202028', fg='#ddd', selectcolor='#333',
-                       activebackground='#202028').pack(anchor='w', pady=(6, 0))
-        tk.Button(left, text='Сохранить снимок', command=self.save_snapshot, bg='#333', fg='#eee',
-                  activebackground='#444', activeforeground='#fff', bd=0, padx=8, pady=3).pack(anchor='w', pady=(6, 0))
+                       activebackground='#202028').pack(side=tk.LEFT)
+        tk.Button(controls, text='Сохранить снимок', command=self.save_snapshot, bg='#333', fg='#eee',
+                  activebackground='#444', activeforeground='#fff', bd=0, padx=8, pady=3).pack(side=tk.LEFT, padx=(8, 0))
         if self.key is not None:
-            row = tk.Frame(left, bg='#202028')
-            row.pack(anchor='w', pady=(6, 0))
-            tk.Label(row, text='Боковые клавиши:', bg='#202028', fg='#ddd').pack(side=tk.LEFT)
+            row = tk.Frame(right, bg='#202028')
+            row.pack(fill=tk.X, pady=(6, 0))
+            tk.Label(row, text='Клавиши:', bg='#202028', fg='#ddd').pack(side=tk.LEFT)
             for code in SIDE_KEYS:
                 tk.Button(row, text=f'{code:#04x} {KEY_NAMES[code]}' if code in KEY_NAMES else f'{code:#04x}', command=lambda c=code: self.keys.put(c), bg='#333', fg='#eee',
                           activebackground='#444', activeforeground='#fff', bd=0, padx=6, pady=2).pack(side=tk.LEFT, padx=(4, 0))
@@ -167,11 +175,6 @@ class Viewer:
             if self.cover is not None:
                 tk.Button(row, text='Шторка (hold)', command=lambda: self.keys.put('cover'), bg='#335', fg='#eee',
                           activebackground='#446', activeforeground='#fff', bd=0, padx=6, pady=2).pack(side=tk.LEFT, padx=(8, 0))
-        right = tk.Frame(root, bg='#202028')
-        right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 10), pady=10)
-        self.status = tk.Label(right, text='Загрузка прошивки и символов…', justify=tk.LEFT, anchor='nw',
-                               font=('Consolas', 10), bg='#202028', fg='#e8e8e8')
-        self.status.pack(fill=tk.X)
         self.details = tk.Text(right, width=88, height=30, font=('Consolas', 10), bg='#15151b', fg='#e0e0e0',
                                insertbackground='#e0e0e0', wrap=tk.WORD, bd=0)
         self.details.pack(fill=tk.BOTH, expand=True, pady=(8, 0))
