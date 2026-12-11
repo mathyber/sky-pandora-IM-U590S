@@ -1654,10 +1654,13 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         live_file.close()
     if observer is not None:
         # Passive read of the final stack for a human-facing call-chain view; guest state is unchanged.
-        try:
-            stack_words = list(struct.unpack('<64I', guest_bytes(report['registers']['sp'], 256)))
-        except (UcError, ValueError):
-            stack_words = []
+        stack_words = []
+        for size in (4096, 256):  # deep enough for UI call chains; shorter near the stack top
+            try:
+                stack_words = list(struct.unpack(f'<{size // 4}I', guest_bytes(report['registers']['sp'], size)))
+                break
+            except (UcError, ValueError):
+                pass
         host = irq.mddi_host if irq else None
         observer('stop', dict(report=report, stack_words=stack_words,
                               video_packets=host.video_packets if host else ()))
