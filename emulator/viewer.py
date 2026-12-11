@@ -19,7 +19,7 @@ from .mdp_preview import MDP_DISP_UPDATE, capture_frame
 from .bootstrap import S0189128_SHA
 from .run import probe
 from .symbols import SymbolTable, return_addresses
-from .touch_input import idle_press, queue_tap, read_calibration, screen_to_raw
+from .touch_input import TAP_MS, idle_press, queue_tap, read_calibration, screen_to_raw, tap_instructions
 
 PANEL = (240, 400)
 BACKGROUND = (24, 24, 32)
@@ -188,7 +188,7 @@ class Viewer:
                     self.calibration = read_calibration(info['read']) or self.calibration
                     while not self.taps.empty():
                         rx, ry = self.taps.get_nowait()
-                        queue_tap(self.touch, info['instructions'], rx, ry, self.args.touch_hold)
+                        queue_tap(self.touch, info['instructions'], rx, ry, self.tap_length())
                         self.events.put(('tap', info['instructions'], rx, ry))
                 if kind == 'tick':
                     self.events.put(('tick', info['instructions'], info['pc'], info['lr'],
@@ -215,6 +215,13 @@ class Viewer:
                   observer=observer, observer_every=self.args.every, **tooling)
         except Exception as error:  # surfaced in the window instead of a silent thread death
             self.events.put(('error', f'{type(error).__name__}: {error}'))
+
+    def tap_length(self):
+        """Tap length in instructions: --touch-hold, else 150 ms of guest slow-counter time."""
+        if self.args.touch_hold is not None:
+            return self.args.touch_hold
+        scale = PROFILES[self.args.profile]['options'].get('counter_scale') or 128
+        return tap_instructions(TAP_MS, scale)
 
     def poll(self):
         stop = None
@@ -318,7 +325,7 @@ def main():
                         help='Fast mode: no per-instruction hook, IRQs at block boundaries (see report assumptions)')
     parser.add_argument('--touch', action='store_true',
                         help='Experimental: a click on the screen taps the touch panel (TSC2007 + PENIRQ model)')
-    parser.add_argument('--touch-hold', type=int, default=600_000, help='Tap length in guest instructions')
+    parser.add_argument('--touch-hold', type=int, help=f'Tap length in guest instructions (default {TAP_MS} ms of slow-counter time)')
     parser.add_argument('--scale', type=int, choices=(1, 2, 3), default=2)
     parser.add_argument('--out', type=Path, default=Path('analysis/viewer-last.json'),
                         help='Report written at the end; the screen goes to <out>.screen.png')

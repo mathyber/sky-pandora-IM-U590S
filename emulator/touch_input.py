@@ -52,6 +52,14 @@ def idle_press():
     return dict(at=NEVER, release=NEVER + 1, x=0, y=0, **TAP_PRESSURE)
 
 
+TAP_MS = 150  # long enough for the TSC driver's timer-driven pen polling
+
+
+def tap_instructions(ms, instructions_per_tick=128):
+    """Instructions covering `ms` of guest time on the 32 768 Hz slow counter."""
+    return ms * 32768 * instructions_per_tick // 1000
+
+
 def queue_tap(touch_press, now, rx, ry, hold):
     """Mutate a live touch_press dict so the probe presses at `now` for `hold` instructions."""
     touch_press.update(x=rx, y=ry, release=now + 1 + hold)

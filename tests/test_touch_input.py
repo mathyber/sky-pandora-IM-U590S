@@ -1,7 +1,7 @@
 import struct
 import unittest
 
-from emulator.touch_input import (CALIBRATION, NEVER, calibrate, idle_press, queue_tap, read_calibration,
+from emulator.touch_input import (tap_instructions, CALIBRATION, NEVER, calibrate, idle_press, queue_tap, read_calibration,
                                   screen_to_raw)
 
 # Coefficients read from guest RAM at 0x068EC734 in a 392M ui-fastpath snapshot.
@@ -26,6 +26,10 @@ class TouchInputTest(unittest.TestCase):
         self.assertEqual(read_calibration(lambda a, n: raw if a == CALIBRATION else None), GUEST)
         self.assertIsNone(read_calibration(lambda a, n: b'\xff' * n))
         self.assertIsNone(read_calibration(lambda a, n: b'\0' * n))
+
+    def test_tap_length_follows_counter_scale(self):
+        self.assertEqual(tap_instructions(150), 629145)
+        self.assertEqual(tap_instructions(150, 4096), 20132659)
 
     def test_queue_tap_moves_press_after_now(self):
         press = idle_press()
