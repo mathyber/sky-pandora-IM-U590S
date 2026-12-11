@@ -34,6 +34,7 @@
 | `co_registers={…, 0x3F: 0, 0x3C: 0}` | DSP чипа MA никогда не занят | гипотеза |
 | `ma_intermediate_registers={0x38: 0, 0x11: 0}` | начальные значения промежуточных регистров MA | гипотеза |
 | `touch_press={…}` | касание: PENIRQ, преобразования TSC2007, прерывание GPIO-группы | модель ввода |
+| `function_returns={0x220AFB4: 0}` | `MMS_InitDefaultContents` сразу возвращается: обои, `.sis` и прочий контент по умолчанию в пустую EFS не копируются | сокращение |
 | `ma_registers={канальные регистры: 0}` | внутренние регистры секвенсора MA для звука клика равны 0 | гипотеза |
 | `gstmr_frame_irq=193610` | кадр GSM в 10 раз реже, чтобы GSM L1 не забирал весь процессор | сокращение |
 
@@ -272,7 +273,34 @@ TSC2007 отдаёт заданные X/Y/Z1/Z2. Бит `0x400` в статус�
 `PAL_file_Open`. 78% времени — задача EFS (`compare_keys`,
 `fs_vnode_lookup`, журнал, `nand_do_gc`), около 4,7M инструкций на файл.
 До 560M экран не меняется.
-**Не установлено:** сколько файлов осталось и ждёт ли меню конца копирования.
+**Наблюдение:** стек задачи UI на `fs_open` (снимок 440M, стек 4 КБ):
+`ui_task` → `ui_do_pen_event_with_timestamp` → `sys_key_ProcPenEvent` →
+`OEM_ax_ProcEvent` → `KNL_FeedEventToCore` → `SKP_SHELL` → `sDoDxfMain` →
+… → `MMS_InitDefaultContents` (`0x0220AFB4`) → `file_Open` → `fs_open`.
+Копирование идёт синхронно в задаче UI, прямо в обработке касания.
+**Вывод:** меню ждёт конца копирования контента по умолчанию. До 660M
+(около 250M инструкций после касания) оно не закончилось.
+**Не установлено:** что ещё, кроме `MMS_InitDefaultContents`, делает
+этот путь. Цепочка через `wscl_WIPI_InitPreloadFiles` из первого разбора
+стека была ошибкой эвристики: с сокращением `0x025279F8` функцию никто
+не вызвал, а файлы появились те же.
+**Сокращение (`function_returns={0x220AFB4: 0}`):** копирование пропускается.
+
+**Наблюдение (11 декабря):** с этим сокращением `MMS_InitDefaultContents`
+пропущена в 423,6M, но сразу начинается следующая установка:
+`skp/u/fine/oem/arcsoft/entry/frame*.swf`, `overlay*.swf`. Прогон до
+470M прервала перезагрузка Windows, результат не получен.
+**Предположение:** дальше идут другие установщики: по имени и пути это
+`preloadfinelib_CreatePreloadFiles` (`0x02ABE908`); возможны
+`OPERA_InitPreloadFiles` (`0x02527292`), `PHOTOFRAME_PsiLoad`
+(`0x02527404`), `PreloadGame_InstallFiles` (`0x025275D2`).
+**Следующий шаг:** прогон из снимка 392M с `function_returns` на все эти
+адреса; отчёт `function_returns` покажет, какие сработали. Затем кадр и
+профиль `ui-fastpath`.
+
+Касание из окна просмотра: `python -m emulator.viewer --profile ui-fastpath
+--touch --resume SNAP --resume-option-change …` — щелчок по экрану
+пересчитывается в сырые X/Y через калибровку гостя (`emulator/touch_input.py`).
 
 **Наблюдение:** нажатие из снимка 340M проходит путь `tramp_gpio_isr` →
 `tsc_pen_isr_handler` → `tsc_scan_pen` (x 119, y 350) →
