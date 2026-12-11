@@ -19,9 +19,10 @@ from .mdp_preview import MDP_DISP_UPDATE, capture_frame
 from .bootstrap import S0189128_SHA
 from .run import probe
 from .symbols import SymbolTable, return_addresses
-from .touch_input import TAP_MS, idle_press, queue_tap, read_calibration, screen_to_raw, tap_instructions
+from .touch_input import SWIPE_MS, TAP_MS, idle_press, queue_tap, read_calibration, screen_to_raw, tap_instructions
 
 PANEL = (240, 400)
+SWIPE_MIN_PIXELS = 8  # panel pixels between press and release that make a drag a swipe
 BACKGROUND = (24, 24, 32)
 
 
@@ -124,7 +125,8 @@ class Viewer:
         self.screen = tk.Label(left, bg='#101014', bd=0)
         self.screen.pack()
         if self.touch is not None:
-            self.screen.bind('<Button-1>', self.tap)
+            self.screen.bind('<ButtonPress-1>', self.press)
+            self.screen.bind('<ButtonRelease-1>', self.tap)
             self.screen.configure(cursor='hand2')
         if self.preview:
             tk.Label(left, text='MDP source preview', bg='#202028', fg='#ddd').pack()
@@ -146,17 +148,29 @@ class Viewer:
         threading.Thread(target=self.worker, daemon=True).start()
         root.after(200, self.poll)
 
-    def tap(self, event):
-        """Click on the screen: queue a tap at that panel pixel (experimental touch model)."""
+    def panel_point(self, event):
         x, y = event.x // self.scale, event.y // self.scale
         if self.flip_x.get():
             x = PANEL[0] - 1 - x
-        if not (0 <= x < PANEL[0] and 0 <= y < PANEL[1]):
+        return (x, y) if 0 <= x < PANEL[0] and 0 <= y < PANEL[1] else None
+
+    def press(self, event):
+        self.press_point = self.panel_point(event)
+
+    def tap(self, event):
+        """Mouse release on the screen: a click queues a tap, a drag queues a swipe (experimental touch)."""
+        start, end = getattr(self, 'press_point', None), self.panel_point(event)
+        self.press_point = None
+        if start is None:
             return
         if self.calibration is None:
             self.status.configure(text='Калибровка касания ещё не прочитана из памяти гостя')
             return
-        self.taps.put(screen_to_raw(self.calibration, x, y))
+        raw = screen_to_raw(self.calibration, *start)
+        if end is not None and max(abs(end[0] - start[0]), abs(end[1] - start[1])) >= SWIPE_MIN_PIXELS:
+            self.taps.put((raw, screen_to_raw(self.calibration, *end)))
+        else:
+            self.taps.put((raw, None))
 
     def mark_dirty(self):
         self.dirty = True
@@ -187,8 +201,8 @@ class Viewer:
                 if kind == 'tick' and self.touch is not None:
                     self.calibration = read_calibration(info['read']) or self.calibration
                     while not self.taps.empty():
-                        rx, ry = self.taps.get_nowait()
-                        queue_tap(self.touch, info['instructions'], rx, ry, self.tap_length())
+                        (rx, ry), end = self.taps.get_nowait()
+                        queue_tap(self.touch, info['instructions'], rx, ry, self.tap_length(end is not None), end)
                         self.events.put(('tap', info['instructions'], rx, ry))
                 if kind == 'tick':
                     self.events.put(('tick', info['instructions'], info['pc'], info['lr'],
@@ -216,12 +230,12 @@ class Viewer:
         except Exception as error:  # surfaced in the window instead of a silent thread death
             self.events.put(('error', f'{type(error).__name__}: {error}'))
 
-    def tap_length(self):
-        """Tap length in instructions: --touch-hold, else 150 ms of guest slow-counter time."""
-        if self.args.touch_hold is not None:
+    def tap_length(self, swipe=False):
+        """Press length in instructions: --touch-hold, else 150 ms (swipe 300 ms) of slow-counter time."""
+        if self.args.touch_hold is not None and not swipe:
             return self.args.touch_hold
         scale = PROFILES[self.args.profile]['options'].get('counter_scale') or 128
-        return tap_instructions(TAP_MS, scale)
+        return tap_instructions(SWIPE_MS if swipe else TAP_MS, scale)
 
     def poll(self):
         stop = None

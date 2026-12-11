@@ -37,6 +37,14 @@ class TouchInputTest(unittest.TestCase):
         queue_tap(press, 1000, 2449, 2041, 600)
         self.assertEqual((press['at'], press['release'], press['x'], press['y']), (1001, 1601, 2449, 2041))
 
+    def test_queue_swipe_then_tap_drops_the_end_point(self):
+        press = idle_press()
+        queue_tap(press, 1000, 2153, 2041, 900, end=(971, 2040))
+        self.assertEqual((press['x2'], press['y2']), (971, 2040))
+        queue_tap(press, 5000, 2449, 2041, 600)
+        self.assertNotIn('x2', press)
+        self.assertNotIn('y2', press)
+
 
 if __name__ == '__main__':
     unittest.main()

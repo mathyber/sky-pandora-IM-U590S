@@ -81,6 +81,14 @@ SNAPSHOT_RUN_LOCALS = SNAPSHOT_TOOLING_OPTIONS | {
     'snapshot_state', 'snapshot_fingerprint', 'mmio_ranges', 'mmio_callbacks'}
 
 
+def drag_position(touch_press, now):
+    """Raw (x, y) of a drag: straight line from (x, y) at 'at' to (x2, y2) at 'release'."""
+    span = touch_press['release'] - touch_press['at']
+    t = min(max(now - touch_press['at'], 0), span) / span
+    return (round(touch_press['x'] + (touch_press['x2'] - touch_press['x']) * t),
+            round(touch_press['y'] + (touch_press['y2'] - touch_press['y']) * t))
+
+
 def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None, usb2_capability=None, usb2_controller_reset=False, usb2_host_operational=False, usb2_portsc_status=None, usb_ahb_config=None, usb_phy_interface_control=None, usb_lpm_command_bits=False, uim_no_card=False, uim_status_word=None, i2c_tsc2007_result=None, rf_pdm_control_word=None, rtr6285_registers=None, sleepctl_status=None, mdsp_control=False, mdsp_start_ack=None, mdsp_mailbox_ack=False, nv_dump=None, co_host_status=False, ma_registers=None, adie_adc_codes=None, mdsp_module_ack=False, mdsp_gsm_ready=None, gstmr_count_word=None, pic_raw_status=False, rf_lna_writes=False, rf_rxfe_latches=None, sbi_hw_request=False, adie_registers=None, gstmr_frame_irq=None, mdsp_wcdma_ready=None, gstmr_running=False, wcdma_stmr_running=False, wcdma_dl_latches=None, mdsp_sync_done=False, wcdma_stmr_events=False, mdsp_sync_status_ok=False, mdsp_search_done=None, rf_tx_status=None, function_returns=None, mdp_script_done=False, mddi_irq_any_boundary=False, mddi_list_delay=None, touch_press=None, ma_power_ready=False, ma_intermediate_registers=None, observer=None, observer_every=1_000_000, watch_pcs=None, stop_at_pcs=None, event_log=None, progress_every=None, snapshot_at=None, snapshot_path=None, resume_from=None, resume_option_changes=(), fast=False, function_returns_guarded=None, ma_irq=None, mddi_short_list_delay=None, counter_scale=None, halt_skip=None, idle_skip_pcs=None):
     # Snapshot fingerprint: every option that shapes the guest, not the tooling around the run.
     snapshot_fingerprint = {key: snapshots.canonical(firmware.sha256 if key == 'firmware' else value)
@@ -349,8 +357,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     ma_irq_state = dict(entries=0, latched=0)
     if touch_press is not None:
         keys = {'at', 'release', 'x', 'y', 'z1', 'z2'}
-        if not isinstance(touch_press, dict) or set(touch_press) != keys:
-            raise ValueError(f'--touch-press needs exactly {sorted(keys)}')
+        if not isinstance(touch_press, dict) or set(touch_press) not in (keys, keys | {'x2', 'y2'}):
+            raise ValueError(f'--touch-press needs exactly {sorted(keys)}, optionally with x2 and y2 (drag)')
         if not 0 <= touch_press['at'] < touch_press['release']:
             raise ValueError('--touch-press needs 0 <= at < release')
         if not (irq and irq.i2c_slaves and TSC_ADDRESS in irq.i2c_slaves.slaves):
@@ -358,6 +366,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         if not (secondary_gpio and 3 in secondary_gpio.input_bits and secondary_pic):
             raise ValueError('--touch-press needs GPIO bank 3 input bits and the secondary PIC')
         irq.i2c_slaves.slaves[TSC_ADDRESS].press(*(touch_press[k] for k in ('x', 'y', 'z1', 'z2')))
+        if 'x2' in touch_press:
+            irq.i2c_slaves.slaves[TSC_ADDRESS].press(touch_press['x2'], touch_press['y2'], touch_press['z1'], touch_press['z2'])
         irq.i2c_slaves.slaves[TSC_ADDRESS].release()  # values validated; held from 'at' on
         secondary_pic.gpio_interrupt.enable_pending()
         touch_state = dict(phase='waiting', pressed_at=None, released_at=None, irq_entries=0, level=None)
@@ -1048,6 +1058,9 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 irq.i2c_slaves.slaves[TSC_ADDRESS].release()
                 secondary_gpio.input_bits[3] |= TOUCH_PEN_BIT
                 touch_state.update(phase='up', released_at=now)
+            elif touch_state['phase'] == 'down' and 'x2' in touch_press:
+                x, y = drag_position(touch_press, now)
+                irq.i2c_slaves.slaves[TSC_ADDRESS].press(x, y, touch_press['z1'], touch_press['z2'])
             # HAL_gpioint_SetTrigger: +0x5D4 bit = edge (else level), +0x5C0 bit = high/rising.
             # After a press the driver hooks tsc_install_pen_isr on a high level (pen up),
             # which re-arms tsc_pen_isr_handler on a low level for the next press.
@@ -1689,7 +1702,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     if ma_power_ready:
         report['assumptions'].append('Yamaha MA power-ready status: Co 0x80 reads are derived from Co 0x66 (bit 0 = Vref on, 0x66 bit 0 clear; bit 1 = amp on, 0x66 bit 4 clear; bit 2 = amp off, 0x66 bit 4 set), inferred from machdep_PmEx_A_Vref/A_Hp polls; settling time and other bits unmodeled')
     if touch_press is not None:
-        report['assumptions'].append(f'Experimental touch: from {touch_press["at"]} to {touch_press["release"]} instructions GPIO 65 (bank 3 bit 10, PENIRQ) reads low and TSC2007 conversions return X={touch_press["x"]}, Y={touch_press["y"]}, Z1={touch_press["z1"]}, Z2={touch_press["z2"]} (other commands keep the seed); the GPIO group 3 status 0x840005E8 bit 0x400 follows the pin and the guest trigger setting (0x840005D4 bit set = edge, 0x840005C0 bit set = high/rising; a level re-latches after a clear write to 0x84000598, an edge latches on the matching transition) and, enabled in 0x840005AC, requests PIC vector 43 (tramp 0x3D -> HAL 0x3A) as a level request. Trigger type, debounce and conversion timing are not modeled')
+        report['assumptions'].append(f'Experimental touch: from {touch_press["at"]} to {touch_press["release"]} instructions GPIO 65 (bank 3 bit 10, PENIRQ) reads low and TSC2007 conversions return X={touch_press["x"]}, Y={touch_press["y"]}{f' moving in a straight line to X={touch_press["x2"]}, Y={touch_press["y2"]} by the release' if 'x2' in touch_press else ''}, Z1={touch_press["z1"]}, Z2={touch_press["z2"]} (other commands keep the seed); the GPIO group 3 status 0x840005E8 bit 0x400 follows the pin and the guest trigger setting (0x840005D4 bit set = edge, 0x840005C0 bit set = high/rising; a level re-latches after a clear write to 0x84000598, an edge latches on the matching transition) and, enabled in 0x840005AC, requests PIC vector 43 (tramp 0x3D -> HAL 0x3A) as a level request. Trigger type, debounce and conversion timing are not modeled')
         report['touch_press'] = dict(touch_state)
     if mdp_script_done:
         report['assumptions'].append('Experimental MDP script completion: writing 1 to 0x80000E04 (script at +0x08) sets status bit 1 of +0x24 at once and, with that bit enabled in +0x20, requests PIC vector 35 (tramp 0x99 -> HAL 0x8E); writes to +0x28 clear status bits. The script itself (DMA, MDDI output) is not executed')

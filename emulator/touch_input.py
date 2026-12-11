@@ -60,7 +60,17 @@ def tap_instructions(ms, instructions_per_tick=128):
     return ms * 32768 * instructions_per_tick // 1000
 
 
-def queue_tap(touch_press, now, rx, ry, hold):
-    """Mutate a live touch_press dict so the probe presses at `now` for `hold` instructions."""
+SWIPE_MS = 300
+
+
+def queue_tap(touch_press, now, rx, ry, hold, end=None):
+    """Mutate a live touch_press dict so the probe presses at `now` for `hold` instructions.
+
+    With `end` = (rx2, ry2) the press is a drag that reaches that point at the release."""
     touch_press.update(x=rx, y=ry, release=now + 1 + hold)
+    if end is None:
+        touch_press.pop('x2', None)
+        touch_press.pop('y2', None)
+    else:
+        touch_press.update(x2=end[0], y2=end[1])
     touch_press['at'] = now + 1

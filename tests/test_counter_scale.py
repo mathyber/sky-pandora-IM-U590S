@@ -45,5 +45,14 @@ class CounterScaleTests(unittest.TestCase):
             counter.set_scale(0)
 
 
+class DragPositionTests(unittest.TestCase):
+    def test_drag_moves_in_a_straight_line(self):
+        from emulator.run import drag_position
+        press = dict(at=100, release=300, x=1000, y=2000, x2=3000, y2=1000, z1=512, z2=2048)
+        self.assertEqual(drag_position(press, 50), (1000, 2000))
+        self.assertEqual(drag_position(press, 200), (2000, 1500))
+        self.assertEqual(drag_position(press, 400), (3000, 1000))
+
+
 if __name__ == '__main__':
     unittest.main()
