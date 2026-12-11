@@ -4208,6 +4208,12 @@ class SlowCounter:
             self.watchdog_kicks += 1
             self.last_watchdog_kick = self.instruction_count()
             return
+        if self.watchdog and offset == 0x410 and size == 4 and value in (0, 1):
+            # dog_autokick (0x01B4DFE6): after the 0x40C kick, a non-zero argument stores 1 here.
+            # Read as the auto-kick enable for sleep; recorded only, no hardware effect modeled.
+            self.__dict__['watchdog_autokick'] = value
+            self.__dict__['watchdog_autokick_writes'] = self.__dict__.get('watchdog_autokick_writes', 0) + 1
+            return
         raise UnsupportedRegister(f'Unknown slow-counter write {offset:#x}/{size}')
 
     def state(self):
@@ -4216,6 +4222,8 @@ class SlowCounter:
                     mao_interrupt=self.mao_interrupt.state(),
                     timer_compare=self.timer_compare.state(), ssbi_channels=self.ssbi_channels.state(),
                     watchdog_kicks=self.watchdog_kicks, last_watchdog_kick=self.last_watchdog_kick,
+                    watchdog_autokick=self.__dict__.get('watchdog_autokick'),
+                    watchdog_autokick_writes=self.__dict__.get('watchdog_autokick_writes', 0),
                     mao_initialization=dict(registers=self.mao_registers, reads=self.mao_reads,
                                             writes=self.mao_writes, control_readback_offsets=[0x338],
                                             hardware_effects_modeled=False),

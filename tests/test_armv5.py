@@ -1305,8 +1305,10 @@ class RegisterTests(unittest.TestCase):
             device.write(0x40C, 4, 0)
         with self.assertRaises(UnsupportedRegister):
             device.read(0x40C, 4)
+        device.write(0x410, 4, 1)  # dog_autokick: auto-kick enable, recorded only
+        self.assertEqual(device.state()['watchdog_autokick'], 1)
         with self.assertRaises(UnsupportedRegister):
-            device.write(0x410, 4, 1)
+            device.write(0x410, 4, 2)
 
     def test_interrupt_shadow_store_and_clock_status_are_explicit(self):
         strict = EarlyInterruptRegisters()
