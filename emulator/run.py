@@ -43,6 +43,10 @@ KEY_ROW_IRQ_BITS = {0x1: 0x80, 0x2: 0x100}
 # 0x800005E0. tramp_gpio_init hooks tramp 0x3C (block 0) -> HAL 0x39; vector 42 follows the
 # touch pair tramp 0x3D -> HAL 0x3A -> vector 43 (hypothesis, not read from a table).
 MA_GPIO_STATUS, MA_GPIO_BIT, MA_GPIO_VECTOR = 0x5E0, 0x40, 42
+# pm_init_delayed: gpio_int_set_handler(40, pm_isr). HAL_gpioint descriptor table 0x030CDC44
+# (10 words: block, first, last, -, enable, status, clear, type, polarity, mask): GPIOs 39-54 =
+# secondary group 2, status 0x5E4, type 0x5D0, polarity 0x5BC -> GPIO 40 = bit 0x2, vector 43.
+PMIC_GPIO_STATUS, PMIC_GPIO_BIT, PMIC_TRIGGER_EDGE, PMIC_TRIGGER_POLARITY = 0x5E4, 0x2, 0x5D0, 0x5BC
 DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
                     0x02DE71BC: 'AMSS terminal routine (inferred)'}
 
@@ -94,7 +98,7 @@ def drag_position(touch_press, now):
             round(touch_press['y'] + (touch_press['y2'] - touch_press['y']) * t))
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None, usb2_capability=None, usb2_controller_reset=False, usb2_host_operational=False, usb2_portsc_status=None, usb_ahb_config=None, usb_phy_interface_control=None, usb_lpm_command_bits=False, uim_no_card=False, uim_status_word=None, i2c_tsc2007_result=None, rf_pdm_control_word=None, rtr6285_registers=None, sleepctl_status=None, mdsp_control=False, mdsp_start_ack=None, mdsp_mailbox_ack=False, nv_dump=None, co_host_status=False, ma_registers=None, adie_adc_codes=None, mdsp_module_ack=False, mdsp_gsm_ready=None, gstmr_count_word=None, pic_raw_status=False, rf_lna_writes=False, rf_rxfe_latches=None, sbi_hw_request=False, adie_registers=None, gstmr_frame_irq=None, mdsp_wcdma_ready=None, gstmr_running=False, wcdma_stmr_running=False, wcdma_dl_latches=None, mdsp_sync_done=False, wcdma_stmr_events=False, mdsp_sync_status_ok=False, mdsp_search_done=None, rf_tx_status=None, function_returns=None, mdp_script_done=False, mddi_irq_any_boundary=False, mddi_list_delay=None, touch_press=None, ma_power_ready=False, ma_intermediate_registers=None, observer=None, observer_every=1_000_000, watch_pcs=None, stop_at_pcs=None, event_log=None, progress_every=None, snapshot_at=None, snapshot_path=None, resume_from=None, resume_option_changes=(), fast=False, function_returns_guarded=None, ma_irq=None, mddi_short_list_delay=None, counter_scale=None, halt_skip=None, idle_skip_pcs=None, snapshot_requests=None, key_press=None):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None, usb2_capability=None, usb2_controller_reset=False, usb2_host_operational=False, usb2_portsc_status=None, usb_ahb_config=None, usb_phy_interface_control=None, usb_lpm_command_bits=False, uim_no_card=False, uim_status_word=None, i2c_tsc2007_result=None, rf_pdm_control_word=None, rtr6285_registers=None, sleepctl_status=None, mdsp_control=False, mdsp_start_ack=None, mdsp_mailbox_ack=False, nv_dump=None, co_host_status=False, ma_registers=None, adie_adc_codes=None, mdsp_module_ack=False, mdsp_gsm_ready=None, gstmr_count_word=None, pic_raw_status=False, rf_lna_writes=False, rf_rxfe_latches=None, sbi_hw_request=False, adie_registers=None, gstmr_frame_irq=None, mdsp_wcdma_ready=None, gstmr_running=False, wcdma_stmr_running=False, wcdma_dl_latches=None, mdsp_sync_done=False, wcdma_stmr_events=False, mdsp_sync_status_ok=False, mdsp_search_done=None, rf_tx_status=None, function_returns=None, mdp_script_done=False, mddi_irq_any_boundary=False, mddi_list_delay=None, touch_press=None, ma_power_ready=False, ma_intermediate_registers=None, observer=None, observer_every=1_000_000, watch_pcs=None, stop_at_pcs=None, event_log=None, progress_every=None, snapshot_at=None, snapshot_path=None, resume_from=None, resume_option_changes=(), fast=False, function_returns_guarded=None, ma_irq=None, mddi_short_list_delay=None, counter_scale=None, halt_skip=None, idle_skip_pcs=None, snapshot_requests=None, key_press=None, power_key_press=None):
     # Snapshot fingerprint: every option that shapes the guest, not the tooling around the run.
     snapshot_fingerprint = {key: snapshots.canonical(firmware.sha256 if key == 'firmware' else value)
                             for key, value in locals().items() if key not in SNAPSHOT_TOOLING_OPTIONS}
@@ -435,6 +439,18 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         if not (counter and counter.ssbi_channels and counter.ssbi_channels.adie):
             raise ValueError('--adie-reg needs the PMIC/ADIE SBI model (--slow-counter --pmic-reg)')
         counter.ssbi_channels.adie.seed(adie_registers)
+    power_state = None
+    if power_key_press is not None:
+        if not isinstance(power_key_press, dict) or set(power_key_press) != {'at', 'release'}:
+            raise ValueError('--power-key-press needs exactly at and release')
+        if not 0 <= power_key_press['at'] < power_key_press['release']:
+            raise ValueError('--power-key-press needs 0 <= at < release')
+        if not (irq and secondary_pic and counter and getattr(counter, 'ssbi_channels', None)
+                and pmic_registers is not None):
+            raise ValueError('--power-key-press needs the PIC models and the PMIC model (--pmic-reg)')
+        counter.ssbi_channels.pmic.enable_power_key()
+        secondary_pic.gpio_interrupt.enable_pending()
+        power_state = dict(phase='waiting', pressed_at=None, released_at=None, irq_entries=0, level=None)
     if irq and counter and pmic_registers is not None:
         irq.sbi_completion = counter.ssbi_channels.completion_status
     if watchdog:
@@ -950,16 +966,17 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         live_file.write(json.dumps(data, default=lambda v: hex(v) if isinstance(v, int) else str(v)) + '\n')
         live_file.flush()
 
-    def gpio_trigger(bit, level, last_level):
-        """Group 3 latch for one pin: HAL_gpioint_SetTrigger +0x5D4 bit = edge (else level),
-        +0x5C0 bit = high/rising; a level re-latches after the guest clears it."""
+    def gpio_trigger(bit, level, last_level, status=TOUCH_GPIO_STATUS, edge=TOUCH_TRIGGER_EDGE,
+                     polarity=TOUCH_TRIGGER_POLARITY):
+        """Secondary group latch for one pin (group 3 by default): HAL_gpioint_SetTrigger type
+        bit = edge (else level), polarity bit = high/rising; a level re-latches after a clear."""
         gpio_irq = secondary_pic.gpio_interrupt
-        high = bool(gpio_irq.values.get(TOUCH_TRIGGER_POLARITY, 0) & bit)
-        if gpio_irq.values.get(TOUCH_TRIGGER_EDGE, 0) & bit:
+        high = bool(gpio_irq.values.get(polarity, 0) & bit)
+        if gpio_irq.values.get(edge, 0) & bit:
             if last_level is not None and level != last_level and level == high:
-                gpio_irq.raise_pending(TOUCH_GPIO_STATUS, bit)
-        elif level == high and not gpio_irq.pending[TOUCH_GPIO_STATUS] & bit:
-            gpio_irq.raise_pending(TOUCH_GPIO_STATUS, bit)
+                gpio_irq.raise_pending(status, bit)
+        elif level == high and not gpio_irq.pending[status] & bit:
+            gpio_irq.raise_pending(status, bit)
 
     def group1_deliver(engine, now, source, state):
         """Request PIC vector 43 for a latched, enabled group pin and take the IRQ when unmasked."""
@@ -1014,6 +1031,11 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                     candidates.append(touch_press['at'] - now)
                 elif touch_state['phase'] == 'down':
                     candidates.append(touch_press['release'] - now)
+            if power_state is not None:
+                if power_state['phase'] == 'waiting':
+                    candidates.append(power_key_press['at'] - now)
+                elif power_state['phase'] == 'down':
+                    candidates.append(power_key_press['release'] - now)
             if key_state is not None:
                 if key_state['phase'] == 'waiting':
                     candidates.append(key_press['at'] - now)
@@ -1100,6 +1122,23 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 mddi_irq_events.append(event)
                 resume_exception = True
                 engine.emu_stop()
+                return True
+        if power_state is not None:
+            now = report['instructions']
+            pmic = counter.ssbi_channels.pmic
+            if power_state['phase'] == 'up' and power_key_press['at'] > power_state['released_at']:
+                power_state['phase'] = 'waiting'  # read live
+            if power_state['phase'] == 'waiting' and now >= power_key_press['at']:
+                pmic.power_key(True)
+                power_state.update(phase='down', pressed_at=now)
+            elif power_state['phase'] == 'down' and now >= power_key_press['release']:
+                pmic.power_key(False)
+                power_state.update(phase='up', released_at=now)
+            level = not pmic.irq_asserted()  # open-drain PMIC interrupt output, low = asserted
+            gpio_trigger(PMIC_GPIO_BIT, level, power_state['level'], PMIC_GPIO_STATUS,
+                         PMIC_TRIGGER_EDGE, PMIC_TRIGGER_POLARITY)
+            power_state['level'] = level
+            if group1_deliver(engine, now, 'gpio_group2_pmic', power_state):
                 return True
         if key_state is not None:
             now = report['instructions']
@@ -1623,6 +1662,15 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             external_co.irq_clock = lambda: report['instructions']
             if irq.gpio_interrupt.pending is None or MA_GPIO_STATUS not in irq.gpio_interrupt.pending:
                 irq.gpio_interrupt.enable_pending()
+        # Snapshots carry these states as closure cells: a run saved without the option restores None.
+        if power_key_press is not None and (power_state is None or 'power_key_press' in resume_option_changes):
+            power_state = dict(phase='waiting', pressed_at=None, released_at=None, irq_entries=0, level=None)
+        if key_press is not None and (key_state is None or 'key_press' in resume_option_changes):
+            key_state = dict(phase='waiting', pressed_at=None, released_at=None, irq_entries=0, levels={})
+        if power_key_press is not None:
+            counter.ssbi_channels.pmic.enable_power_key()  # the restored PMIC object
+            if secondary_pic.gpio_interrupt.pending is None:
+                secondary_pic.gpio_interrupt.enable_pending()
         if key_press is not None:
             # The restored PIC/GPIO objects carry their own state: re-link the column latches.
             secondary_pic.__dict__['column_latches'] = secondary_gpio.latches
@@ -1767,6 +1815,9 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     if touch_press is not None:
         report['assumptions'].append(f'Experimental touch: from {touch_press["at"]} to {touch_press["release"]} instructions GPIO 65 (bank 3 bit 10, PENIRQ) reads low and TSC2007 conversions return X={touch_press["x"]}, Y={touch_press["y"]}{f' moving in a straight line to X={touch_press["x2"]}, Y={touch_press["y2"]} by the release' if 'x2' in touch_press else ''}, Z1={touch_press["z1"]}, Z2={touch_press["z2"]} (other commands keep the seed); the GPIO group 3 status 0x840005E8 bit 0x400 follows the pin and the guest trigger setting (0x840005D4 bit set = edge, 0x840005C0 bit set = high/rising; a level re-latches after a clear write to 0x84000598, an edge latches on the matching transition) and, enabled in 0x840005AC, requests PIC vector 43 (tramp 0x3D -> HAL 0x3A) as a level request. Trigger type, debounce and conversion timing are not modeled')
         report['touch_press'] = dict(touch_state)
+    if power_key_press is not None:
+        report['assumptions'].append(f'Experimental power key: from {power_key_press["at"]} to {power_key_press["release"]} instructions PMIC real-time register 0x41 bit 0x08 is set; the press and the release latch bits 0x08 / 0x04 of PMIC status 0x33 (write 1 to clear), master status 0x30 bit 0x08 follows status & ~mask 0x3A, and that level pulls GPIO 40 low (secondary group 2: status 0x840005E4 bit 0x2, trigger 0x840005D0 / 0x840005BC as the guest set them) and requests PIC vector 43 like the touch pin. Debounce and the other PMIC interrupts are not modeled')
+        report['power_key_press'] = dict(power_state)
     if key_press is not None:
         row, column = KEY_MATRIX[key_press['key']]
         report['assumptions'].append(f'Experimental side key {key_press["key"]:#x}: from {key_press["at"]} to {key_press["release"]} instructions bank 6 IN 0x84000588 bit {row:#x} reads low while bank 2 column bit {column:#x} is an output (OE 0x84004400) driving 0 (OUT 0x84004408), as sys_hs_SenseMatrixKey scans it; rows GPIO 62/63 latch bits 0x80/0x100 of group 3 status 0x840005E8 with the guest trigger setting and request PIC vector 43 like the touch pin. Layout from table 0x03272A12, key names and debounce not modeled')
@@ -2133,6 +2184,7 @@ def main():
     parser.add_argument('--ma-power-ready', action='store_true', help='Derive Yamaha MA power-ready Co 0x80 from Co 0x66 (needs --co-reg 0x66=...)')
     parser.add_argument('--function-returns-guarded', default=None, help='JSON {"0xADDR": [value, "code hex"]}: skip a function only while its code bytes match')
     parser.add_argument('--fast', action='store_true', help='Fast mode: no per-instruction hook; device, timer and IRQ checks at block boundaries (see assumptions)')
+    parser.add_argument('--power-key-press', default=None, help='Experimental power/End key as JSON {"at": N, "release": M}')
     parser.add_argument('--key-press', default=None, help='Experimental side key as JSON {"at": N, "release": M, "key": K} with K one of 0x1C, 0x1D, 0x1E (decimal 28, 29, 30)')
     parser.add_argument('--touch-press', default=None, help='Experimental touch as JSON {"at": N, "release": M, "x": X, "y": Y, "z1": Z1, "z2": Z2} (raw 12-bit TSC2007 conversions)')
     parser.add_argument('--halt-skip', type=int, help='On a halt pulse (0x80000204) jump at most N instructions to the next modeled event (timer match, GSTMR frame, touch)')
@@ -2188,6 +2240,7 @@ def main():
                    idle_skip_pcs=[int(a, 0) for a in args.idle_skip_pc] or None,
                    touch_press=None if args.touch_press is None else json.loads(args.touch_press),
                    key_press=None if args.key_press is None else json.loads(args.key_press),
+                   power_key_press=None if args.power_key_press is None else json.loads(args.power_key_press),
                    fast=args.fast,
                    function_returns_guarded=None if args.function_returns_guarded is None else {int(k, 0): v for k, v in json.loads(args.function_returns_guarded).items()},
                    ma_power_ready=args.ma_power_ready,

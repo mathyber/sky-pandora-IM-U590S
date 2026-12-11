@@ -88,3 +88,14 @@ def queue_key(key_press, now, key, hold):
     """Mutate a live key_press dict so the probe holds side key `key` from `now` for `hold` instructions."""
     key_press.update(key=key, release=now + 1 + hold)
     key_press['at'] = now + 1
+
+
+def idle_power():
+    """power_key_press value for a run that waits for presses queued later with queue_power."""
+    return dict(at=NEVER, release=NEVER + 1)
+
+
+def queue_power(power_key_press, now, hold):
+    """Mutate a live power_key_press dict so the probe holds the power/End key from `now`."""
+    power_key_press['release'] = now + 1 + hold
+    power_key_press['at'] = now + 1

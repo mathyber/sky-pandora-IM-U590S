@@ -4011,15 +4011,49 @@ class PMICRegisters:
         self.write_log = []
         self.reads = self.writes = 0
 
+    # Power key interrupt (pm_isr hooked on GPIO 40 by pm_init_delayed). PMIC IRQ table
+    # 0x032A3A1C: irq 0x0C pressed / 0x0D released = mask 0x3A, status 0x33 (write 1 to clear),
+    # real-time 0x41, bits 0x08 / 0x04; block table 0x0300E1BC: block of irqs 0x08-0x0F = 0x30 bit 0x08.
+    PWR_MASTER, PWR_MASTER_BIT, PWR_STATUS, PWR_MASK, PWR_RT = 0x30, 0x08, 0x33, 0x3A, 0x41
+    PWR_PRESSED, PWR_RELEASED = 0x08, 0x04
+
+    def enable_power_key(self):
+        self.__dict__.setdefault('pwr_down', False)
+        self.__dict__.setdefault('pwr_pending', 0)
+        self.__dict__['pwr_model'] = True
+
+    def power_key(self, pressed):
+        """Pin change of the power key: latch the pressed or released status bit."""
+        if self.pwr_down != pressed:
+            self.pwr_down = pressed
+            self.pwr_pending |= self.PWR_PRESSED if pressed else self.PWR_RELEASED
+
+    def irq_asserted(self):
+        return bool(self.__dict__.get('pwr_model') and self.pwr_pending & ~self.values.get(self.PWR_MASK, 0xFF))
+
+    def modeled_value(self, address):
+        if not self.__dict__.get('pwr_model'):
+            return self.values[address]
+        if address == self.PWR_STATUS:
+            return self.pwr_pending
+        if address == self.PWR_MASTER:
+            return (self.values[address] & ~self.PWR_MASTER_BIT) | (self.PWR_MASTER_BIT if self.irq_asserted() else 0)
+        if address == self.PWR_RT:
+            return (self.values[address] & ~self.PWR_PRESSED) | (self.PWR_PRESSED if self.pwr_down else 0)
+        return self.values[address]
+
     def read(self, slave, address):
         if address not in self.values:
             raise UnsupportedRegister(f'Unknown {self.name} register {address:#04x} (slave {slave:#x}); use {self.option}')
         self.reads += 1
+        value = self.modeled_value(address)
         if len(self.read_log) < 128:
-            self.read_log.append(dict(slave=slave, address=address, value=self.values[address]))
-        return self.values[address]
+            self.read_log.append(dict(slave=slave, address=address, value=value))
+        return value
 
     def write(self, slave, address, value):
+        if self.__dict__.get('pwr_model') and address == self.PWR_STATUS:
+            self.pwr_pending &= ~value  # write 1 to clear
         self.values[address] = value
         self.writes += 1
         if len(self.write_log) < 128:

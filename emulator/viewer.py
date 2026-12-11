@@ -19,7 +19,7 @@ from .mdp_preview import MDP_DISP_UPDATE, capture_frame
 from .bootstrap import S0189128_SHA
 from .run import KEY_MATRIX, probe
 from .symbols import SymbolTable, return_addresses
-from .touch_input import KEY_MS, SWIPE_MS, TAP_MS, idle_key, idle_press, queue_key, queue_tap, read_calibration, screen_to_raw, tap_instructions
+from .touch_input import KEY_MS, SWIPE_MS, TAP_MS, idle_key, idle_power, idle_press, queue_key, queue_power, queue_tap, read_calibration, screen_to_raw, tap_instructions
 
 SIDE_KEYS = sorted(KEY_MATRIX)
 
@@ -123,7 +123,8 @@ class Viewer:
         # Side keys come with the touch option where the profile seeds the key rows (bank 6).
         rows = 6 in (PROFILES[args.profile]['options'].get('gpio_input_bits') or {})
         self.key = idle_key() if args.touch and rows else None
-        self.keys = queue.Queue()
+        self.power = idle_power() if self.key is not None else None
+        self.keys = queue.Queue()  # side-key codes, or 'power'
 
         root.title('IM-U590S — эмулятор')
         root.configure(bg='#202028')
@@ -149,6 +150,8 @@ class Viewer:
             for code in SIDE_KEYS:
                 tk.Button(row, text=f'{code:#04x}', command=lambda c=code: self.keys.put(c), bg='#333', fg='#eee',
                           activebackground='#444', activeforeground='#fff', bd=0, padx=6, pady=2).pack(side=tk.LEFT, padx=(4, 0))
+            tk.Button(row, text='End/питание', command=lambda: self.keys.put('power'), bg='#533', fg='#eee',
+                      activebackground='#644', activeforeground='#fff', bd=0, padx=6, pady=2).pack(side=tk.LEFT, padx=(8, 0))
         right = tk.Frame(root, bg='#202028')
         right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 10), pady=10)
         self.status = tk.Label(right, text='Загрузка прошивки и символов…', justify=tk.LEFT, anchor='nw',
@@ -232,7 +235,10 @@ class Viewer:
                 if kind == 'tick' and self.key is not None:
                     while not self.keys.empty():
                         code = self.keys.get_nowait()
-                        queue_key(self.key, info['instructions'], code, self.key_length())
+                        if code == 'power':
+                            queue_power(self.power, info['instructions'], self.key_length())
+                        else:
+                            queue_key(self.key, info['instructions'], code, self.key_length())
                 if kind == 'tick':
                     self.events.put(('tick', info['instructions'], info['pc'], info['lr'],
                                      info['video_packet_count'], new))
@@ -250,12 +256,14 @@ class Viewer:
                 options['touch_press'] = self.touch
             if self.key is not None:
                 options['key_press'] = self.key
+                options['power_key_press'] = self.power
             if self.args.fast:
                 tooling['fast'] = True
             tooling['snapshot_requests'] = self.snapshot_requests
             if self.args.resume:
                 tooling['resume_from'] = self.args.resume
-                changes = set(self.args.resume_option_change) | ({'touch_press', 'key_press'} if self.touch is not None else set())
+                changes = (set(self.args.resume_option_change) | ({'touch_press'} if self.touch is not None else set())
+                           | ({'key_press', 'power_key_press'} if self.key is not None else set()))
                 tooling['resume_option_changes'] = tuple(sorted(changes))
             probe(firmware, limit, self.args.seconds or profile['seconds'], profile['ram_regions'], **options,
                   observer=observer, observer_every=self.args.every, **tooling)

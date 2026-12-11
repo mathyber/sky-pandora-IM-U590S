@@ -71,10 +71,9 @@ UI_FASTPATH = dict(
         # 0x220AFB4 MMS_InitDefaultContents: first-boot content copy in the UI task on the first tap.
         # 0x18B5FF0 sleep_ok_for_hw_tcxo_shutdown: no TCXO-shutdown sleep (MAO sleep counter and
         # wake-up timer are not modeled); the idle phone stays in the light sleep loop.
-        # 0xF49546 PAL_key_SetKeyHold: no touch auto-hold after the backlight timeout (the hold key
-        # that releases it is not modeled); a tap still wakes the screen.
-        'function_returns': {0x593664: 0, 0x885D88: 0, 0x1B4BD8A: 0, 0x220AFB4: 0, 0x18B5FF0: 0,
-                             0xF49546: 0},
+        # Touch auto-hold after the backlight timeout is real: any key (key_press, power_key_press,
+        # viewer buttons) releases it (docs/UI_FASTPATH_RU.md).
+        'function_returns': {0x593664: 0, 0x885D88: 0, 0x1B4BD8A: 0, 0x220AFB4: 0, 0x18B5FF0: 0},
         # SAPP applet copy loop (code in RAM, loaded on the first tap): skipped only while the code
         # at that address matches (docs/UI_FASTPATH_RU.md).
         'function_returns_guarded': {0x7D49F16: (0, 'f0b501252b1c5920000187b050a25449')},
