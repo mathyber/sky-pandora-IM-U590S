@@ -916,6 +916,10 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 return
         if touch_state is not None:
             now = report['instructions']
+            # touch_press is read live: a caller (the viewer) may move 'at' past the last
+            # release to queue the next tap with new coordinates.
+            if touch_state['phase'] == 'up' and touch_press['at'] > touch_state['released_at']:
+                touch_state['phase'] = 'waiting'
             if touch_state['phase'] == 'waiting' and now >= touch_press['at']:
                 tsc = irq.i2c_slaves.slaves[TSC_ADDRESS]
                 tsc.press(*(touch_press[k] for k in ('x', 'y', 'z1', 'z2')))

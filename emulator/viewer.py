@@ -19,6 +19,7 @@ from .mdp_preview import MDP_DISP_UPDATE, capture_frame
 from .bootstrap import S0189128_SHA
 from .run import probe
 from .symbols import SymbolTable, return_addresses
+from .touch_input import idle_press, queue_tap, read_calibration, screen_to_raw
 
 PANEL = (240, 400)
 BACKGROUND = (24, 24, 32)
@@ -110,7 +111,11 @@ class Viewer:
         self.started = time.time()
         self.symbols = None
         self.last_tick = None
+        self.last_tap = None
         self.dirty = True
+        self.taps = queue.Queue()
+        self.calibration = None
+        self.touch = idle_press() if args.touch else None
 
         root.title('IM-U590S — эмулятор')
         root.configure(bg='#202028')
@@ -118,6 +123,9 @@ class Viewer:
         left.pack(side=tk.LEFT, padx=10, pady=10, anchor='n')
         self.screen = tk.Label(left, bg='#101014', bd=0)
         self.screen.pack()
+        if self.touch is not None:
+            self.screen.bind('<Button-1>', self.tap)
+            self.screen.configure(cursor='hand2')
         if self.preview:
             tk.Label(left, text='MDP source preview', bg='#202028', fg='#ddd').pack()
         tk.Checkbutton(left, text='Зеркально по X (как в документах)', variable=self.flip_x,
@@ -137,6 +145,18 @@ class Viewer:
         self.render()
         threading.Thread(target=self.worker, daemon=True).start()
         root.after(200, self.poll)
+
+    def tap(self, event):
+        """Click on the screen: queue a tap at that panel pixel (experimental touch model)."""
+        x, y = event.x // self.scale, event.y // self.scale
+        if self.flip_x.get():
+            x = PANEL[0] - 1 - x
+        if not (0 <= x < PANEL[0] and 0 <= y < PANEL[1]):
+            return
+        if self.calibration is None:
+            self.status.configure(text='Калибровка касания ещё не прочитана из памяти гостя')
+            return
+        self.taps.put(screen_to_raw(self.calibration, x, y))
 
     def mark_dirty(self):
         self.dirty = True
@@ -164,6 +184,12 @@ class Viewer:
                 packets = info.get('video_packets', ())
                 new = list(packets[sent[0]:])
                 sent[0] += len(new)
+                if kind == 'tick' and self.touch is not None:
+                    self.calibration = read_calibration(info['read']) or self.calibration
+                    while not self.taps.empty():
+                        rx, ry = self.taps.get_nowait()
+                        queue_tap(self.touch, info['instructions'], rx, ry, self.args.touch_hold)
+                        self.events.put(('tap', info['instructions'], rx, ry))
                 if kind == 'tick':
                     self.events.put(('tick', info['instructions'], info['pc'], info['lr'],
                                      info['video_packet_count'], new))
@@ -177,9 +203,12 @@ class Viewer:
             tooling = {}
             if self.preview:
                 tooling['watch_pcs'] = {MDP_DISP_UPDATE: 'mdp_disp_update'}
+            if self.touch is not None:
+                options['touch_press'] = self.touch
             if self.args.resume:
                 tooling['resume_from'] = self.args.resume
-                tooling['resume_option_changes'] = tuple(self.args.resume_option_change)
+                changes = set(self.args.resume_option_change) | ({'touch_press'} if self.touch is not None else set())
+                tooling['resume_option_changes'] = tuple(sorted(changes))
             probe(firmware, limit, profile['seconds'], profile['ram_regions'], **options,
                   observer=observer, observer_every=self.args.every, **tooling)
         except Exception as error:  # surfaced in the window instead of a silent thread death
@@ -206,6 +235,8 @@ class Viewer:
                 elif event[0] == 'started':
                     self.limit = event[1]
                     self.status.configure(text=f'Символов прошивки: {event[2]}. Прогон идёт…')
+                elif event[0] == 'tap':
+                    self.last_tap = event[1:]
                 elif event[0] == 'stop':
                     stop = event
                 elif event[0] == 'error':
@@ -221,7 +252,9 @@ class Viewer:
                 + f"   ({instructions / max(elapsed, 1e-6) / 1e6:.2f} M/с, {elapsed:.0f} с)\n"
                 + f"Сейчас: {self.symbols.describe(pc)}\n"
                 + f"Вызвал: {self.symbols.describe(lr)}\n"
-                + f"Видеопакетов: {count}"))
+                + f"Видеопакетов: {count}"
+                + (f"\nКасание: raw X={self.last_tap[1]} Y={self.last_tap[2]} в {self.last_tap[0]:,}".replace(',', ' ')
+                   if self.last_tap else '')))
         if stop:
             self.finish(*stop[1:])
         else:
@@ -278,6 +311,9 @@ def main():
     parser.add_argument('--every', type=int, default=500_000, help='Window update period in guest instructions')
     parser.add_argument('--nv-dump', type=Path, default=None,
                         help='Experimental: answer NV reads from a phone dump (tools/nv_dump.py)')
+    parser.add_argument('--touch', action='store_true',
+                        help='Experimental: a click on the screen taps the touch panel (TSC2007 + PENIRQ model)')
+    parser.add_argument('--touch-hold', type=int, default=600_000, help='Tap length in guest instructions')
     parser.add_argument('--scale', type=int, choices=(1, 2, 3), default=2)
     parser.add_argument('--out', type=Path, default=Path('analysis/viewer-last.json'),
                         help='Report written at the end; the screen goes to <out>.screen.png')

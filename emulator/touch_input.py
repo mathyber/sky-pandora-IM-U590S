@@ -1,0 +1,58 @@
+"""Screen tap -> raw TSC2007 values, by inverting the guest's touch calibration.
+
+tsccal_calibrate (0x01BE2318) maps raw conversions (rx, ry) to panel pixels with
+64-bit coefficients at 0x068EC734 (S0189128, read from guest RAM after boot):
+    x = (A*rx + B*ry + C) / D,   y = (E*rx + F*ry + G) / D
+with D, A, B, C, E, F, G as consecutive signed 64-bit words.
+"""
+import struct
+
+CALIBRATION = 0x068EC734
+CALIBRATION_SIZE = 7 * 8
+RAW_MAX = 0xFFF
+TAP_PRESSURE = dict(z1=512, z2=2048)  # value used by the documented menu tap
+NEVER = 1 << 62
+
+
+def read_calibration(read):
+    """Coefficients (D, A, B, C, E, F, G) from guest memory; None when not set up yet."""
+    try:
+        raw = read(CALIBRATION, CALIBRATION_SIZE)
+    except Exception:
+        return None
+    if raw is None or len(raw) != CALIBRATION_SIZE:
+        return None
+    coefficients = struct.unpack('<7q', raw)
+    d, a, b, _, e, f, _ = coefficients
+    if d <= 0 or a * f - b * e == 0:
+        return None
+    return coefficients
+
+
+def screen_to_raw(coefficients, x, y):
+    """Raw (rx, ry) whose calibrated position is closest to panel pixel (x, y), clamped to 12 bits."""
+    d, a, b, c, e, f, g = coefficients
+    # Solve A*rx + B*ry = x*D - C, E*rx + F*ry = y*D - G.
+    u, v = x * d - c, y * d - g
+    det = a * f - b * e
+    rx = (u * f - b * v) / det
+    ry = (a * v - u * e) / det
+    clamp = lambda value: max(0, min(RAW_MAX, round(value)))
+    return clamp(rx), clamp(ry)
+
+
+def calibrate(coefficients, rx, ry):
+    """Guest calibration of raw values (truncating division, as a check)."""
+    d, a, b, c, e, f, g = coefficients
+    return int((a * rx + b * ry + c) / d), int((e * rx + f * ry + g) / d)
+
+
+def idle_press():
+    """touch_press value for a run that waits for taps queued later with queue_tap."""
+    return dict(at=NEVER, release=NEVER + 1, x=0, y=0, **TAP_PRESSURE)
+
+
+def queue_tap(touch_press, now, rx, ry, hold):
+    """Mutate a live touch_press dict so the probe presses at `now` for `hold` instructions."""
+    touch_press.update(x=rx, y=ry, release=now + 1 + hold)
+    touch_press['at'] = now + 1
