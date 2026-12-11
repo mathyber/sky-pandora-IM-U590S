@@ -27,9 +27,11 @@ class GPIOInterruptPendingTests(unittest.TestCase):
         self.assertTrue(state['pending_state_modeled'])
         self.assertEqual(state['latched'], 1)
 
-    def test_primary_block_is_not_modeled(self):
-        with self.assertRaises(ValueError):
-            GPIOInterruptRegisters().enable_pending()
+    def test_primary_block_uses_its_own_groups(self):
+        gpio = GPIOInterruptRegisters()
+        gpio.enable_pending()  # --ma-irq: GPIO 38 in group 1 (status 0x5E0)
+        self.assertEqual(set(gpio.pending), {0x5DC, 0x5E0, 0x5EC})
+        self.assertNotIn(0x5E8, gpio.offsets)
 
 
 if __name__ == '__main__':

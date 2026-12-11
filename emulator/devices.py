@@ -1519,12 +1519,16 @@ class GPIOInterruptRegisters:
     # Secondary block, from the S0189128 HAL_gpioint group descriptors at [0x04632998+4]
     # (groups 2 and 3, GPIOs 39-54 and 55-66): status, clear (HAL_gpioint_Clear), enable.
     SECONDARY_GROUPS = {0x5E4: (0x594, 0x5A8), 0x5E8: (0x598, 0x5AC)}
+    # Primary block, same descriptors: groups 0, 1+4 (shared words) and 5.
+    PRIMARY_GROUPS = {0x5DC: (0x58C, 0x5A0), 0x5E0: (0x590, 0x5A4), 0x5EC: (0x59C, 0x5B0)}
+
+    def pending_groups(self):
+        return self.SECONDARY_GROUPS if self.command_offsets == (0x594, 0x598) else self.PRIMARY_GROUPS
 
     def enable_pending(self):
-        if self.command_offsets != (0x594, 0x598):
-            raise ValueError('GPIO interrupt pending state is modeled only for the secondary block')
-        self.pending = {status: 0 for status in self.SECONDARY_GROUPS}
-        self.offsets = self.offsets + tuple(self.SECONDARY_GROUPS)
+        groups = self.pending_groups()
+        self.pending = {status: 0 for status in groups}
+        self.offsets = tuple(o for o in self.offsets if o not in groups) + tuple(groups)
         self.latched = 0
 
     def raise_pending(self, status, bits):
@@ -1535,7 +1539,7 @@ class GPIOInterruptRegisters:
         return self.pending is not None and any(
             bits & self.values.get(enable, 0)
             for status, bits in self.pending.items()
-            for _, enable in [self.SECONDARY_GROUPS[status]])
+            for _, enable in [self.pending_groups()[status]])
 
     def read(self, offset, size):
         if self.pending is not None and size == 4 and offset in self.pending:
@@ -1555,7 +1559,7 @@ class GPIOInterruptRegisters:
             previous, count = self.commands.get(offset, (None, 0))
             self.commands[offset] = (value, count+1)
             if self.pending is not None:
-                for status, (clear, _) in self.SECONDARY_GROUPS.items():
+                for status, (clear, _) in self.pending_groups().items():
                     if clear == offset:
                         self.pending[status] &= ~value
         else:
@@ -2255,8 +2259,30 @@ class ExternalCoPorts:
     # amp off (0x66 bit 4 set) waits bit 2.
     POWER_STATUS, POWER_CONTROL = 0x80, 0x66
 
+    # machdep_IntHandler: intermediate index 0 = interrupt flags 0..7, 0x10 = flags 8..15; the
+    # handler writes the bits it read back (bit 7 excluded), so written bits clear. Enables: 0x11
+    # (flags 0..7, ControlInterrupt) and 0x12 (flags 8..15). MaDevDrv_IrqProc: 0x80 = delayed FIFO.
+    FLAGS_LOW, FLAGS_HIGH, ENABLE_LOW, ENABLE_HIGH, FIFO_FLAG = 0x00, 0x10, 0x11, 0x12, 0x80
+    # Delayed packets (machdep_SendDelayedPacket: index 1, bytes via +2, then 0x80): delta time,
+    # register address in 7-bit groups and data, each field ending with bit 7. MaSndDrv_UpdateSequence
+    # ends a sequence with 80 60 83 81 (register 0x1E0 = 1). Hypothesis: that write raises SoftInt3
+    # (flag 0x800, the handler that clears the end-of-sequence state; data in index 0x16).
+    DELAYED_INDEX = 1
+    SOFT_INT_REGISTERS = {0x1E0: (0x10, 0x08, 0x16)}  # register -> (flag index, bit, data index)
+    # SoftInt3 first runs machdep_WaitSequencerStop: index 0x26 bit 0 must read 0. Hypothesis: the
+    # end packet stops the sequencer, so the bit the driver set at start clears with the interrupt.
+    SEQUENCER_CONTROL, END_REGISTER = 0x26, 0x1E0
+
     def __init__(self, initial=None, host_status=False, internal_registers=None, power_ready=False,
                  intermediate_registers=None):
+        self.irq_delay = None
+        self.irq_flags = {self.FLAGS_LOW: 0, self.FLAGS_HIGH: 0}
+        self.irq_clock = None
+        self.fifo_activity = 0
+        self.irq_flag_reads = 0
+        self.delayed = None  # parser state: [field, address, shift]
+        self.soft_pending = []
+        self.soft_raised = 0
         if initial is not None and any(not 0 <= a <= 0xFF or not 0 <= v <= 0xFF for a, v in initial.items()):
             raise ValueError('External Co initial registers require byte address=byte value')
         if power_ready and (initial is None or self.POWER_CONTROL not in initial):
@@ -2292,6 +2318,58 @@ class ExternalCoPorts:
         self.history = []
         self.register_writes = {}
 
+    def enable_irq(self, delay, clock):
+        """Hypothesis: the delayed FIFO drains `delay` instructions after the last port write."""
+        if self.intermediate is None:
+            raise ValueError('--ma-irq needs the MA intermediate register model (--ma-intermediate-reg)')
+        if not isinstance(delay, int) or delay <= 0:
+            raise ValueError('--ma-irq needs a positive instruction delay')
+        self.irq_delay, self.irq_clock = delay, clock
+        self.irq_flags = getattr(self, 'irq_flags', None) or {self.FLAGS_LOW: 0, self.FLAGS_HIGH: 0}
+        self.fifo_activity = clock()
+        self.irq_flag_reads = getattr(self, 'irq_flag_reads', 0)
+        self.delayed = getattr(self, 'delayed', None)
+        self.soft_pending = getattr(self, 'soft_pending', None) or []
+        self.soft_raised = getattr(self, 'soft_raised', 0)
+
+    def fifo_drained(self):
+        return self.irq_clock() >= self.fifo_activity + self.irq_delay
+
+    def delayed_byte(self, value):
+        field, address, shift = self.delayed
+        if field == 'time':
+            if value & 0x80:
+                self.delayed = ['address', 0, 0]
+            return
+        if field == 'address':
+            address |= (value & 0x7F) << shift
+            self.delayed = ['data', address, 0] if value & 0x80 else ['address', address, shift + 7]
+            return
+        if address in self.SOFT_INT_REGISTERS:
+            self.soft_pending.append((address, value & 0x7F))
+        self.delayed = ['time', 0, 0] if value & 0x80 else ['data', address + 1, 0]
+
+    def flags(self, index):
+        if self.soft_pending and self.fifo_drained():
+            for address, data in self.soft_pending:
+                flag_index, bit, data_index = self.SOFT_INT_REGISTERS[address]
+                self.irq_flags[flag_index] |= bit
+                self.intermediate[data_index] = data
+                if address == self.END_REGISTER and self.SEQUENCER_CONTROL in self.intermediate:
+                    self.intermediate[self.SEQUENCER_CONTROL] &= ~1
+                self.soft_raised += 1
+            self.soft_pending = []
+        value = self.irq_flags[index]
+        if index == self.FLAGS_LOW and self.fifo_drained():
+            value |= self.FIFO_FLAG
+        return value
+
+    def irq_asserted(self):
+        if self.irq_delay is None:
+            return False
+        return bool(self.flags(self.FLAGS_LOW) & self.intermediate.get(self.ENABLE_LOW, 0)
+                    or self.flags(self.FLAGS_HIGH) & self.intermediate.get(self.ENABLE_HIGH, 0))
+
     def add_hypotheses(self, initial):
         """Add Co register hypotheses after a resume; values the guest already wrote are kept."""
         if any(not 0 <= a <= 0xFF or not 0 <= v <= 0xFF for a, v in initial.items()):
@@ -2304,6 +2382,13 @@ class ExternalCoPorts:
         if self.host_status and size == 1 and offset == 0:
             self.status_reads += 1
             return self.STATUS_FIFOS_EMPTY | (self.STATUS_READ_READY if self.read_ready else 0)
+        if (self.irq_delay is not None and size == 1 and offset == 2
+                and self.intermediate_selected in self.irq_flags):
+            self.irq_flag_reads += 1
+            value = self.flags(self.intermediate_selected)
+            if len(self.intermediate_log) < 128:
+                self.intermediate_log.append(dict(op='read', index=self.intermediate_selected, value=value))
+            return value
         if (self.host_status and size == 1 and offset == 2 and self.intermediate is not None
                 and self.intermediate_selected is not None):
             if self.intermediate_selected not in self.intermediate:
@@ -2348,6 +2433,18 @@ class ExternalCoPorts:
             if self.intermediate is not None:
                 index = value & 0x7F
                 self.intermediate_selected = index if 0 < index <= 0x3F and index != 3 else None
+                if self.irq_delay is not None and value == self.FLAGS_LOW:
+                    self.intermediate_selected = self.FLAGS_LOW  # 0x80 deselects, 0 selects flags
+                if self.irq_delay is not None:
+                    self.delayed = ['time', 0, 0] if index == self.DELAYED_INDEX else None
+        elif self.irq_delay is not None and offset == 2 and self.delayed is not None:
+            self.delayed_byte(value)
+            self.intermediate[self.DELAYED_INDEX] = value
+        elif (self.irq_delay is not None and offset == 2
+                and self.intermediate_selected in self.irq_flags):
+            self.irq_flags[self.intermediate_selected] &= ~value
+            if len(self.intermediate_log) < 128:
+                self.intermediate_log.append(dict(op='clear', index=self.intermediate_selected, value=value))
         elif (self.host_status and offset == 2 and self.intermediate is not None
                 and self.intermediate_selected is not None):
             self.intermediate[self.intermediate_selected] = value
@@ -2369,19 +2466,27 @@ class ExternalCoPorts:
             if self.initial is not None:
                 self.registers[self.selected] = value
         self.writes += 1
+        if self.irq_delay is not None and offset == 2:
+            self.fifo_activity = self.irq_clock()
         self.port_write_counts[offset] = self.port_write_counts.get(offset, 0) + 1
         if len(self.history) < 128:
             self.history.append(dict(offset=offset, value=value, selected_address=self.selected))
 
     def state(self):
-        return dict(initial_register_hypotheses=self.initial, known_registers=self.registers,
+        irq = None if getattr(self, 'irq_delay', None) is None else dict(
+            fifo_drain_delay_hypothesis=self.irq_delay, flags=dict(self.irq_flags),
+            flag_reads=self.irq_flag_reads, asserted=self.irq_asserted(),
+            soft_interrupt_registers_hypothesis={hex(a): dict(flag_index=f, bit=b, data_index=d)
+                                                 for a, (f, b, d) in self.SOFT_INT_REGISTERS.items()},
+            soft_interrupts_raised=self.soft_raised)
+        return dict(irq_model=irq, initial_register_hypotheses=self.initial, known_registers=self.registers,
                     selected_address=self.selected, writes=self.writes, reads=self.reads, read_log=self.read_log,
                     write_history=self.history, last_register_writes=self.register_writes,
                     port_write_counts=self.port_write_counts, command_effects_modeled=False,
                     readback_modeled=self.initial is not None, status_modeled=self.host_status,
                     status_reads=self.status_reads, internal_register_hypotheses=self.internal,
                     packet_reads=self.packet_reads, fifo_modeled=False,
-                    audio_output_modeled=False, irq_delivery_modeled=False,
+                    audio_output_modeled=False, irq_delivery_modeled=irq is not None,
                     power_ready_modeled=self.power_ready, power_status_reads=self.power_reads,
                     intermediate_registers=self.intermediate, intermediate_log=self.intermediate_log)
 
