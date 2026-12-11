@@ -2052,6 +2052,12 @@ class MDDIHostRegisters:
             raise ValueError('MDDI list delay must be a positive instruction count')
         self.list_delay, self.now = delay, now
 
+    def set_short_list_delay(self, delay):
+        """Hypothesis: lists without video packets complete after `delay` instructions."""
+        if self.list_delay is None or not isinstance(delay, int) or not 1 <= delay <= self.list_delay:
+            raise ValueError('MDDI short list delay needs --mddi-list-delay and 1 <= delay <= it')
+        self.__dict__['short_list_delay'] = delay
+
     def complete_due(self, instructions):
         if self.completion_due is not None and instructions >= self.completion_due:
             self.completion_due = None
@@ -2080,6 +2086,10 @@ class MDDIHostRegisters:
         if size != 4 or rel % 4:
             raise UnsupportedRegister(f'Unknown MDDI host write +{rel:#x}/{size}')
         self.writes += 1
+        if rel in (0, self.PRI_PTR, self.INT, self.INTEN) and self.now is not None:
+            log = self.__dict__.setdefault('control_log', [])
+            log.append((self.now(), rel, value, self.int_status))
+            del log[:-64]  # last 64 control writes: (instruction, offset, value, INT before)
         if rel == 0:
             if len(self.commands) < 128:
                 self.commands.append(value)
@@ -2098,7 +2108,12 @@ class MDDIHostRegisters:
             # Assumption: the forward link list is consumed immediately; packet contents not executed.
             if len(self.lists) < 128:
                 self.lists.append(value)
+            videos_before = self.video_packet_count
             self.scan_forward_list(value)
+            delay = self.list_delay
+            short = self.__dict__.get('short_list_delay')
+            if short is not None and self.video_packet_count == videos_before:
+                delay = short  # no video packet: a few register packets, microseconds on the link
             if self.list_delay is None:
                 self.int_status |= self.INT_PRI_LINK_LIST_DONE
             else:
@@ -2106,7 +2121,7 @@ class MDDIHostRegisters:
                 # ISR masks INTEN, writes PRI_PTR and unmasks; it never writes INT here).
                 # Completion becomes visible later (see complete_due).
                 self.int_status &= ~self.INT_PRI_LINK_LIST_DONE
-                self.completion_due = self.now() + self.list_delay
+                self.completion_due = self.now() + delay
         if rel == self.REV_PTR:
             self.rev_write = value
 
@@ -2197,6 +2212,9 @@ class MDDIHostRegisters:
                     readback_after_write_modeled=True,
                     link_list_completes_immediately=self.list_delay is None,
                     list_delay_instructions=self.list_delay, completion_due=self.completion_due,
+                    short_list_delay_instructions=self.__dict__.get('short_list_delay'),
+                    control_log=[dict(at=a, offset=o, value=v, int_before=i)
+                                 for a, o, v, i in self.__dict__.get('control_log', [])],
                     forward_packets_executed=False, reverse_packets_modeled=True,
                     reverse_packet_crc_modeled=False,
                     other_status_bits_known=False, dma_modeled=False)

@@ -106,6 +106,28 @@ class MDDIListTests(unittest.TestCase):
         self.assertEqual(host.client_writes[0]['register'], 0x12)
         self.assertEqual(host.client_registers[0x12], 7)
 
+    def test_short_list_delay_applies_only_to_lists_without_video(self):
+        host = MDDIHostRegisters()
+        register_item = struct.pack('<HHHIIH', 0x11, 14, 0, 0, 0, 0) + struct.pack('<HHHHIH', 14, 0x92, 0, 1, 0x12, 0)
+        video_item = struct.pack('<HHHIIH', 0x11, 26, 0, 0, 0, 0) + struct.pack('<HH', 26, 0x10) + bytes(22)
+        memory = {0x2000: register_item, 0x3000: video_item}
+
+        def read(address, size):
+            base = max(b for b in memory if b <= address)
+            return memory[base][address - base:address - base + size]
+        host.memory = (read, None)
+        with self.assertRaises(ValueError):
+            host.set_short_list_delay(10)      # needs the list delay first
+        host.set_list_delay(5000, lambda: 100)
+        with self.assertRaises(ValueError):
+            host.set_short_list_delay(6000)
+        host.set_short_list_delay(200)
+        host.write(0x808, 4, 0x2000)           # register packets only (disp_off command list)
+        self.assertEqual(host.completion_due, 300)
+        host.write(0x808, 4, 0x3000)           # video packet keeps the long delay
+        self.assertEqual(host.completion_due, 5100)
+        self.assertEqual(host.state()['short_list_delay_instructions'], 200)
+
     def test_list_delay_keeps_new_completion_after_isr_clear(self):
         host = MDDIHostRegisters()
         item = struct.pack('<HHHIIH', 0x11, 14, 0, 0, 0, 0) + struct.pack('<HHHHIH', 14, 0x92, 0, 1, 0x12, 0)
