@@ -50,7 +50,8 @@ class MAInterruptTest(unittest.TestCase):
         intermediate_write(ports, 0x12, 0x08)  # SoftInt3 enabled
         intermediate_write(ports, 0x26, 0x01)  # sequencer started
         select(ports, 1)                       # machdep_SendDelayedPacket
-        for byte in (0x80, 0x60, 0x83, 0x81):  # MaSndDrv_UpdateSequence end packet: 0x1E0 = 1
+        for byte in (0x80, 0x59, 0x83, 0xFF,   # end marker: 0x1D9 = 0x7F
+                     0x80, 0x60, 0x83, 0x81):  # MaSndDrv_UpdateSequence end packet: 0x1E0 = 1
             ports.write(2, 1, byte)
         select(ports, 0x80)
         self.assertFalse(ports.irq_asserted())
@@ -62,7 +63,7 @@ class MAInterruptTest(unittest.TestCase):
         select(ports, 0x80)
         self.assertFalse(ports.irq_asserted())
         select(ports, 0x16)
-        self.assertEqual(ports.read(2, 1), 0x01)
+        self.assertEqual(ports.read(2, 1), 0x7F)
         select(ports, 0x80)
         select(ports, 0x26)
         self.assertEqual(ports.read(2, 1) & 1, 0)
@@ -72,7 +73,7 @@ class MAInterruptTest(unittest.TestCase):
         ports = make_ports(now)
         intermediate_write(ports, 0x12, 0xFF)
         select(ports, 1)
-        for byte in (0x80, 0x59, 0x83, 0xFF):  # user event register 0x1D9
+        for byte in (0x80, 0x58, 0x83, 0x85):  # user event register 0x1D8
             ports.write(2, 1, byte)
         select(ports, 0x80)
         now[0] = 500

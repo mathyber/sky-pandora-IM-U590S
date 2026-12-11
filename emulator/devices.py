@@ -2264,14 +2264,15 @@ class ExternalCoPorts:
     # (flags 0..7, ControlInterrupt) and 0x12 (flags 8..15). MaDevDrv_IrqProc: 0x80 = delayed FIFO.
     FLAGS_LOW, FLAGS_HIGH, ENABLE_LOW, ENABLE_HIGH, FIFO_FLAG = 0x00, 0x10, 0x11, 0x12, 0x80
     # Delayed packets (machdep_SendDelayedPacket: index 1, bytes via +2, then 0x80): delta time,
-    # register address in 7-bit groups and data, each field ending with bit 7. MaSndDrv_UpdateSequence
-    # ends a sequence with 80 60 83 81 (register 0x1E0 = 1). Hypothesis: that write raises SoftInt3
-    # (flag 0x800, the handler that clears the end-of-sequence state; data in index 0x16).
+    # register address in 7-bit groups and data, each field ending with bit 7. A sound ends with
+    # 0x1D9 = 0x7F (MaSndDrv_UserEvent end marker), 0x1DF = 0, then 80 60 83 81 (0x1E0 = 1) from
+    # MaSndDrv_UpdateSequence. MaSound_ReceiveMessage treats 0x7F as end of sequence.
+    # Hypotheses: a drained 0x1D9 write raises SoftInt3 (flag 0x800, data in index 0x16; the
+    # handler that clears the driver's end-of-sequence state), and 0x1E0 = 1 stops the sequencer:
+    # bit 0 of index 0x26, polled by machdep_WaitSequencerStop, clears.
     DELAYED_INDEX = 1
-    SOFT_INT_REGISTERS = {0x1E0: (0x10, 0x08, 0x16)}  # register -> (flag index, bit, data index)
-    # SoftInt3 first runs machdep_WaitSequencerStop: index 0x26 bit 0 must read 0. Hypothesis: the
-    # end packet stops the sequencer, so the bit the driver set at start clears with the interrupt.
-    SEQUENCER_CONTROL, END_REGISTER = 0x26, 0x1E0
+    SOFT_INT_REGISTERS = {0x1D9: (0x10, 0x08, 0x16)}  # register -> (flag index, bit, data index)
+    SEQUENCER_CONTROL, STOP_REGISTER = 0x26, 0x1E0
 
     def __init__(self, initial=None, host_status=False, internal_registers=None, power_ready=False,
                  intermediate_registers=None):
@@ -2345,18 +2346,25 @@ class ExternalCoPorts:
             address |= (value & 0x7F) << shift
             self.delayed = ['data', address, 0] if value & 0x80 else ['address', address, shift + 7]
             return
-        if address in self.SOFT_INT_REGISTERS:
+        log = self.__dict__.setdefault('delayed_writes', {})
+        entry = log.setdefault(address, [0, []])
+        entry[0] += 1
+        if len(entry[1]) < 16:
+            entry[1].append(value & 0x7F)
+        if address in self.SOFT_INT_REGISTERS or address == self.STOP_REGISTER:
             self.soft_pending.append((address, value & 0x7F))
         self.delayed = ['time', 0, 0] if value & 0x80 else ['data', address + 1, 0]
 
     def flags(self, index):
         if self.soft_pending and self.fifo_drained():
             for address, data in self.soft_pending:
+                if address == self.STOP_REGISTER:
+                    if data & 1 and self.SEQUENCER_CONTROL in self.intermediate:
+                        self.intermediate[self.SEQUENCER_CONTROL] &= ~1
+                    continue
                 flag_index, bit, data_index = self.SOFT_INT_REGISTERS[address]
                 self.irq_flags[flag_index] |= bit
                 self.intermediate[data_index] = data
-                if address == self.END_REGISTER and self.SEQUENCER_CONTROL in self.intermediate:
-                    self.intermediate[self.SEQUENCER_CONTROL] &= ~1
                 self.soft_raised += 1
             self.soft_pending = []
         value = self.irq_flags[index]
@@ -2478,7 +2486,9 @@ class ExternalCoPorts:
             flag_reads=self.irq_flag_reads, asserted=self.irq_asserted(),
             soft_interrupt_registers_hypothesis={hex(a): dict(flag_index=f, bit=b, data_index=d)
                                                  for a, (f, b, d) in self.SOFT_INT_REGISTERS.items()},
-            soft_interrupts_raised=self.soft_raised)
+            soft_interrupts_raised=self.soft_raised,
+            delayed_writes={hex(a): dict(count=c, first_values=v) for a, (c, v)
+                            in sorted(getattr(self, 'delayed_writes', {}).items()) if a >= 0x1C0})
         return dict(irq_model=irq, initial_register_hypotheses=self.initial, known_registers=self.registers,
                     selected_address=self.selected, writes=self.writes, reads=self.reads, read_log=self.read_log,
                     write_history=self.history, last_register_writes=self.register_writes,
