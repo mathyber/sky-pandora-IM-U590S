@@ -14,7 +14,7 @@ from functools import lru_cache
 
 from capstone import Cs, CS_ARCH_ARM, CS_MODE_ARM, CS_MODE_THUMB
 from unicorn import (Uc, UcError, UC_ERR_INSN_INVALID, UC_ARCH_ARM, UC_MODE_ARM,
-                     UC_HOOK_CODE, UC_HOOK_MEM_INVALID, UC_HOOK_INTR)
+                     UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_INVALID, UC_HOOK_INTR)
 from unicorn.arm_const import (UC_CPU_ARM_926, UC_ARM_REG_PC,
                                UC_ARM_REG_CPSR, UC_ARM_REG_R0, UC_ARM_REG_R2, UC_ARM_REG_SP, UC_ARM_REG_LR)
 from .firmware import Firmware
@@ -27,7 +27,7 @@ from .armv5 import enter_exception, enter_irq, effective_address, is_permanently
 from .bootinfo import BootInfo
 from .bootstrap import prepare_shared_configuration, S0189128_SHA
 from .display import DisplayTrace
-from .nv_override import NVDumpOverride
+from .nv_override import NVDumpOverride, READ_ITEM as NV_READ_ITEM, WRITE_ITEM as NV_WRITE_ITEM
 from . import snapshot as snapshots
 
 TIMER_IRQ_SOURCE = 27  # timer_task logical 34 -> L1 table 0x030CDDA0 entry 27
@@ -42,14 +42,42 @@ DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
 # probe options that do not change guest behaviour; a snapshot may be resumed with other values.
 SNAPSHOT_TOOLING_OPTIONS = frozenset({
     'limit', 'seconds', 'observer', 'observer_every', 'watch_pcs', 'stop_at_pcs', 'event_log',
-    'progress_every', 'snapshot_at', 'snapshot_path', 'resume_from', 'resume_option_changes'})
+    'progress_every', 'snapshot_at', 'snapshot_path', 'resume_from', 'resume_option_changes', 'fast'})
+def add_direct_block_hook(uc, callback):
+    """UC_HOOK_BLOCK without the binding's two wrapper layers (fast mode calls it per block).
+
+    Same contract as Uc.hook_add: an exception is kept on the engine and stops emulation."""
+    import ctypes
+    from unicorn.unicorn_py3.unicorn import HOOK_CODE_CFUNC, uclib, uc_hook_h
+
+    def raw(handle, address, size, key):
+        try:
+            callback(uc, address, size, None)
+        except BaseException as error:
+            if uc._hook_exception is None:
+                uc._hook_exception = error
+            uc.emu_stop()
+
+    pointer = HOOK_CODE_CFUNC(raw)
+    handle = uc_hook_h()
+    status = uclib.uc_hook_add(uc._uch, ctypes.byref(handle), UC_HOOK_BLOCK, pointer,
+                               ctypes.c_void_p(0), ctypes.c_uint64(1), ctypes.c_uint64(0))
+    if status:
+        raise UcError(status)
+    uc._callbacks[handle.value] = pointer  # keep the callback alive with the engine
+
+
+# Fast mode: guest instructions per batch between device/IRQ checks.
+FAST_BATCH = 10_000
+# Fast mode: device/timer/IRQ checks at least this often (one 32 kHz tick in the time base).
+FAST_SERVICE = 128
 # Probe locals that belong to the current run, never to a snapshot.
 SNAPSHOT_RUN_LOCALS = SNAPSHOT_TOOLING_OPTIONS | {
     'started', 'watch_hits', 'live_file', 'progress_next', 'observer_next', 'firmware',
     'snapshot_state', 'snapshot_fingerprint', 'mmio_ranges', 'mmio_callbacks'}
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None, usb2_capability=None, usb2_controller_reset=False, usb2_host_operational=False, usb2_portsc_status=None, usb_ahb_config=None, usb_phy_interface_control=None, usb_lpm_command_bits=False, uim_no_card=False, uim_status_word=None, i2c_tsc2007_result=None, rf_pdm_control_word=None, rtr6285_registers=None, sleepctl_status=None, mdsp_control=False, mdsp_start_ack=None, mdsp_mailbox_ack=False, nv_dump=None, co_host_status=False, ma_registers=None, adie_adc_codes=None, mdsp_module_ack=False, mdsp_gsm_ready=None, gstmr_count_word=None, pic_raw_status=False, rf_lna_writes=False, rf_rxfe_latches=None, sbi_hw_request=False, adie_registers=None, gstmr_frame_irq=None, mdsp_wcdma_ready=None, gstmr_running=False, wcdma_stmr_running=False, wcdma_dl_latches=None, mdsp_sync_done=False, wcdma_stmr_events=False, mdsp_sync_status_ok=False, mdsp_search_done=None, rf_tx_status=None, function_returns=None, mdp_script_done=False, mddi_irq_any_boundary=False, mddi_list_delay=None, touch_press=None, ma_power_ready=False, ma_intermediate_registers=None, observer=None, observer_every=1_000_000, watch_pcs=None, stop_at_pcs=None, event_log=None, progress_every=None, snapshot_at=None, snapshot_path=None, resume_from=None, resume_option_changes=()):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None, usb2_capability=None, usb2_controller_reset=False, usb2_host_operational=False, usb2_portsc_status=None, usb_ahb_config=None, usb_phy_interface_control=None, usb_lpm_command_bits=False, uim_no_card=False, uim_status_word=None, i2c_tsc2007_result=None, rf_pdm_control_word=None, rtr6285_registers=None, sleepctl_status=None, mdsp_control=False, mdsp_start_ack=None, mdsp_mailbox_ack=False, nv_dump=None, co_host_status=False, ma_registers=None, adie_adc_codes=None, mdsp_module_ack=False, mdsp_gsm_ready=None, gstmr_count_word=None, pic_raw_status=False, rf_lna_writes=False, rf_rxfe_latches=None, sbi_hw_request=False, adie_registers=None, gstmr_frame_irq=None, mdsp_wcdma_ready=None, gstmr_running=False, wcdma_stmr_running=False, wcdma_dl_latches=None, mdsp_sync_done=False, wcdma_stmr_events=False, mdsp_sync_status_ok=False, mdsp_search_done=None, rf_tx_status=None, function_returns=None, mdp_script_done=False, mddi_irq_any_boundary=False, mddi_list_delay=None, touch_press=None, ma_power_ready=False, ma_intermediate_registers=None, observer=None, observer_every=1_000_000, watch_pcs=None, stop_at_pcs=None, event_log=None, progress_every=None, snapshot_at=None, snapshot_path=None, resume_from=None, resume_option_changes=(), fast=False):
     # Snapshot fingerprint: every option that shapes the guest, not the tooling around the run.
     snapshot_fingerprint = {key: snapshots.canonical(firmware.sha256 if key == 'firmware' else value)
                             for key, value in locals().items() if key not in SNAPSHOT_TOOLING_OPTIONS}
@@ -861,15 +889,16 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         live_file.write(json.dumps(data, default=lambda v: hex(v) if isinstance(v, int) else str(v)) + '\n')
         live_file.flush()
 
-    def instruction(engine, address, size, _):
-        nonlocal last_instruction, resume_exception, next_idle_irq_at, probe_requests
+    def service(engine, address):
+        """Snapshot, device and IRQ checks before an instruction; True when it stopped or redirected."""
+        nonlocal resume_exception, next_idle_irq_at, probe_requests
         if snapshot_state['pending'] and report['instructions'] >= snapshot_at:
             # Stop before this instruction is counted or run; the main loop saves and resumes here.
             snapshot_state['pending'] = False
             snapshot_state['take'] = True
             resume_exception = True
             engine.emu_stop()
-            return
+            return True
         if qdsp and qdsp.boot_pending:
             try:
                 qdsp.service_boot()
@@ -877,7 +906,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 report['stop'] = 'unsupported_qdsp_boot'
                 report['qdsp_boot_error'] = dict(pc=address, error=str(error))
                 engine.emu_stop()
-                return
+                return True
         if mdsp and (mdsp.start_pending or mdsp.mailbox_pending or mdsp.sync_pending):
             try:
                 mdsp.service_start()
@@ -890,9 +919,9 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 report['stop'] = 'unsupported_mdsp_start'
                 report['mdsp_start_error'] = dict(pc=address, error=str(error))
                 engine.emu_stop()
-                return
+                return True
         if nv_override and nv_override.service(engine, address):
-            return
+            return True
         mddi_host = irq.mddi_host if irq else None
         if mddi_host and mddi_host.completion_due is not None:
             mddi_host.complete_due(report['instructions'])
@@ -913,7 +942,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 mddi_irq_events.append(event)
                 resume_exception = True
                 engine.emu_stop()
-                return
+                return True
         if touch_state is not None:
             now = report['instructions']
             # touch_press is read live: a caller (the viewer) may move 'at' past the last
@@ -955,7 +984,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 mddi_irq_events.append(event)
                 resume_exception = True
                 engine.emu_stop()
-                return
+                return True
         mdp = irq.mdp if irq else None
         if mdp and mdp.script_done_modeled and (mdp.irq_pending or irq.single_pending.pending == mdp.PIC_VECTOR):
             pic = irq.single_pending
@@ -972,7 +1001,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 mddi_irq_events.append(event)
                 resume_exception = True
                 engine.emu_stop()
-                return
+                return True
         if mdsp and mdsp.module_ack:
             pic = irq.single_pending
             bank, bit = pic_source_location(mdsp.PIC_VECTOR)
@@ -989,7 +1018,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 mddi_irq_events.append(event)
                 resume_exception = True
                 engine.emu_stop()
-                return
+                return True
         if search_state['due'] and report['instructions'] >= search_state['due'][0][0]:
             _, queue = search_state['due'].pop(0)
             try:
@@ -998,7 +1027,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 report['stop'] = 'unsupported_mdsp_start'
                 report['mdsp_start_error'] = dict(pc=address, error=str(error))
                 engine.emu_stop()
-                return
+                return True
             search_state['completed'] += 1
         if wcdma_stmr_events:
             if report['instructions'] >= stmr_event_state['next_check']:
@@ -1024,7 +1053,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                     stmr_event_state['first_entry'] = report['instructions']
                 resume_exception = True
                 engine.emu_stop()
-                return
+                return True
         if gstmr_frame_irq and report['instructions'] >= gstmr_irq_state['next_at']:
             pic = irq.single_pending
             bank, bit = pic_source_location(GSTMR_IRQ_SOURCE)
@@ -1044,7 +1073,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                     gstmr_irq_state['first_entry'] = report['instructions']
                 resume_exception = True
                 engine.emu_stop()
-                return
+                return True
         if timer_irq:
             pic = irq.single_pending
             if counter.timer_compare.due() and pic.pending is None and pic.active is None:
@@ -1061,7 +1090,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                     timer_irq_events.append(event)
                 resume_exception = True
                 engine.emu_stop()
-                return
+                return True
         if (probe_idle_irq and address == 0xF000816C and len(idle_irq_events) < probe_idle_irq_count
                 and report['instructions'] >= next_idle_irq_at):
             if (probe_idle_irq_source is not None and probe_requests == len(idle_irq_events)
@@ -1080,8 +1109,12 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 next_idle_irq_at = report['instructions'] + (probe_idle_irq_spacing or 0)
                 resume_exception = True
                 engine.emu_stop()
-                return
-        report['instructions'] += 1
+                return True
+        return False
+
+    def address_checks(engine, address):
+        """Per-address hooks once the instruction is counted; True when it stopped or redirected."""
+        nonlocal resume_exception
         if address in function_returns:
             function_return_hits[address] = function_return_hits.get(address, 0) + 1
             lr = engine.reg_read(UC_ARM_REG_LR)
@@ -1090,7 +1123,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             live('function_return', pc=hex(address), value=function_returns[address], lr=hex(lr))
             resume_exception = True
             engine.emu_stop()
-            return
+            return True
         if address in watch_pcs:
             if observer is not None:
                 observer('watch', dict(pc=address, instructions=report['instructions'],
@@ -1107,18 +1140,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             report['stop_at_pc'] = address
             live('stop_at_pc', pc=hex(address))
             engine.emu_stop()
-            return
-        if progress_every and report['instructions'] >= progress_next[0]:
-            progress_next[0] = report['instructions'] + progress_every
-            live('progress', pc=hex(address))
-        if observer is not None and report['instructions'] >= observer_next[0]:
-            observer_next[0] = report['instructions'] + observer_every
-            host = irq.mddi_host if irq else None
-            observer('tick', dict(instructions=report['instructions'], pc=address,
-                                  lr=engine.reg_read(UC_ARM_REG_LR), cpsr=engine.reg_read(UC_ARM_REG_CPSR),
-                                  video_packets=host.video_packets if host else (),
-                                  video_packet_count=host.video_packet_count if host else 0,
-                                  read=guest_bytes))
+            return True
         if diagnostics and address in USB_TRACE_SITES and firmware.sha256 == S0189128_SHA and len(usb_context_trace) < 32:
             usb_context_trace.append(usb_context_snapshot(engine, address, report['instructions'], guest_bytes))
         if diagnostics and address == MEMFILL_ENTRY and firmware.sha256 == S0189128_SHA:
@@ -1136,6 +1158,29 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             display_trace.observe(engine, address, report['instructions'])
         if diagnostics and address in DIAGNOSTIC_SITES and len(report['guest_diagnostics']) < 128:
             diagnostic_snapshot(address)
+        return False
+
+    def periodic_tail(engine, address):
+        if progress_every and report['instructions'] >= progress_next[0]:
+            progress_next[0] = report['instructions'] + progress_every
+            live('progress', pc=hex(address))
+        if observer is not None and report['instructions'] >= observer_next[0]:
+            observer_next[0] = report['instructions'] + observer_every
+            host = irq.mddi_host if irq else None
+            observer('tick', dict(instructions=report['instructions'], pc=address,
+                                  lr=engine.reg_read(UC_ARM_REG_LR), cpsr=engine.reg_read(UC_ARM_REG_CPSR),
+                                  video_packets=host.video_packets if host else (),
+                                  video_packet_count=host.video_packet_count if host else 0,
+                                  read=guest_bytes))
+
+    def instruction(engine, address, size, _):
+        nonlocal last_instruction
+        if service(engine, address):
+            return
+        report['instructions'] += 1
+        if address_checks(engine, address):
+            return
+        periodic_tail(engine, address)
         if report['instructions'] % trace_every:
             if time.monotonic() - started >= seconds:
                 report['stop'] = 'time_budget'
@@ -1166,10 +1211,11 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             report['stop'] = 'time_budget'
             engine.emu_stop()
 
+
     def unmapped(engine, access, address, size, value, _):
         nonlocal last_instruction
         item = trace[-1] if trace else None
-        if trace_every != 1:
+        if trace_every != 1 or fast:
             # The trace tail is sampled; describe the faulting instruction itself.
             pc = engine.reg_read(UC_ARM_REG_PC)
             thumb = bool(engine.reg_read(UC_ARM_REG_CPSR) & 32)
@@ -1204,10 +1250,25 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         nonlocal resume_exception, last_instruction
         report['stop'] = 'cpu_exception'
         report['exception'] = number
-        report['fault_registers'] = dict(status=cp(5), address=cp(6))
+        light_svc = fast and exceptions and number == 2
+        if not light_svc:  # fast mode: SVC needs no fault registers
+            report['fault_registers'] = dict(status=cp(5), address=cp(6))
+        if light_svc:
+            # Fast mode: SVC entry without decode or register dump; the tail keeps where it came from.
+            pc = engine.reg_read(UC_ARM_REG_PC)
+            svc_tail.append(dict(pc=pc, instruction_pc=pc - (2 if engine.reg_read(UC_ARM_REG_CPSR) & 32 else 4),
+                                 instruction_count=report['instructions']))
+            event = enter_exception(engine, number)
+            exception_counts[number] += 1
+            exception_tail.append(event)
+            if len(report['exceptions']) < 128:
+                report['exceptions'].append(event)
+            resume_exception = True
+            report['stop'] = 'instruction_budget'
+            return
         if exceptions:
             try:
-                if trace_every != 1:
+                if trace_every != 1 or fast:
                     if number in (2, 4):
                         site = engine.reg_read(UC_ARM_REG_PC)
                         if number == 2:
@@ -1245,7 +1306,60 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                     pass
         engine.emu_stop()
 
-    uc.hook_add(UC_HOOK_CODE, instruction)
+    block_counts = {}
+    service_due = [0]
+    single_pending = irq.single_pending if irq else None
+
+    def block(engine, address, size, _):
+        """Fast mode: count the instructions of a translated block as it starts.
+
+        Device, timer and IRQ checks run here every FAST_SERVICE instructions, and at every block
+        while a PIC request waits for IRQs to be unmasked; an IRQ taken here writes PC, so the
+        block does not run and is not counted."""
+        pic = single_pending
+        if ((report['instructions'] >= service_due[0]
+             or (pic is not None and pic.pending is not None and pic.active is None
+                 and not engine.reg_read(UC_ARM_REG_CPSR) & 0x80))
+                and not (snapshot_state['pending'] and report['instructions'] >= snapshot_at)):
+            service_due[0] = report['instructions'] + FAST_SERVICE
+            if service(engine, address):
+                return
+        count = block_counts.get((address, size))
+        if count is None:
+            count = size // 4
+            if engine.reg_read(UC_ARM_REG_CPSR) & 32:
+                try:
+                    raw = bytes(engine.mem_read(instruction_physical(address), size))
+                    count, offset = 0, 0
+                    while offset < size:
+                        first = raw[offset] | raw[offset + 1] << 8 if offset + 1 < size else 0
+                        offset += 4 if first >> 11 in (0b11101, 0b11110, 0b11111) else 2
+                        count += 1
+                except (UcError, ValueError):
+                    count = size // 2
+            block_counts[(address, size)] = count
+        report['instructions'] += count
+
+    def point(engine, address, size, _):
+        """Fast mode: checks bound to one address (function returns, watches, stops, idle loop)."""
+        if service(engine, address):
+            return
+        address_checks(engine, address)
+
+    if fast:
+        add_direct_block_hook(uc, block)
+        points = set(function_returns) | set(watch_pcs) | set(stop_at_pcs) | {0xF000816C, 0xF0008060}
+        points |= entries
+        if nv_override:
+            points |= {NV_READ_ITEM, NV_WRITE_ITEM}
+        if diagnostics:
+            points |= set(USB_TRACE_SITES) | {MEMFILL_ENTRY, QDSP_READY_POLL} | set(DIAGNOSTIC_SITES)
+            if display_trace:
+                points |= set(display_trace.sites)
+        for site in sorted(points):
+            uc.hook_add(UC_HOOK_CODE, point, begin=site, end=site)
+    else:
+        uc.hook_add(UC_HOOK_CODE, instruction)
     def undefined_trap():
         # Unicorn reports UDF as an error; take the architectural Undefined exception instead.
         pc = uc.reg_read(UC_ARM_REG_PC)
@@ -1338,12 +1452,28 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 report['stop'] = 'time_budget'
                 break
             resume_exception = False
-            try:
-                uc.emu_start(begin, 0xFFFFFFFF, count=limit-report['instructions'])
-            except UcError as error:
-                if not (exceptions and error.errno == UC_ERR_INSN_INVALID and undefined_trap()):
-                    raise
-                resume_exception = True
+            if fast:
+                pc = uc.reg_read(UC_ARM_REG_PC)
+                if not service(uc, pc):
+                    periodic_tail(uc, pc)
+                    batch = min(FAST_BATCH, limit - report['instructions'])
+                    if snapshot_state['pending']:
+                        batch = max(1, min(batch, snapshot_at - report['instructions']))
+                    try:
+                        uc.emu_start(begin, 0xFFFFFFFF, count=batch)
+                    except UcError as error:
+                        if not (exceptions and error.errno == UC_ERR_INSN_INVALID and undefined_trap()):
+                            raise
+                        resume_exception = True
+                    if not resume_exception and report['stop'] == 'instruction_budget':
+                        resume_exception = True  # batch finished; next round of checks
+            else:
+                try:
+                    uc.emu_start(begin, 0xFFFFFFFF, count=limit-report['instructions'])
+                except UcError as error:
+                    if not (exceptions and error.errno == UC_ERR_INSN_INVALID and undefined_trap()):
+                        raise
+                    resume_exception = True
             if not resume_exception:
                 break
             if snapshot_state['take']:
@@ -1360,6 +1490,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['backend_error'] = str(error)
         if report['stop'] == 'instruction_budget':
             report['stop'] = 'backend_error'
+    if fast:
+        report['assumptions'].append(f'Fast mode: no per-instruction hook; instructions counted per translated block (a block cut short still counts whole); device, timer and IRQ checks run at block boundaries every {FAST_SERVICE} instructions, at every block while a PIC request waits for unmasked IRQs, and at hooked addresses, so IRQs are taken at block boundaries; no instruction trace, self-branch or system-instruction log; SVC entries keep no registers, fault registers or rex_wait task details')
     if display_trace:
         report['display_trace'] = display_trace.summary()
     report['elapsed_seconds'] = time.monotonic() - started
@@ -1776,6 +1908,7 @@ def main():
     parser.add_argument('--mddi-irq-any-boundary', action='store_true', help='Deliver the MDDI host IRQ at any instruction boundary (default: only at the idle point 0xF000816C)')
     parser.add_argument('--ma-intermediate-reg', action='append', help='Yamaha MA intermediate register INDEX=BYTE (status-port selected, data via +2)')
     parser.add_argument('--ma-power-ready', action='store_true', help='Derive Yamaha MA power-ready Co 0x80 from Co 0x66 (needs --co-reg 0x66=...)')
+    parser.add_argument('--fast', action='store_true', help='Fast mode: no per-instruction hook; device, timer and IRQ checks at block boundaries (see assumptions)')
     parser.add_argument('--touch-press', default=None, help='Experimental touch as JSON {"at": N, "release": M, "x": X, "y": Y, "z1": Z1, "z2": Z2} (raw 12-bit TSC2007 conversions)')
     parser.add_argument('--mddi-list-delay', type=int, default=None, help='MDDI forward link list completes this many instructions after PRI_PTR (default: at once)')
     parser.add_argument('--mdp-script-done', action='store_true', help='Experimental: an MDP script completes at once (status +0x24 bit 1, PIC vector 35); the script is not executed')
@@ -1821,6 +1954,7 @@ def main():
                    mddi_irq_any_boundary=args.mddi_irq_any_boundary,
                    mddi_list_delay=args.mddi_list_delay,
                    touch_press=None if args.touch_press is None else json.loads(args.touch_press),
+                   fast=args.fast,
                    ma_power_ready=args.ma_power_ready,
                    ma_intermediate_registers=None if args.ma_intermediate_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.ma_intermediate_reg)},
                    watch_pcs=None if args.watch_pc is None else dict(

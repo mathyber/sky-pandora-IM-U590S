@@ -88,3 +88,15 @@ Please Wait». Цепочка вызовов на остановке:
 `m_start → fs_pm_init → fs_pm_do_urgent → … → nand_do_gc`.
 Полный прогон с окном останавливается там же, где и без него: на втором
 USB-ядре ([PORTSC](USB_PORTSC_STATUS_RU.md)).
+
+## Флаги `--fast` и `--touch` (11 декабря 2026)
+
+- `--fast` — быстрый режим без хука на каждую инструкцию
+  ([режимы прогона](RUN_MODES_RU.md)); около 15× быстрее строгого.
+- `--touch` — щелчок по экрану даёт касание: координаты переводятся в
+  сырые X/Y TSC2007 обратной калибровкой гостя
+  (`emulator/touch_input.py`), касание ставится в очередь на ближайшем
+  тике наблюдателя. `--touch-hold` — длина касания в инструкциях.
+
+Пример (снимок с экраном USIM):
+`python -m emulator.viewer --profile ui-fastpath --fast --touch --resume SNAP --resume-option-change …`

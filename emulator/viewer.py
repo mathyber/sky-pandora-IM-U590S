@@ -205,6 +205,8 @@ class Viewer:
                 tooling['watch_pcs'] = {MDP_DISP_UPDATE: 'mdp_disp_update'}
             if self.touch is not None:
                 options['touch_press'] = self.touch
+            if self.args.fast:
+                tooling['fast'] = True
             if self.args.resume:
                 tooling['resume_from'] = self.args.resume
                 changes = set(self.args.resume_option_change) | ({'touch_press'} if self.touch is not None else set())
@@ -311,6 +313,8 @@ def main():
     parser.add_argument('--every', type=int, default=500_000, help='Window update period in guest instructions')
     parser.add_argument('--nv-dump', type=Path, default=None,
                         help='Experimental: answer NV reads from a phone dump (tools/nv_dump.py)')
+    parser.add_argument('--fast', action='store_true',
+                        help='Fast mode: no per-instruction hook, IRQs at block boundaries (see report assumptions)')
     parser.add_argument('--touch', action='store_true',
                         help='Experimental: a click on the screen taps the touch panel (TSC2007 + PENIRQ model)')
     parser.add_argument('--touch-hold', type=int, default=600_000, help='Tap length in guest instructions')
