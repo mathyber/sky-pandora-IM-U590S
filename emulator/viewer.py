@@ -22,6 +22,7 @@ from .symbols import SymbolTable, return_addresses
 from .touch_input import KEY_MS, SWIPE_MS, TAP_MS, idle_key, idle_power, idle_press, queue_key, queue_power, queue_tap, read_calibration, screen_to_raw, tap_instructions
 
 SIDE_KEYS = sorted(KEY_MATRIX)
+KEY_NAMES = {0x1E: 'камера'}  # named by the user from the phone body; others not yet known
 
 PANEL = (240, 400)
 SWIPE_MIN_PIXELS = 8  # panel pixels between press and release that make a drag a swipe
@@ -148,7 +149,7 @@ class Viewer:
             row.pack(anchor='w', pady=(6, 0))
             tk.Label(row, text='Боковые клавиши:', bg='#202028', fg='#ddd').pack(side=tk.LEFT)
             for code in SIDE_KEYS:
-                tk.Button(row, text=f'{code:#04x}', command=lambda c=code: self.keys.put(c), bg='#333', fg='#eee',
+                tk.Button(row, text=f'{code:#04x} {KEY_NAMES[code]}' if code in KEY_NAMES else f'{code:#04x}', command=lambda c=code: self.keys.put(c), bg='#333', fg='#eee',
                           activebackground='#444', activeforeground='#fff', bd=0, padx=6, pady=2).pack(side=tk.LEFT, padx=(4, 0))
             tk.Button(row, text='End/питание', command=lambda: self.keys.put('power'), bg='#533', fg='#eee',
                       activebackground='#644', activeforeground='#fff', bd=0, padx=6, pady=2).pack(side=tk.LEFT, padx=(8, 0))
