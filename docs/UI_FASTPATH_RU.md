@@ -654,6 +654,16 @@ Language(언어), Text Input, Wi-Fi Settings. Настройка записан�
 
 ![Settings по-английски](screens/ui_fastpath_settings_english_3300M.png)
 
+**Наблюдение:** ✕ в Settings (216, 25) возвращает на главный экран.
+Нижняя панель теперь по-английски (DIAL, MESSAGE, NATE, P.BOOK, MENU),
+подписи на панели приложений остались корейскими. DIAL (40, 380) без
+USIM открывает только окно «Emergency Call» (Input, Police, Ambulance,
+Fire Station, Sea Rescue, Mountain Rescue). Пункты экстренного вызова не
+нажимались.
+
+![Главный экран по-английски](screens/ui_fastpath_home_english_3450M.png)
+![Emergency Call](screens/ui_fastpath_emergency_call_3600M.png)
+
 ## Инструменты
 
 - В журнал событий попадания watch пишутся с `args` (r0–r3) и `textN`,
