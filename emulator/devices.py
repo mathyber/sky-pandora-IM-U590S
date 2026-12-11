@@ -3677,6 +3677,8 @@ class EarlyInterruptRegisters:
             # Guest 0x00212364 (clk_regime_uP_sleep): store 1 then 0, then a short NOP loop.
             # Read as a halt-until-interrupt pulse; execution simply continues (halt not modeled).
             self.__dict__['halt_pulses'] = self.__dict__.get('halt_pulses', 0) + value
+            if value:
+                self.__dict__['halt_request'] = True  # consumed by the optional halt skip
         elif offset == 0x220 and 0 < value <= 0xFFFFFFFF:
             self.pause_writes += 1
             self.pause_units += value
@@ -3944,6 +3946,14 @@ class TimerCompareRegisters:
         start = self.last_write_counter
         return ((self.counter_value() - start) & 0xFFFFFFFF) >= ((self.value - start) & 0xFFFFFFFF)
 
+    def ticks_until_due(self):
+        """Counter ticks left until due() turns true (0 when already due); None when not armed."""
+        if not self.armed:
+            return None
+        start = self.last_write_counter
+        target = (self.value - start) & 0xFFFFFFFF
+        return max(0, target - ((self.counter_value() - start) & 0xFFFFFFFF))
+
     def expire(self):
         self.armed = False
         self.expirations += 1
@@ -4193,10 +4203,29 @@ class SlowCounter:
         self.mao_registers = {}
         self.mao_reads = self.mao_writes = 0
         self.mao_interrupt = MAOInterruptRegisters(mao_irq_word)
-        self.timer_compare = TimerCompareRegisters(
-            lambda: (self.instruction_count() // self.instructions_per_tick) & 0xFFFFFFFF,
-            timer_write_status_bit0)
+        self.timer_compare = TimerCompareRegisters(lambda: self.ticks(), timer_write_status_bit0)
         self.ssbi_channels = SSBIChannels(ssbi_busy_bit0, pmic)
+
+    def ticks(self):
+        # base_* stay 0 until set_scale re-bases the count (snapshots predating it lack them).
+        base_ticks = self.__dict__.get('base_ticks', 0)
+        base_instructions = self.__dict__.get('base_instructions', 0)
+        return (base_ticks + (self.instruction_count() - base_instructions) // self.instructions_per_tick) & 0xFFFFFFFF
+
+    def instructions_until_tick(self, ticks):
+        """Instructions until the counter has advanced by `ticks` from its current value."""
+        if ticks <= 0:
+            return 0
+        elapsed = self.instruction_count() - self.__dict__.get('base_instructions', 0)
+        return ticks * self.instructions_per_tick - elapsed % self.instructions_per_tick
+
+    def set_scale(self, instructions_per_tick):
+        """Change the instructions per tick from now on; the count continues from its current value."""
+        if instructions_per_tick <= 0:
+            raise ValueError('Counter scale must be positive')
+        self.__dict__['base_ticks'] = self.ticks()
+        self.__dict__['base_instructions'] = self.instruction_count()
+        self.instructions_per_tick = instructions_per_tick
 
     def read(self, offset, size, discarded_channel=False, busy_poll=False):
         if self.ssbi_channels.owns(offset) or discarded_channel or busy_poll:
@@ -4210,7 +4239,7 @@ class SlowCounter:
             return self.mao_registers[offset]
         if offset != 0x408 or size != 4:
             raise UnsupportedRegister(f'Unknown slow-counter read {offset:#x}/{size}')
-        return (self.instruction_count() // self.instructions_per_tick) & 0xFFFFFFFF
+        return self.ticks()
 
     def write(self, offset, size, value):
         if self.ssbi_channels.owns(offset):
