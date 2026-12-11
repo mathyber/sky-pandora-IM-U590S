@@ -17,9 +17,11 @@ from .mddi_video import decode_packet, write_png
 from .profiles import PROFILES
 from .mdp_preview import MDP_DISP_UPDATE, capture_frame
 from .bootstrap import S0189128_SHA
-from .run import probe
+from .run import KEY_MATRIX, probe
 from .symbols import SymbolTable, return_addresses
-from .touch_input import SWIPE_MS, TAP_MS, idle_press, queue_tap, read_calibration, screen_to_raw, tap_instructions
+from .touch_input import KEY_MS, SWIPE_MS, TAP_MS, idle_key, idle_press, queue_key, queue_tap, read_calibration, screen_to_raw, tap_instructions
+
+SIDE_KEYS = sorted(KEY_MATRIX)
 
 PANEL = (240, 400)
 SWIPE_MIN_PIXELS = 8  # panel pixels between press and release that make a drag a swipe
@@ -118,6 +120,10 @@ class Viewer:
         self.calibration = None
         self.touch = idle_press() if args.touch else None
         self.snapshot_requests = []  # read live by the probe (tooling option snapshot_requests)
+        # Side keys come with the touch option where the profile seeds the key rows (bank 6).
+        rows = 6 in (PROFILES[args.profile]['options'].get('gpio_input_bits') or {})
+        self.key = idle_key() if args.touch and rows else None
+        self.keys = queue.Queue()
 
         root.title('IM-U590S — эмулятор')
         root.configure(bg='#202028')
@@ -136,6 +142,13 @@ class Viewer:
                        activebackground='#202028').pack(anchor='w', pady=(6, 0))
         tk.Button(left, text='Сохранить снимок', command=self.save_snapshot, bg='#333', fg='#eee',
                   activebackground='#444', activeforeground='#fff', bd=0, padx=8, pady=3).pack(anchor='w', pady=(6, 0))
+        if self.key is not None:
+            row = tk.Frame(left, bg='#202028')
+            row.pack(anchor='w', pady=(6, 0))
+            tk.Label(row, text='Боковые клавиши:', bg='#202028', fg='#ddd').pack(side=tk.LEFT)
+            for code in SIDE_KEYS:
+                tk.Button(row, text=f'{code:#04x}', command=lambda c=code: self.keys.put(c), bg='#333', fg='#eee',
+                          activebackground='#444', activeforeground='#fff', bd=0, padx=6, pady=2).pack(side=tk.LEFT, padx=(4, 0))
         right = tk.Frame(root, bg='#202028')
         right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 10), pady=10)
         self.status = tk.Label(right, text='Загрузка прошивки и символов…', justify=tk.LEFT, anchor='nw',
@@ -216,6 +229,10 @@ class Viewer:
                         (rx, ry), end = self.taps.get_nowait()
                         queue_tap(self.touch, info['instructions'], rx, ry, self.tap_length(end is not None), end)
                         self.events.put(('tap', info['instructions'], rx, ry))
+                if kind == 'tick' and self.key is not None:
+                    while not self.keys.empty():
+                        code = self.keys.get_nowait()
+                        queue_key(self.key, info['instructions'], code, self.key_length())
                 if kind == 'tick':
                     self.events.put(('tick', info['instructions'], info['pc'], info['lr'],
                                      info['video_packet_count'], new))
@@ -231,17 +248,23 @@ class Viewer:
                 tooling['watch_pcs'] = {MDP_DISP_UPDATE: 'mdp_disp_update'}
             if self.touch is not None:
                 options['touch_press'] = self.touch
+            if self.key is not None:
+                options['key_press'] = self.key
             if self.args.fast:
                 tooling['fast'] = True
             tooling['snapshot_requests'] = self.snapshot_requests
             if self.args.resume:
                 tooling['resume_from'] = self.args.resume
-                changes = set(self.args.resume_option_change) | ({'touch_press'} if self.touch is not None else set())
+                changes = set(self.args.resume_option_change) | ({'touch_press', 'key_press'} if self.touch is not None else set())
                 tooling['resume_option_changes'] = tuple(sorted(changes))
             probe(firmware, limit, self.args.seconds or profile['seconds'], profile['ram_regions'], **options,
                   observer=observer, observer_every=self.args.every, **tooling)
         except Exception as error:  # surfaced in the window instead of a silent thread death
             self.events.put(('error', f'{type(error).__name__}: {error}'))
+
+    def key_length(self):
+        scale = PROFILES[self.args.profile]['options'].get('counter_scale') or 128
+        return tap_instructions(KEY_MS, scale)
 
     def tap_length(self, swipe=False):
         """Press length in instructions: --touch-hold, else TAP_MS (swipe SWIPE_MS) of slow-counter time."""

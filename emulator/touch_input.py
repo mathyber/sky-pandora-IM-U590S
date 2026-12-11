@@ -74,3 +74,17 @@ def queue_tap(touch_press, now, rx, ry, hold, end=None):
     else:
         touch_press.update(x2=end[0], y2=end[1])
     touch_press['at'] = now + 1
+
+
+KEY_MS = 150  # side-key press: several HS poll periods
+
+
+def idle_key():
+    """key_press value for a run that waits for key presses queued later with queue_key."""
+    return dict(at=NEVER, release=NEVER + 1, key=0x1E)
+
+
+def queue_key(key_press, now, key, hold):
+    """Mutate a live key_press dict so the probe holds side key `key` from `now` for `hold` instructions."""
+    key_press.update(key=key, release=now + 1 + hold)
+    key_press['at'] = now + 1

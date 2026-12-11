@@ -80,7 +80,8 @@ UI_FASTPATH = dict(
         'function_returns_guarded': {0x7D49F16: (0, 'f0b501252b1c5920000187b050a25449')},
         'nv_dump': 'nv_dump.json',
         'gpio_input_bits': {5: 0, 2: 0, 3: 0x400, 0: 4, 6: 3, 4: 1 << 25},
-        'adie_adc_codes': {1: 0x9B, 9: 0xFF, 15: 0x30},
+        # ch8: earphone remote-key ladder (sys_hs_SenseRemoteKey, table 0x03272A78): >= 0xED = no key.
+        'adie_adc_codes': {1: 0x9B, 8: 0xFF, 9: 0xFF, 15: 0x30},
         'mdp_script_done': True, 'mddi_irq_any_boundary': True, 'mddi_list_delay': 5000,
         # Register-only MDDI lists finish in 200 instructions: disp_off masks INTEN 757 instructions
         # after its last list, and a 5000-instruction completion was never serviced (HS hung).

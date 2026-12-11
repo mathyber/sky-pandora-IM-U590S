@@ -1,5 +1,6 @@
 @echo off
 rem Fast-mode emulator window: ui-fastpath profile, click on the screen = tap, drag = swipe.
+rem Buttons 0x1c, 0x1d, 0x1e under the screen press the side keys (150 ms).
 rem The snapshot button (under the screen) writes analysis\snapshots\*.snap; continue from one with --resume.
 rem Extra arguments go to the viewer, e.g.:  run-fast.bat --resume path\to\snapshot.snap
 cd /d "%~dp0"

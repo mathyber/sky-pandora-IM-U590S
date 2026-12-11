@@ -1592,10 +1592,22 @@ class SecondaryPICRegisters:
         self.gpio_bank6_input = gpio_bank6_input
         self.gpio_bank6_reads = 0
 
+    def bank6_value(self):
+        """Bank 6 IN with the optional side-key matrix model: a pressed key pulls its row bit low
+        while its column (secondary GPIO bank 2 bit) is an output (OE 0x400) driving 0 (OUT 0x408)."""
+        value = self.gpio_bank6_input
+        key = self.__dict__.get('key_down')
+        latches = self.__dict__.get('column_latches')
+        if key is not None and latches is not None:
+            row, column = key
+            if latches.get(0x400, 0) & column and not latches.get(0x408, 0xFFFFFFFF) & column:
+                value &= ~row
+        return value
+
     def read(self, offset, size):
         if offset == self.GPIO_BANK6_IN and size == 4 and self.gpio_bank6_input is not None:
             self.gpio_bank6_reads += 1
-            return self.gpio_bank6_input
+            return self.bank6_value()
         if offset in self.gpio_interrupt.offsets:
             return self.gpio_interrupt.read(offset, size)
         if offset in self.groups.offsets:
