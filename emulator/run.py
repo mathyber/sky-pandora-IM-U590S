@@ -77,7 +77,7 @@ SNAPSHOT_RUN_LOCALS = SNAPSHOT_TOOLING_OPTIONS | {
     'snapshot_state', 'snapshot_fingerprint', 'mmio_ranges', 'mmio_callbacks'}
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None, usb2_capability=None, usb2_controller_reset=False, usb2_host_operational=False, usb2_portsc_status=None, usb_ahb_config=None, usb_phy_interface_control=None, usb_lpm_command_bits=False, uim_no_card=False, uim_status_word=None, i2c_tsc2007_result=None, rf_pdm_control_word=None, rtr6285_registers=None, sleepctl_status=None, mdsp_control=False, mdsp_start_ack=None, mdsp_mailbox_ack=False, nv_dump=None, co_host_status=False, ma_registers=None, adie_adc_codes=None, mdsp_module_ack=False, mdsp_gsm_ready=None, gstmr_count_word=None, pic_raw_status=False, rf_lna_writes=False, rf_rxfe_latches=None, sbi_hw_request=False, adie_registers=None, gstmr_frame_irq=None, mdsp_wcdma_ready=None, gstmr_running=False, wcdma_stmr_running=False, wcdma_dl_latches=None, mdsp_sync_done=False, wcdma_stmr_events=False, mdsp_sync_status_ok=False, mdsp_search_done=None, rf_tx_status=None, function_returns=None, mdp_script_done=False, mddi_irq_any_boundary=False, mddi_list_delay=None, touch_press=None, ma_power_ready=False, ma_intermediate_registers=None, observer=None, observer_every=1_000_000, watch_pcs=None, stop_at_pcs=None, event_log=None, progress_every=None, snapshot_at=None, snapshot_path=None, resume_from=None, resume_option_changes=(), fast=False):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None, usb2_capability=None, usb2_controller_reset=False, usb2_host_operational=False, usb2_portsc_status=None, usb_ahb_config=None, usb_phy_interface_control=None, usb_lpm_command_bits=False, uim_no_card=False, uim_status_word=None, i2c_tsc2007_result=None, rf_pdm_control_word=None, rtr6285_registers=None, sleepctl_status=None, mdsp_control=False, mdsp_start_ack=None, mdsp_mailbox_ack=False, nv_dump=None, co_host_status=False, ma_registers=None, adie_adc_codes=None, mdsp_module_ack=False, mdsp_gsm_ready=None, gstmr_count_word=None, pic_raw_status=False, rf_lna_writes=False, rf_rxfe_latches=None, sbi_hw_request=False, adie_registers=None, gstmr_frame_irq=None, mdsp_wcdma_ready=None, gstmr_running=False, wcdma_stmr_running=False, wcdma_dl_latches=None, mdsp_sync_done=False, wcdma_stmr_events=False, mdsp_sync_status_ok=False, mdsp_search_done=None, rf_tx_status=None, function_returns=None, mdp_script_done=False, mddi_irq_any_boundary=False, mddi_list_delay=None, touch_press=None, ma_power_ready=False, ma_intermediate_registers=None, observer=None, observer_every=1_000_000, watch_pcs=None, stop_at_pcs=None, event_log=None, progress_every=None, snapshot_at=None, snapshot_path=None, resume_from=None, resume_option_changes=(), fast=False, function_returns_guarded=None):
     # Snapshot fingerprint: every option that shapes the guest, not the tooling around the run.
     snapshot_fingerprint = {key: snapshots.canonical(firmware.sha256 if key == 'firmware' else value)
                             for key, value in locals().items() if key not in SNAPSHOT_TOOLING_OPTIONS}
@@ -871,6 +871,17 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         if entry & 1 or not 0 <= value <= 0xFFFFFFFF:
             raise ValueError('function_returns needs even entry addresses and 32-bit return values')
     function_return_hits = {}
+    # {entry: (value, code)}: skip only while the guest code at entry starts with these bytes
+    # (for code loaded into RAM, e.g. SAPP applets, whose address may differ between runs).
+    guarded_returns = {}
+    for entry, (value, code) in dict(function_returns_guarded or {}).items():
+        code = bytes.fromhex(code) if isinstance(code, str) else bytes(code)
+        if entry & 1 or not 0 <= value <= 0xFFFFFFFF or not 4 <= len(code) <= 64:
+            raise ValueError('function_returns_guarded needs even entries, 32-bit values and 4..64 code bytes')
+        if entry in function_returns:
+            raise ValueError(f'{entry:#x} is in both function_returns and function_returns_guarded')
+        guarded_returns[entry] = (value, code)
+    guarded_hits, guarded_mismatches = {}, {}
 
     # Live event log (tooling only, no guest effect): JSON lines flushed as they happen, so a long
     # run can be judged before it ends. watch_pcs: {address: label}; stop_at_pcs: addresses that
@@ -1124,6 +1135,22 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             resume_exception = True
             engine.emu_stop()
             return True
+        if address in guarded_returns:
+            value, code = guarded_returns[address]
+            try:
+                matches = guest_bytes(address, len(code)) == code
+            except (UcError, ValueError):
+                matches = False
+            if matches:
+                guarded_hits[address] = guarded_hits.get(address, 0) + 1
+                lr = engine.reg_read(UC_ARM_REG_LR)
+                engine.reg_write(UC_ARM_REG_R0, value)
+                engine.reg_write(UC_ARM_REG_PC, lr)
+                live('function_return', pc=hex(address), value=value, lr=hex(lr), guarded=True)
+                resume_exception = True
+                engine.emu_stop()
+                return True
+            guarded_mismatches[address] = guarded_mismatches.get(address, 0) + 1
         if address in watch_pcs:
             if observer is not None:
                 observer('watch', dict(pc=address, instructions=report['instructions'],
@@ -1348,7 +1375,7 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
 
     if fast:
         add_direct_block_hook(uc, block)
-        points = set(function_returns) | set(watch_pcs) | set(stop_at_pcs) | {0xF000816C, 0xF0008060}
+        points = set(function_returns) | set(guarded_returns) | set(watch_pcs) | set(stop_at_pcs) | {0xF000816C, 0xF0008060}
         points |= entries
         if nv_override:
             points |= {NV_READ_ITEM, NV_WRITE_ITEM}
@@ -1534,6 +1561,11 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['assumptions'].append(f'UI fast-path shortcut (not a model): function at {entry:#x} is skipped and returns {value:#x} to its caller')
     if function_returns:
         report['function_returns'] = {hex(entry): function_return_hits.get(entry, 0) for entry in function_returns}
+    for entry, (value, code) in guarded_returns.items():
+        report['assumptions'].append(f'UI fast-path shortcut (not a model): function at {entry:#x} is skipped and returns {value:#x} while the code there starts with {code.hex()}')
+    if guarded_returns:
+        report['function_returns_guarded'] = {hex(entry): dict(hits=guarded_hits.get(entry, 0), mismatches=guarded_mismatches.get(entry, 0))
+                                              for entry in guarded_returns}
     if mdsp_sync_status_ok:
         report['assumptions'].append('Experimental mDSP sync status: on completion the DSP writes 0 (accepted; srch_hpq_cmd_post_cb resends otherwise) to the command halfword [[0x059859BC]+0x460]; real status codes unknown')
     if mdsp_search_done is not None:
@@ -1908,6 +1940,7 @@ def main():
     parser.add_argument('--mddi-irq-any-boundary', action='store_true', help='Deliver the MDDI host IRQ at any instruction boundary (default: only at the idle point 0xF000816C)')
     parser.add_argument('--ma-intermediate-reg', action='append', help='Yamaha MA intermediate register INDEX=BYTE (status-port selected, data via +2)')
     parser.add_argument('--ma-power-ready', action='store_true', help='Derive Yamaha MA power-ready Co 0x80 from Co 0x66 (needs --co-reg 0x66=...)')
+    parser.add_argument('--function-returns-guarded', default=None, help='JSON {"0xADDR": [value, "code hex"]}: skip a function only while its code bytes match')
     parser.add_argument('--fast', action='store_true', help='Fast mode: no per-instruction hook; device, timer and IRQ checks at block boundaries (see assumptions)')
     parser.add_argument('--touch-press', default=None, help='Experimental touch as JSON {"at": N, "release": M, "x": X, "y": Y, "z1": Z1, "z2": Z2} (raw 12-bit TSC2007 conversions)')
     parser.add_argument('--mddi-list-delay', type=int, default=None, help='MDDI forward link list completes this many instructions after PRI_PTR (default: at once)')
@@ -1955,6 +1988,7 @@ def main():
                    mddi_list_delay=args.mddi_list_delay,
                    touch_press=None if args.touch_press is None else json.loads(args.touch_press),
                    fast=args.fast,
+                   function_returns_guarded=None if args.function_returns_guarded is None else {int(k, 0): v for k, v in json.loads(args.function_returns_guarded).items()},
                    ma_power_ready=args.ma_power_ready,
                    ma_intermediate_registers=None if args.ma_intermediate_reg is None else {int(a, 0): int(v, 0) for a, v in (item.split('=') for item in args.ma_intermediate_reg)},
                    watch_pcs=None if args.watch_pc is None else dict(

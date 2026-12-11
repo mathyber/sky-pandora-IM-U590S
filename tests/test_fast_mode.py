@@ -46,6 +46,22 @@ class FastModeTest(unittest.TestCase):
         self.assertGreaterEqual(fast['instructions'], 200_000)
         self.assertEqual(strict['instructions'], 200_000)
 
+    def test_guarded_return_fires_only_on_matching_code(self):
+        code = []
+        probe(self.firmware, 3_000_000, 600, self.profile['ram_regions'], **self.profile['options'],
+              fast=True, watch_pcs={REX_WAIT: 'rex_wait'}, stop_at_pcs={REX_WAIT},
+              observer=lambda kind, info: code.append(info['read'](REX_WAIT, 8)) if kind == 'watch' else None,
+              observer_every=10**12)
+        self.assertEqual(len(code), 1)
+        good = probe(self.firmware, 2_300_000, 600, self.profile['ram_regions'], **self.profile['options'],
+                     fast=True, function_returns_guarded={REX_WAIT: (0, code[0].hex())})
+        bad = probe(self.firmware, 2_300_000, 600, self.profile['ram_regions'], **self.profile['options'],
+                    fast=True, function_returns_guarded={REX_WAIT: (0, bytes(8).hex())})
+        self.assertGreater(good['function_returns_guarded'][hex(REX_WAIT)]['hits'], 0)
+        self.assertEqual(good['function_returns_guarded'][hex(REX_WAIT)]['mismatches'], 0)
+        self.assertEqual(bad['function_returns_guarded'][hex(REX_WAIT)]['hits'], 0)
+        self.assertGreater(bad['function_returns_guarded'][hex(REX_WAIT)]['mismatches'], 0)
+
     def test_service_interval_is_one_timer_tick(self):
         self.assertEqual(FAST_SERVICE, 128)
 
