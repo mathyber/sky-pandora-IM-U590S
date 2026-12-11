@@ -100,3 +100,9 @@ USB-ядре ([PORTSC](USB_PORTSC_STATUS_RU.md)).
 
 Пример (снимок с экраном USIM):
 `python -m emulator.viewer --profile ui-fastpath --fast --touch --resume SNAP --resume-option-change …`
+
+Быстрый запуск: `run-fast.bat` в корне репозитория (двойной щелчок или из
+терминала) — профиль `ui-fastpath`, `--fast`, `--touch`, бюджет 4 млрд
+инструкций и сутки времени; лишние аргументы уходят окну, например
+`run-fast.bat --resume путь\к\снимку.snap`. С нуля экран USIM появляется
+примерно через 5,5 минуты (272M инструкций до первого кадра, 360M за 338 с).

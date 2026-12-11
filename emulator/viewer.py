@@ -211,7 +211,7 @@ class Viewer:
                 tooling['resume_from'] = self.args.resume
                 changes = set(self.args.resume_option_change) | ({'touch_press'} if self.touch is not None else set())
                 tooling['resume_option_changes'] = tuple(sorted(changes))
-            probe(firmware, limit, profile['seconds'], profile['ram_regions'], **options,
+            probe(firmware, limit, self.args.seconds or profile['seconds'], profile['ram_regions'], **options,
                   observer=observer, observer_every=self.args.every, **tooling)
         except Exception as error:  # surfaced in the window instead of a silent thread death
             self.events.put(('error', f'{type(error).__name__}: {error}'))
@@ -310,6 +310,7 @@ def main():
     parser.add_argument('--resume', type=Path, default=None, help='Resume a trusted local probe snapshot')
     parser.add_argument('--resume-option-change', action='append', default=[],
                         help='Allow a named option to differ from the snapshot (repeatable)')
+    parser.add_argument('--seconds', type=int, default=None, help='Override the profile wall-clock budget')
     parser.add_argument('--every', type=int, default=500_000, help='Window update period in guest instructions')
     parser.add_argument('--nv-dump', type=Path, default=None,
                         help='Experimental: answer NV reads from a phone dump (tools/nv_dump.py)')
