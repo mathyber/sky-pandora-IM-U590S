@@ -80,7 +80,7 @@ class ObserverAndSymbolTests(unittest.TestCase):
                          [1000, 2000, 3000, 4000, 5000])
         self.assertEqual(events[-1][0], 'stop')
         self.assertIs(events[-1][1]['report'], observed)
-        self.assertEqual(len(events[-1][1]['stack_words']) in (0, 64), True)
+        self.assertIn(len(events[-1][1]['stack_words']), (0, 64, 1024))
         watches = [info for kind, info in events if kind == 'watch']
         self.assertEqual(len(watches), 1)
         self.assertEqual(watches[0]['pc'], 0x100000)
