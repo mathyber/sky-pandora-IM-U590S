@@ -52,7 +52,7 @@ def idle_press():
     return dict(at=NEVER, release=NEVER + 1, x=0, y=0, **TAP_PRESSURE)
 
 
-TAP_MS = 150  # long enough for the TSC driver's timer-driven pen polling
+TAP_MS = 80  # pen polling sees it; under the ~100 ms after which the UI reports a hold (0x4B)
 
 
 def tap_instructions(ms, instructions_per_tick=128):

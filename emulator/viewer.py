@@ -244,7 +244,7 @@ class Viewer:
             self.events.put(('error', f'{type(error).__name__}: {error}'))
 
     def tap_length(self, swipe=False):
-        """Press length in instructions: --touch-hold, else 150 ms (swipe 300 ms) of slow-counter time."""
+        """Press length in instructions: --touch-hold, else TAP_MS (swipe SWIPE_MS) of slow-counter time."""
         if self.args.touch_hold is not None and not swipe:
             return self.args.touch_hold
         scale = PROFILES[self.args.profile]['options'].get('counter_scale') or 128
