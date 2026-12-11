@@ -22,7 +22,7 @@ from .symbols import SymbolTable, return_addresses
 from .touch_input import KEY_MS, SWIPE_MS, TAP_MS, idle_key, idle_power, idle_press, queue_key, queue_power, queue_tap, read_calibration, screen_to_raw, tap_instructions
 
 SIDE_KEYS = sorted(KEY_MATRIX)
-KEY_NAMES = {0x1E: 'камера'}  # named by the user from the phone body; others not yet known
+KEY_NAMES = {0x1C: 'вверх', 0x1D: 'вниз', 0x1E: 'камера'}  # side keys, named by the phone owner
 
 PANEL = (240, 400)
 SWIPE_MIN_PIXELS = 8  # panel pixels between press and release that make a drag a swipe
