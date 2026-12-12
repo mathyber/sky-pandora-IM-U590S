@@ -4,9 +4,7 @@
 //! Probe card (option `--uim-card`, off by default; docs/UIM_CARD_PROBE_RU.md). The block is the
 //! legacy MSM UART at 0x80004100 (docs/UIM_NO_CARD_RU.md): SR +0x108, RF/TF +0x10C, CR +0x110.
 //! Model: after a mode reset (CR 0xC0) the next RX enable (CR bit 0) puts an ATR into the RX FIFO.
-//! Bytes written to TF are T=0 command headers; each header is logged and answered with
-//! SW 6A 82 (file not found) without asking for data. The card is invented: no real subscriber
-//! data, no authentication.
+//! Bytes written to TF go to the invented UICC in uicc.rs (T=0); every command is logged.
 use super::{Windows, R, W_SBI};
 use crate::bail;
 
@@ -21,8 +19,8 @@ pub struct Uim {
     /// ATR is sent at the next RX enable (armed by a mode reset).
     atr_armed: bool,
     rx: Vec<u8>,
-    /// Bytes of the T=0 header being received.
-    header: Vec<u8>,
+    /// The card behind the UART (files and T=0 state).
+    uicc: Card,
     /// Command log ("ATR ...", "APDU ...").
     pub log: Vec<String>,
     /// IMR (+0x114 write) and RX watermark (+0x120).
@@ -55,7 +53,7 @@ impl Uim {
         self.card && self.isr() & self.imr != 0
     }
     pub fn new() -> Self {
-        Uim { writes: 0, status_reads: 0, card: false, atr_armed: false, rx: Vec::new(), header: Vec::new(), log: Vec::new(), imr: 0, rfwr: 0 }
+        Uim { writes: 0, status_reads: 0, card: false, atr_armed: false, rx: Vec::new(), uicc: Card::new(), log: Vec::new(), imr: 0, rfwr: 0 }
     }
     fn note(&mut self, text: String) {
         eprintln!("uim: {text}");
@@ -100,6 +98,9 @@ impl Uim {
             bail!("Unknown UIM initialization write {off:#x}/{size}");
         }
         self.writes += 1;
+        if self.card && std::env::var_os("SKYEMU_UIM_TRACE").is_some() {
+            eprintln!("uim write {off:#x} = {value:#x}");
+        }
         if self.card {
             match off {
                 Self::CR => self.command(value),
@@ -115,7 +116,7 @@ impl Uim {
             0xC0 => {
                 self.atr_armed = true;
                 self.rx.clear();
-                self.header.clear();
+                self.uicc.reset();
             }
             0x10 if !self.atr_armed => self.rx.clear(),
             _ => {}
@@ -127,35 +128,19 @@ impl Uim {
             self.note(format!("ATR {}", hex(&PROBE_ATR)));
         }
     }
-    /// One byte from the terminal: collect a T=0 header, answer 6A 82.
+    /// One byte from the terminal to the card.
     fn transmit(&mut self, byte: u8) {
         // Assumption: single-wire I/O line, the UART receives its own byte back (echo).
         self.rx.push(byte);
-        self.header.push(byte);
-        if self.header.len() == 5 {
-            let (ins, p3) = (self.header[1], self.header[4]);
-            if Self::sends_data(ins) && p3 > 0 {
-                // Procedure byte = INS: send all P3 data bytes.
-                self.rx.push(ins);
-                return;
-            }
-            let h = std::mem::take(&mut self.header);
-            self.note(format!("APDU {} -> 6A 82", hex(&h)));
-            self.rx.extend_from_slice(&[0x6A, 0x82]);
-        } else if self.header.len() > 5 && self.header.len() == 5 + self.header[4] as usize {
-            let h = std::mem::take(&mut self.header);
-            self.note(format!("APDU {} | {} -> 6A 82", hex(&h[..5]), hex(&h[5..])));
-            self.rx.extend_from_slice(&[0x6A, 0x82]);
+        let mut lines = Vec::new();
+        let reply = self.uicc.receive(byte, &mut lines);
+        self.rx.extend(reply);
+        for line in lines {
+            self.note(line);
         }
     }
-    /// T=0 commands whose P3 bytes go to the card (ISO 7816-4 / TS 102 221 case 3 and 4).
-    fn sends_data(ins: u8) -> bool {
-        matches!(ins, 0xA4 | 0xD6 | 0xDC | 0xE2 | 0x20 | 0x24 | 0x26 | 0x28 | 0x2C | 0x88 | 0xC2 | 0x32 | 0x70 | 0x14 | 0x10 | 0xAA | 0xA2)
-    }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")
-}
+use super::uicc::{hex, Card};
 
-crate::snap_struct!(Uim { writes, status_reads, card, atr_armed, rx, header, log, imr, rfwr });
+crate::snap_struct!(Uim { writes, status_reads, card, atr_armed, rx, uicc, log, imr, rfwr });

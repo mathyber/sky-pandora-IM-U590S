@@ -1162,6 +1162,10 @@ impl Machine {
                 if !(*m).resume && (*m).stop == "instruction_budget" {
                     (*m).resume = true;
                 }
+            } else if !(*m).resume && (*m).stop == "instruction_budget" {
+                // A redirect at a batch boundary (NV read override writes PC without emu_stop):
+                // continue at the new PC; failures change `stop` and still end the run.
+                (*m).resume = true;
             }
             if !(*m).resume {
                 return false;
