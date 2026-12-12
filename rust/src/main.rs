@@ -1,4 +1,4 @@
-//! skyemu: Rust port of the IM-U590S research emulator. The Python emulator in ../emulator stays
+﻿//! skyemu: Rust port of the IM-U590S research emulator. The Python emulator in ../emulator stays
 //! the reference; every model here must reproduce its device-access trace.
 
 #![allow(dead_code)]
@@ -65,6 +65,9 @@ struct Options {
     headless: bool,
     scale: i32,
     realtime: bool,
+    turbo: bool,
+    taps: Vec<(u64, i32, i32)>,
+    png: Option<PathBuf>,
 }
 
 fn build_machine(o: &Options, quiet: bool) -> Result<Box<machine::Machine>, String> {
@@ -91,6 +94,7 @@ fn build_machine(o: &Options, quiet: bool) -> Result<Box<machine::Machine>, Stri
     if let Some(t) = &o.trace {
         m.trace = Some(std::io::BufWriter::new(std::fs::File::create(t).map_err(|e| e.to_string())?));
     }
+    m.turbo = o.turbo;
     m.attach()?;
     if let Ok(pc) = std::env::var("SKYEMU_DEBUG_PC") {
         let pc = u32::from_str_radix(pc.trim_start_matches("0x"), 16).map_err(|e| e.to_string())?;
@@ -107,16 +111,45 @@ fn build_machine(o: &Options, quiet: bool) -> Result<Box<machine::Machine>, Stri
 
 fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
     let mut m = build_machine(o, false)?;
+    let shared = gui::new_shared();
+    let watch_shared = shared.clone();
+    m.on_watch = Some(Box::new(move |e: &Engine, _now| {
+        if gui::capture_frame(e, &watch_shared).is_err() {
+            watch_shared.lock().unwrap().frame_errors += 1;
+        }
+    }));
+    let mut taps = o.taps.clone();
+    taps.sort();
     let started = std::time::Instant::now();
     let ptr: *mut machine::Machine = &mut *m;
     let step = 50_000_000;
     loop {
-        let target = unsafe { (*ptr).now } / step * step + step;
+        let now = unsafe { (*ptr).now };
+        let mut target = now / step * step + step;
+        if let Some(t) = taps.first() {
+            target = target.min(t.0.max(now + 1));
+        }
         let going = unsafe { machine::Machine::run_until(ptr, target) };
-        let m = unsafe { &*ptr };
-        let s = started.elapsed().as_secs_f64();
-        println!("{:>12} instr  {:7.1}s  {:6.1} M/s  irq {}  exc {:?}  halt-skip {}/{}  frames {}",
-                 m.now, s, m.now as f64 / s / 1e6, m.irq_entries, m.exceptions, m.halt_skips, m.halt_skipped, m.watch_hits);
+        let m = unsafe { &mut *ptr };
+        while let Some(&(at, x, y)) = taps.first() {
+            if m.now < at {
+                break;
+            }
+            taps.remove(0);
+            match gui::read_calibration(&m.e) {
+                Some(c) => {
+                    let raw = gui::screen_to_raw(&c, x, y);
+                    println!("tap ({x}, {y}) -> raw {raw:?} at {}", m.now);
+                    gui::apply_input(m, gui::Input::Tap(raw, gui::End::None));
+                }
+                None => println!("tap ({x}, {y}) skipped: no calibration yet at {}", m.now),
+            }
+        }
+        if m.now % step < target % step || !going || m.now >= target && target % step == 0 {
+            let s = started.elapsed().as_secs_f64();
+            println!("{:>12} instr  {:7.1}s  {:6.1} M/s  irq {}  exc {:?}  halt-skip {}/{}  frames {}",
+                     m.now, s, m.now as f64 / s / 1e6, m.irq_entries, m.exceptions, m.halt_skips, m.halt_skipped, m.watch_hits);
+        }
         if !going {
             break;
         }
@@ -127,13 +160,18 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
         t.flush()?;
     }
     println!("stop {} {}", m.stop, m.stop_detail.clone().unwrap_or_default());
+    if let Some(png) = &o.png {
+        let s = shared.lock().unwrap();
+        gui::write_png(png, gui::PANEL.0, gui::PANEL.1, &s.frame)?;
+        println!("frame -> {} ({} frames, {} errors)", png.display(), s.frames, s.frame_errors);
+    }
     Ok(())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut o = Options { limit: 4_000_000_000, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: 2, realtime: true };
+    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: 2, realtime: true, turbo: false, taps: Vec::new(), png: None };
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -143,6 +181,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--no-nv" => o.nv = None,
             "--no-realtime" => o.realtime = false,
             "--headless" => o.headless = true,
+            "--turbo" => o.turbo = true,
+            "--exact" => o.turbo = false,
+            "--png" => { o.png = Some(PathBuf::from(&args[i + 1])); i += 1; }
+            "--tap" => {
+                let f: Vec<u64> = args[i + 1].split(':').map(|v| v.replace('_', "").parse().unwrap_or(0)).collect();
+                o.taps.push((f[0], f[1] as i32, f[2] as i32));
+                i += 1;
+            }
             a => { o.limit = a.replace('_', "").parse().map_err(|_| format!("bad argument {a}"))?; o.headless = true; }
         }
         i += 1;
@@ -150,10 +196,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if o.headless {
         return headless(&o);
     }
+    if !args.iter().any(|a| a == "--exact") {
+        o.turbo = true;
+    }
     let shared = gui::new_shared();
     let worker_shared = shared.clone();
     let realtime = o.realtime;
-    let options = Options { trace: o.trace.clone(), nv: o.nv.clone(), ..o };
+    let options = Options { trace: o.trace.clone(), nv: o.nv.clone(), taps: Vec::new(), png: None, ..o };
     std::thread::spawn(move || gui::emulator_thread(worker_shared, move || build_machine(&options, true), realtime));
     gui::run_window(shared, o.scale);
     Ok(())

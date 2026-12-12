@@ -72,6 +72,20 @@ const DIAGNOSTIC_POINTS: [u32; 14] = [
     0x00239CBC, 0x0023A20E, 0x00239CD6, 0x00F3B5F2, 0x00F3B6E0, 0x027EC380,
 ];
 
+/// Every PC the site guards compare (attach_device, usb.rs, dsp.rs, LNA reads). In turbo mode
+/// an empty code hook sits on each, so Unicorn syncs PC/registers there for the MMIO callback.
+const GUARD_SITES: [u32; 75] = [
+    0xE82CC2, 0xE82CB8, 0xF00130D4, 0xF0013160, 0xE82722, 0xFC2176, 0x18105CC, 0x245F27E, 0x245F3EC,
+    0x219D78, 0x2EE94D8, 0xFC240A, 0xFC1F2E, 0xFC2124, 0xFC2162, 0xFC23FE, 0x56DD56, 0x56DD68, 0xFC2120,
+    0x2DE7578, 0x56C72A, 0x180F29A, 0x01E3C42C, 0x01E3C4D4, 0x14EAE32, 0x14EAE86, 0x1E4182A, 0x1E41950,
+    0x14EAD7E, 0x14EAD84, 0x1E41B98, 0x0220E8B2, 0x0123A2C6, 0x0123A2D8, 0x2EE94D6, 0x56DD5A, 0x56DD6A,
+    0x180F3F0, 0x01E3C91E, 0x01E3C92C, 0x180F2A0, 0x01E3C42E, 0x01E3C4D6, 0x1E41B94, 0x1E41B4E, 0x1E4179A,
+    0x1E417AC, 0x1E41922, 0x1E4196C, 0x1E418BE, 0x1E41906, 0x01B086D6, 0x01B0870C, 0x01B0873A, 0x01B08760,
+    0x01B08788, 0x01B0871E, 0x01B086B6, 0x01B086C6, 0x01B0873E, 0x01B08764, 0x01B0878E, 0x0183071E,
+    0x01830724, 0xC030EA, 0x8E503E, 0xC0310C, 0x0212ACC6, 0x0212AF14, 0x0212AF36, 0x01B086FE, 0x018D34B0,
+    0x012340DC, 0x024D01E4, 0x02DE71BC,
+];
+
 /// touch_press: a tap (path empty) or a drag along `path` (first point = (x, y)).
 #[derive(Clone, Debug)]
 pub struct TouchPress {
@@ -209,6 +223,9 @@ pub struct Machine {
     // run state
     block_counts: HashMap<(u32, u32), u32>,
     service_due: u64,
+    /// Turbo (not trace-equivalent): no Unicorn instruction count, the block hook ends a batch.
+    pub turbo: bool,
+    batch_end: u64,
     points: BTreeSet<u32>,
     entries: BTreeSet<u32>,
     gstmr_next_at: u64,
@@ -328,6 +345,8 @@ impl Machine {
             cookies: Vec::new(),
             block_counts: HashMap::new(),
             service_due: 0,
+            turbo: false,
+            batch_end: 0,
             points,
             entries,
             gstmr_next_at: GSTMR_PERIOD,
@@ -395,6 +414,11 @@ impl Machine {
             self.e.hook_raw(uc::UC_HOOK_BLOCK, on_block as *mut c_void, me as *mut c_void, 1, 0).map_err(|e| e.to_string())?;
             for site in self.points.clone() {
                 self.e.hook_raw(uc::UC_HOOK_CODE, on_point as *mut c_void, me as *mut c_void, site as u64, site as u64).map_err(|e| e.to_string())?;
+            }
+            if self.turbo {
+                for site in GUARD_SITES.iter().filter(|s| !self.points.contains(s)) {
+                    self.e.hook_raw(uc::UC_HOOK_CODE, on_sync as *mut c_void, me as *mut c_void, *site as u64, *site as u64).map_err(|e| e.to_string())?;
+                }
             }
             self.e.hook_raw(uc::UC_HOOK_MEM_INVALID, on_invalid as *mut c_void, me as *mut c_void, 1, 0).map_err(|e| e.to_string())?;
             self.e.hook_raw(uc::UC_HOOK_INTR, on_interrupt as *mut c_void, me as *mut c_void, 1, 0).map_err(|e| e.to_string())?;
@@ -975,6 +999,9 @@ impl Machine {
             trace!(self, ("{} B {:#010x} {} {}\n", self.now, address, size, count));
         }
         self.now += count as u64;
+        if self.turbo && self.now >= self.batch_end {
+            self.e.stop();
+        }
     }
 
     fn point(&mut self, address: u32) {
@@ -1051,7 +1078,9 @@ impl Machine {
                 if (*m).trace_blocks {
                     trace!((*m), ("{} S {:#010x} {}\n", (*m).now, begin, batch));
                 }
-                let result = Engine::from_raw(raw).start(begin, batch as usize);
+                (*m).batch_end = (*m).now + batch;
+                let count = if (*m).turbo { 0 } else { batch as usize };
+                let result = Engine::from_raw(raw).start(begin, count);
                 if let Err(error) = result {
                     if !(error.0 == uc::UC_ERR_INSN_INVALID && (*m).undefined_trap()) {
                         (*m).stop_detail.get_or_insert(error.to_string());
@@ -1115,6 +1144,8 @@ extern "C" fn on_point(_uc: *mut UcEngine, address: u64, _size: u32, user: *mut 
     let m = unsafe { &mut *(user as *mut Machine) };
     m.point(address as u32);
 }
+
+extern "C" fn on_sync(_uc: *mut UcEngine, _address: u64, _size: u32, _user: *mut c_void) {}
 
 extern "C" fn on_interrupt(_uc: *mut UcEngine, number: u32, user: *mut c_void) {
     let m = unsafe { &mut *(user as *mut Machine) };
