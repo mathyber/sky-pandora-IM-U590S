@@ -10,7 +10,15 @@ pub struct ByteRegs {
     pub pwr_model: bool,
     pub pwr_down: bool,
     pub pwr_pending: u32,
+    /// Host-time RTC (PMIC only, off in exact mode): seconds counter = offset + guest seconds.
+    /// None keeps the reference model (registers 0x26..0x29 read as stored, 0 after reset).
+    pub rtc_offset: Option<u32>,
+    /// Guest seconds at the current access (set by the slow counter before each SSBI access).
+    pub rtc_seconds: u32,
 }
+/// PMIC RTC seconds counter, most significant byte first (pm_hal_rtc_read_from_shadow_into).
+const RTC_FIRST: u32 = 0x26;
+const RTC_LAST: u32 = 0x29;
 const PWR_MASTER: u32 = 0x30;
 const PWR_STATUS: u32 = 0x33;
 const PWR_MASK: u32 = 0x3A;
@@ -27,7 +35,7 @@ impl ByteRegs {
         for (a, v) in initial {
             values.insert(*a, *v);
         }
-        ByteRegs { name, values, pwr_model: false, pwr_down: false, pwr_pending: 0 }
+        ByteRegs { name, values, pwr_model: false, pwr_down: false, pwr_pending: 0, rtc_offset: None, rtc_seconds: 0 }
     }
     pub fn power_key(&mut self, pressed: bool) {
         if self.pwr_down != pressed {
@@ -38,8 +46,14 @@ impl ByteRegs {
     pub fn irq_asserted(&self) -> bool {
         self.pwr_model && self.pwr_pending & !self.values.get(&PWR_MASK).copied().unwrap_or(0xFF) != 0
     }
+    fn rtc_value(&self) -> Option<u32> {
+        self.rtc_offset.map(|o| o.wrapping_add(self.rtc_seconds))
+    }
     fn modeled_value(&self, a: u32) -> u32 {
         let v = self.values[&a];
+        if let (Some(t), RTC_FIRST..=RTC_LAST) = (self.rtc_value(), a) {
+            return (t >> (8 * (RTC_LAST - a))) & 0xFF;
+        }
         if !self.pwr_model {
             return v;
         }
@@ -57,6 +71,12 @@ impl ByteRegs {
         Ok(self.modeled_value(a))
     }
     pub fn write(&mut self, _slave: u32, a: u32, value: u32) {
+        if let (Some(t), RTC_FIRST..=RTC_LAST) = (self.rtc_value(), a) {
+            // Setting the clock from the phone: replace that byte of the running counter.
+            let shift = 8 * (RTC_LAST - a);
+            let t = (t & !(0xFF << shift)) | ((value & 0xFF) << shift);
+            self.rtc_offset = Some(t.wrapping_sub(self.rtc_seconds));
+        }
         if self.pwr_model && a == PWR_STATUS {
             self.pwr_pending &= !value;
         }
@@ -219,8 +239,13 @@ impl SlowCounter {
         }
         ticks * self.instructions_per_tick - now % self.instructions_per_tick
     }
+    /// Guest seconds for the host-time RTC: slow-clock ticks at 32768 Hz.
+    fn sync_rtc(&mut self, now: u64) {
+        self.ssbi.pmic.rtc_seconds = (now / self.instructions_per_tick / 32768) as u32;
+    }
     pub fn read(&mut self, off: u32, size: u32, now: u64, discarded_channel: bool, busy_poll: bool) -> R<u32> {
         if SsbiChannels::owns(off) || discarded_channel || busy_poll {
+            self.sync_rtc(now);
             return self.ssbi.read(off, size, discarded_channel, busy_poll);
         }
         if off == 0x4C0 {
@@ -248,6 +273,7 @@ impl SlowCounter {
     }
     pub fn write(&mut self, off: u32, size: u32, value: u32, now: u64) -> R<()> {
         if SsbiChannels::owns(off) {
+            self.sync_rtc(now);
             return self.ssbi.write(off, size, value);
         }
         if off == 0x4C4 {
@@ -292,7 +318,7 @@ impl SlowCounter {
     }
 }
 
-crate::snap_struct!(ByteRegs { values, pwr_model, pwr_down, pwr_pending; skip name });
+crate::snap_struct!(ByteRegs { values, pwr_model, pwr_down, pwr_pending, rtc_offset, rtc_seconds; skip name });
 crate::snap_struct!(Adie { regs, adc_codes });
 crate::snap_struct!(SsbiChannels { pmic, adie, control, done_pending, read_data });
 crate::snap_struct!(TimerCompare { value, last_write_counter, status_pending, armed });

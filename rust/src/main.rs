@@ -81,6 +81,41 @@ struct Options {
     /// Window: start from reset even when the snapshot file exists.
     boot: bool,
     save_at: Option<u64>,
+    /// PMIC RTC from the host clock (window default; headless --host-time; never with --exact).
+    host_time: bool,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct SystemTime {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    milliseconds: u16,
+}
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetLocalTime(time: *mut SystemTime);
+}
+
+/// RTC value that makes the phone show the host's local time. The firmware reads the PMIC
+/// seconds counter from the GPS epoch (1980-01-06 00:00) and shows it at UTC+9: with the counter
+/// at 0 the home screen reads 01/06 09:00. So: local wall time - 9 h - GPS epoch.
+fn host_rtc_seconds() -> u32 {
+    let mut t = SystemTime::default();
+    unsafe { GetLocalTime(&mut t) };
+    // Days from 1970-01-01 (proleptic Gregorian, H. Hinnant's days_from_civil).
+    let (y, m, d) = (t.year as i64 - if t.month <= 2 { 1 } else { 0 }, t.month as i64, t.day as i64);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    let local = days * 86_400 + t.hour as i64 * 3600 + t.minute as i64 * 60 + t.second as i64;
+    (local - 9 * 3600 - 315_964_800).max(0) as u32
 }
 
 fn build_machine(o: &Options, quiet: bool) -> Result<Box<machine::Machine>, String> {
@@ -111,6 +146,9 @@ fn build_machine(o: &Options, quiet: bool) -> Result<Box<machine::Machine>, Stri
     if o.uim_card {
         m.insert_probe_card();
     }
+    if o.host_time && o.turbo {
+        m.set_rtc(host_rtc_seconds());
+    }
     m.attach()?;
     // SKYEMU_DEBUG_PC=addr[,addr...]: print registers (and ASCII strings they point at) there.
     if let Ok(list) = std::env::var("SKYEMU_DEBUG_PC") {
@@ -131,6 +169,17 @@ fn build_machine(o: &Options, quiet: bool) -> Result<Box<machine::Machine>, Stri
         for pc in list.split(',') {
             let pc = u32::from_str_radix(pc.trim().trim_start_matches("0x"), 16).map_err(|e| e.to_string())?;
             unsafe { m.e.hook_raw(uc::UC_HOOK_CODE, dbg as *mut std::ffi::c_void, std::ptr::null_mut(), pc as u64, pc as u64).map_err(|e| e.to_string())?; }
+        }
+    }
+    // SKYEMU_WATCH=addr[,addr...]: print pc, lr and the value of guest writes there.
+    if let Ok(list) = std::env::var("SKYEMU_WATCH") {
+        extern "C" fn watch(uc: *mut uc::UcEngine, _kind: i32, address: u64, size: i32, value: i64, _user: *mut std::ffi::c_void) {
+            let e = Engine::from_raw(uc);
+            eprintln!("watch write {address:#x}/{size} = {value:#x} pc={:#x} lr={:#x}", e.reg(uc::REG_PC), e.reg(uc::REG_LR));
+        }
+        for a in list.split(',') {
+            let a = u32::from_str_radix(a.trim().trim_start_matches("0x"), 16).map_err(|e| e.to_string())?;
+            unsafe { m.e.hook_raw(uc::UC_HOOK_MEM_WRITE, watch as *mut std::ffi::c_void, std::ptr::null_mut(), a as u64, a as u64).map_err(|e| e.to_string())?; }
         }
     }
     m.e.set_reg(uc::REG_CPSR, 0xD3);
@@ -241,7 +290,7 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), power: Vec::new(), dumps: Vec::new(), uim_card: false, png: None,
+    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), power: Vec::new(), dumps: Vec::new(), uim_card: false, host_time: false, png: None,
                          snapshot: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("snapshots").join("quick.snap"), load: false, boot: false, save_at: None };
     let mut i = 1;
     while i < args.len() {
@@ -260,6 +309,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--save-at" => { o.save_at = Some(args[i + 1].replace('_', "").parse()?); i += 1; }
             "--png" => { o.png = Some(PathBuf::from(&args[i + 1])); i += 1; }
             "--uim-card" => o.uim_card = true,
+            "--host-time" => o.host_time = true,
+            "--no-host-time" => o.host_time = false,
             "--dump" => {
                 let f: Vec<u32> = args[i + 1].split(':').map(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).unwrap_or(0)).collect();
                 o.dumps.push((f[0], f[1]));
@@ -284,6 +335,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if !args.iter().any(|a| a == "--exact") {
         o.turbo = true;
+    }
+    if !args.iter().any(|a| a == "--no-host-time") {
+        o.host_time = true;
     }
     // A panic in the window procedure aborts the process: keep its message in a log file.
     std::panic::set_hook(Box::new(|info| {

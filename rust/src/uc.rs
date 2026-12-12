@@ -18,6 +18,7 @@ pub const UC_HOOK_INTR: i32 = 1;
 pub const UC_HOOK_CODE: i32 = 4;
 pub const UC_HOOK_BLOCK: i32 = 8;
 pub const UC_HOOK_MEM_INVALID: i32 = 1008;
+pub const UC_HOOK_MEM_WRITE: i32 = 1 << 11;
 pub const UC_CTL_CPU_MODEL: u32 = 7;
 pub const UC_CTL_IO_WRITE: u32 = 1;
 pub const UC_CPU_ARM_926: i32 = 0;

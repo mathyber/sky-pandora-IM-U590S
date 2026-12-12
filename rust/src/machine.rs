@@ -64,6 +64,13 @@ const DISP_ON: u32 = 0x0023_9330;
 const DISP_OFF: u32 = 0x0023_9522;
 /// assert_confirm_msg (analysis/symbols.txt): r0 is "ASSERT:file line[function]"; the firmware then resets.
 const ASSERT_CONFIRM_MSG: u32 = 0x024D_01E4;
+/// PAL_tmr_GetLocalTime after it read TIME_ZONE ([sp+4], hours) and USER_TIME_SET ([sp]):
+/// local = clock + TIME_ZONE * 3600 unless the user set the time. Normally the network supplies
+/// TIME_ZONE; there is none, so with the host clock the zone is +9 h, the same zone the
+/// Flash home widget takes from MCC 450. The site's bytes are checked before each use.
+const LOCAL_TIME_ZONE_SITE: u32 = 0x0185_9B42;
+const LOCAL_TIME_ZONE_BYTES: [u8; 4] = [0x00, 0x98, 0x00, 0x28]; // ldr r0, [sp]; cmp r0, #0
+const KOREA_TIME_ZONE: u32 = 9;
 /// tsc_get_hold_state byte (UI_FASTPATH_RU.md): 1 while touch is locked (Hold) after the timeout.
 pub const TOUCH_HOLD_STATE: u32 = 0x068E_A14D;
 pub const FAST_BATCH: u64 = 10_000;
@@ -470,6 +477,9 @@ impl Machine {
             // Flag-only hooks: no service() call, so the exact trace is unchanged.
             for site in [DISP_ON, DISP_OFF] {
                 self.e.hook_raw(uc::UC_HOOK_CODE, on_display as *mut c_void, me as *mut c_void, site as u64, site as u64).map_err(|e| e.to_string())?;
+            }
+            if self.counter.ssbi.pmic.rtc_offset.is_some() {
+                self.e.hook_raw(uc::UC_HOOK_CODE, on_local_time_zone as *mut c_void, me as *mut c_void, LOCAL_TIME_ZONE_SITE as u64, LOCAL_TIME_ZONE_SITE as u64).map_err(|e| e.to_string())?;
             }
             self.e.hook_raw(uc::UC_HOOK_CODE, on_assert as *mut c_void, me as *mut c_void, ASSERT_CONFIRM_MSG as u64, ASSERT_CONFIRM_MSG as u64).map_err(|e| e.to_string())?;
             self.e.hook_raw(uc::UC_HOOK_MEM_INVALID, on_invalid as *mut c_void, me as *mut c_void, 1, 0).map_err(|e| e.to_string())?;
@@ -1178,7 +1188,7 @@ impl Machine {
 
 // ------------------------------------------------------------------ snapshots
 
-const SNAP_MAGIC: &[u8; 8] = b"SKYSNAP5";
+const SNAP_MAGIC: &[u8; 8] = b"SKYSNAP6";
 /// Banked register sets: sys (= usr), fiq, irq, svc, abt, und.
 const CPU_MODES: [u32; 6] = [0x1F, 0x11, 0x12, 0x13, 0x17, 0x1B];
 /// ARM926 CP15 state (crn, crm, opc1, opc2): TTBR, DACR, DFSR, IFSR, FAR, FCSEIDR, CONTEXTIDR;
@@ -1207,6 +1217,12 @@ fn firmware_tag(fw: &Firmware) -> u64 {
 
 impl Machine {
     /// Insert the UIM probe card (`--uim-card`, docs/UIM_CARD_PROBE_RU.md).
+    /// Start the PMIC RTC at `seconds` (GPS-epoch seconds as the firmware reads them).
+    pub fn set_rtc(&mut self, seconds: u32) {
+        let pmic = &mut self.counter.ssbi.pmic;
+        pmic.rtc_offset = Some(seconds);
+        pmic.values.insert(0x25, 0x80); // hypothesis: RTC_CTRL bit 7 = RTC running across power-off
+    }
     pub fn insert_probe_card(&mut self) {
         self.uim.card = true;
     }
@@ -1460,6 +1476,21 @@ extern "C" fn on_assert(_uc: *mut UcEngine, _address: u64, _size: u32, user: *mu
     let m = unsafe { &mut *(user as *mut Machine) };
     let text = Mem(&m.e).read_virt(m.e.reg(uc::REG_R0), 120).ok().map(|raw| raw.iter().take_while(|b| **b != 0).map(|b| *b as char).collect::<String>());
     m.guest_assert = Some(text.unwrap_or_else(|| "?".into()));
+}
+
+extern "C" fn on_local_time_zone(_uc: *mut UcEngine, address: u64, _size: u32, user: *mut c_void) {
+    let m = unsafe { &mut *(user as *mut Machine) };
+    if Mem(&m.e).read_virt(address as u32, 4).ok().as_deref() != Some(&LOCAL_TIME_ZONE_BYTES[..]) {
+        return;
+    }
+    let sp = m.e.reg(uc::REG_SP);
+    let Ok(raw) = Mem(&m.e).read_virt(sp, 8) else { return };
+    let (user_set, zone) = (u32::from_le_bytes(raw[0..4].try_into().unwrap()), u32::from_le_bytes(raw[4..8].try_into().unwrap()));
+    if user_set == 0 && zone == 0 {
+        if let Ok(p) = armv5::translate(&m.e, sp + 4) {
+            let _ = m.e.mem_write(p as u64, &KOREA_TIME_ZONE.to_le_bytes());
+        }
+    }
 }
 
 extern "C" fn on_sync(_uc: *mut UcEngine, _address: u64, _size: u32, _user: *mut c_void) {}
