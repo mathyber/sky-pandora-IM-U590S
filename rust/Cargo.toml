@@ -1,0 +1,11 @@
+[package]
+name = "skyemu"
+version = "0.1.0"
+edition = "2021"
+description = "Rust port of the IM-U590S research emulator (Python emulator/ stays the reference)"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+debug = 1
