@@ -288,6 +288,7 @@ extern "system" {
     fn ReleaseCapture() -> i32;
     fn AdjustWindowRect(r: *mut Rect, style: u32, menu: i32) -> i32;
     fn FillRect(dc: Hdc, r: *const Rect, brush: isize) -> i32;
+    fn GetSystemMetrics(index: i32) -> i32;
 }
 #[link(name = "gdi32", kind = "raw-dylib")]
 extern "system" {
@@ -332,7 +333,7 @@ fn button_input(i: usize) -> Input {
 
 struct App {
     shared: Arc<Mutex<Shared>>,
-    scale: i32,
+    scale: f64,
     press: Option<(i32, i32)>,
     stroke: Option<Vec<(i32, i32)>>,
     message: String,
@@ -344,7 +345,7 @@ thread_local! {
 
 impl App {
     fn screen_rect(&self) -> Rect {
-        Rect { left: 10, top: 10, right: 10 + PANEL.0 as i32 * self.scale, bottom: 10 + PANEL.1 as i32 * self.scale }
+        Rect { left: 10, top: 10, right: 10 + (PANEL.0 as f64 * self.scale).round() as i32, bottom: 10 + (PANEL.1 as f64 * self.scale).round() as i32 }
     }
     fn pad_rect(&self) -> Rect {
         let s = self.screen_rect();
@@ -362,7 +363,7 @@ impl App {
     }
     fn panel_point(&self, x: i32, y: i32) -> Option<(i32, i32)> {
         let s = self.screen_rect();
-        let (px, py) = ((x - s.left) / self.scale, (y - s.top) / self.scale);
+        let (px, py) = (((x - s.left) as f64 / self.scale) as i32, ((y - s.top) as f64 / self.scale) as i32);
         (x >= s.left && y >= s.top && px < PANEL.0 as i32 && py < PANEL.1 as i32).then_some((px, py))
     }
     fn pad_point(&self, x: i32, y: i32) -> (i32, i32) {
@@ -539,8 +540,19 @@ fn group(n: u64) -> String {
 
 extern "system" fn wndproc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
     let (x, y) = ((l & 0xFFFF) as i16 as i32, ((l >> 16) & 0xFFFF) as i16 as i32);
+    // Win32 may re-enter the window procedure (SetCapture, PostQuitMessage, ...): never panic on a
+    // busy RefCell, and make those calls outside the borrow.
+    match msg {
+        0x201 => unsafe {
+            SetCapture(h);
+        },
+        0x202 => unsafe {
+            ReleaseCapture();
+        },
+        _ => {}
+    }
     let handled = APP.with(|app| {
-        let mut app = app.borrow_mut();
+        let Ok(mut app) = app.try_borrow_mut() else { return false };
         let Some(app) = app.as_mut() else { return false };
         match msg {
             0x0F => {
@@ -556,7 +568,6 @@ extern "system" fn wndproc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                 true
             }
             0x201 => {
-                unsafe { SetCapture(h) };
                 app.mouse_down(x, y);
                 true
             }
@@ -567,7 +578,6 @@ extern "system" fn wndproc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                 true
             }
             0x202 => {
-                unsafe { ReleaseCapture() };
                 app.mouse_up(x, y);
                 true
             }
@@ -579,17 +589,22 @@ extern "system" fn wndproc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
             }
             0x02 => {
                 app.shared.lock().unwrap().quit = true;
-                unsafe { PostQuitMessage(0) };
                 true
             }
             _ => false,
         }
     });
+    if msg == 0x02 {
+        unsafe { PostQuitMessage(0) };
+    }
     if handled { 0 } else { unsafe { DefWindowProcW(h, msg, w, l) } }
 }
 
 /// Open the window and run the message loop; the emulator thread must already be running.
-pub fn run_window(shared: Arc<Mutex<Shared>>, scale: i32) {
+pub fn run_window(shared: Arc<Mutex<Shared>>, scale: Option<f64>) {
+    // Fit the window into the work area: screen + LED pad + caption and borders.
+    let available = unsafe { GetSystemMetrics(17) } - PAD_HEIGHT - 30; // SM_CYFULLSCREEN: work area below the caption
+    let scale = scale.unwrap_or_else(|| (available as f64 / PANEL.1 as f64).clamp(1.0, 2.0));
     let app = App { shared, scale, press: None, stroke: None, message: String::new() };
     let (cw, ch) = app.client_size();
     APP.with(|a| *a.borrow_mut() = Some(app));
@@ -613,7 +628,7 @@ pub fn run_window(shared: Arc<Mutex<Shared>>, scale: i32) {
         let mut r = Rect { left: 0, top: 0, right: cw, bottom: ch };
         AdjustWindowRect(&mut r, style, 0);
         let title = wide("IM-U590S — эмулятор (Rust)");
-        let h = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), style, 0x8000_0000u32 as i32, 0x8000_0000u32 as i32, r.right - r.left, r.bottom - r.top, 0, 0, instance, std::ptr::null_mut());
+        let h = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), style, 40, 0, r.right - r.left, r.bottom - r.top, 0, 0, instance, std::ptr::null_mut());
         SetTimer(h, 1, 50, 0);
         let mut msg = Msg::default();
         while GetMessageW(&mut msg, 0, 0, 0) > 0 {

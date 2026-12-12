@@ -63,7 +63,7 @@ struct Options {
     trace: Option<PathBuf>,
     nv: Option<PathBuf>,
     headless: bool,
-    scale: i32,
+    scale: Option<f64>,
     realtime: bool,
     turbo: bool,
     taps: Vec<(u64, i32, i32)>,
@@ -171,13 +171,13 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: 2, realtime: true, turbo: false, taps: Vec::new(), png: None };
+    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), png: None };
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
             "--trace" => { o.trace = Some(PathBuf::from(&args[i + 1])); i += 1; }
             "--nv" => { o.nv = Some(PathBuf::from(&args[i + 1])); i += 1; }
-            "--scale" => { o.scale = args[i + 1].parse()?; i += 1; }
+            "--scale" => { o.scale = Some(args[i + 1].parse()?); i += 1; }
             "--no-nv" => o.nv = None,
             "--no-realtime" => o.realtime = false,
             "--headless" => o.headless = true,
@@ -199,6 +199,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !args.iter().any(|a| a == "--exact") {
         o.turbo = true;
     }
+    // A panic in the window procedure aborts the process: keep its message in a log file.
+    std::panic::set_hook(Box::new(|info| {
+        let path = std::env::temp_dir().join("skyemu-panic.log");
+        let _ = std::fs::write(&path, format!("{info}\n{}", std::backtrace::Backtrace::force_capture()));
+        eprintln!("{info}");
+    }));
     let shared = gui::new_shared();
     let worker_shared = shared.clone();
     let realtime = o.realtime;

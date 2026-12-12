@@ -1,0 +1,14 @@
+@echo off
+rem Rust emulator window (ui-fastpath, turbo, realtime): boots from scratch in about a minute.
+rem Click on the screen = tap, drag = swipe; the LED panel under the screen is the jewel-box pad
+rem (click = tap, draw a letter = gesture). Buttons or keys 1-5: camera 0x1E, volume+ 0x1C,
+rem volume- 0x1D, End/power, camera cover (hold) switch. After the backlight timeout the touch is
+rem locked: press End (4) first. The menu tap works once the USIM screen has settled (~680M).
+rem Options: --exact (trace-equivalent to the Python fast mode, slower), --no-realtime, --scale 1.5
+cd /d "%~dp0rust"
+cargo build --release
+if errorlevel 1 (
+  pause
+  exit /b 1
+)
+start "" "target\release\skyemu.exe" %*
