@@ -566,6 +566,13 @@ impl EarlyIrq {
 }
 
 /// SecondaryPICRegisters (0x84000000) with the side-key matrix on bank 6.
+impl EarlyIrq {
+    /// Last written PIC group configuration word (0 when never written).
+    pub fn group_word(&self, off: u32) -> u32 {
+        self.pic_groups.values.get(&off).copied().unwrap_or(0)
+    }
+}
+
 pub struct SecondaryPic {
     trigger: PicTrigger,
     groups: PicGroups,

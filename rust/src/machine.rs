@@ -505,6 +505,11 @@ impl Machine {
             Dev::Usb2 => self.usb2.read(off, size, pc),
             Dev::Sdcc => self.sdcc.read(off, size),
             Dev::Irq => {
+                // Second-level status of group 0x448 (HAL table: status 0x48C, clear 0x418,
+                // vector 31); only the UIM probe card drives it (bit 1).
+                if self.uim.card && (off, size) == (0x48C, 4) {
+                    return Ok(if self.uim.irq_pending() { Uim::GROUP_BIT } else { 0 });
+                }
                 if off == 0x4A4 || off == 0x4A8 {
                     let (site, caller) = if off == 0x4A4 { (0xE82CC2, 0x2E58AF5) } else { (0xE82CB8, 0x2E58AE9) };
                     let extra = off == 0x4A8 && lr == 0x5D084B;
@@ -925,6 +930,13 @@ impl Machine {
             self.mdsp.irqs += 1;
             return self.deliver();
         }
+        // UIM probe card (only with --uim-card): RX level/stale through vector 31 and group 0x448.
+        if self.uim.irq_pending() && self.irq.group_word(Uim::GROUP_WORD) & Uim::GROUP_BIT != 0 && self.pic_free_enabled(Uim::PIC_VECTOR) {
+            let _ = self.irq.single_pending.request(Uim::PIC_VECTOR);
+        }
+        if self.uim.card && self.pic_ready(Uim::PIC_VECTOR) {
+            return self.deliver();
+        }
         // WCDMA STMR events.
         if self.now >= self.stmr_next_check {
             self.stmr_next_check = self.now + STMR_EVENT_CHECK;
@@ -1162,7 +1174,7 @@ impl Machine {
 
 // ------------------------------------------------------------------ snapshots
 
-const SNAP_MAGIC: &[u8; 8] = b"SKYSNAP4";
+const SNAP_MAGIC: &[u8; 8] = b"SKYSNAP5";
 /// Banked register sets: sys (= usr), fiq, irq, svc, abt, und.
 const CPU_MODES: [u32; 6] = [0x1F, 0x11, 0x12, 0x13, 0x17, 0x1B];
 /// ARM926 CP15 state (crn, crm, opc1, opc2): TTBR, DACR, DFSR, IFSR, FAR, FCSEIDR, CONTEXTIDR;
@@ -1190,6 +1202,14 @@ fn firmware_tag(fw: &Firmware) -> u64 {
 }
 
 impl Machine {
+    /// Insert the UIM probe card (`--uim-card`, docs/UIM_CARD_PROBE_RU.md).
+    pub fn insert_probe_card(&mut self) {
+        self.uim.card = true;
+    }
+    pub fn uim_log(&self) -> &[String] {
+        &self.uim.log
+    }
+
     /// Guest RAM regions (everything mapped except the device windows).
     fn ram_regions(&self) -> Result<Vec<(u64, u64)>, String> {
         let windows: BTreeSet<u64> = self.cookies.iter().map(|c| c.base as u64).collect();

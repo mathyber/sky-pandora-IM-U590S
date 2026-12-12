@@ -70,6 +70,10 @@ struct Options {
     taps: Vec<(u64, i32, i32)>,
     /// Headless power-key holds (at, milliseconds).
     power: Vec<(u64, u64)>,
+    /// UIM probe card (hypothesis, off by default).
+    uim_card: bool,
+    /// Headless: guest virtual ranges to print as words at the end.
+    dumps: Vec<(u32, u32)>,
     png: Option<PathBuf>,
     /// Snapshot file for --load, --save-at and the window's F5 / F9.
     snapshot: PathBuf,
@@ -104,6 +108,9 @@ fn build_machine(o: &Options, quiet: bool) -> Result<Box<machine::Machine>, Stri
         m.trace = Some(std::io::BufWriter::new(std::fs::File::create(t).map_err(|e| e.to_string())?));
     }
     m.turbo = o.turbo;
+    if o.uim_card {
+        m.insert_probe_card();
+    }
     m.attach()?;
     // SKYEMU_DEBUG_PC=addr[,addr...]: print registers (and ASCII strings they point at) there.
     if let Ok(list) = std::env::var("SKYEMU_DEBUG_PC") {
@@ -206,8 +213,22 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
         t.flush()?;
     }
     println!("stop {} {}", m.stop, m.stop_detail.clone().unwrap_or_default());
+    for &(address, len) in &o.dumps {
+        match dev::GuestMem::read_virt(&mut machine::Mem(&m.e), address, len as usize) {
+            Ok(raw) => {
+                for (i, chunk) in raw.chunks(16).enumerate() {
+                    let words: Vec<String> = chunk.chunks(4).map(|w| format!("{:08x}", u32::from_le_bytes([w[0], *w.get(1).unwrap_or(&0), *w.get(2).unwrap_or(&0), *w.get(3).unwrap_or(&0)]))).collect();
+                    println!("dump {:08x}: {}", address as usize + i * 16, words.join(" "));
+                }
+            }
+            Err(e) => println!("dump {address:#x}: {}", e.0),
+        }
+    }
     if let Some(a) = &m.guest_assert {
         println!("guest assert: {a}");
+    }
+    if o.uim_card {
+        println!("uim log: {} entries", m.uim_log().len());
     }
     if let Some(png) = &o.png {
         let s = shared.lock().unwrap();
@@ -220,7 +241,7 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), power: Vec::new(), png: None,
+    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), power: Vec::new(), dumps: Vec::new(), uim_card: false, png: None,
                          snapshot: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("snapshots").join("quick.snap"), load: false, boot: false, save_at: None };
     let mut i = 1;
     while i < args.len() {
@@ -238,6 +259,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--boot" => o.boot = true,
             "--save-at" => { o.save_at = Some(args[i + 1].replace('_', "").parse()?); i += 1; }
             "--png" => { o.png = Some(PathBuf::from(&args[i + 1])); i += 1; }
+            "--uim-card" => o.uim_card = true,
+            "--dump" => {
+                let f: Vec<u32> = args[i + 1].split(':').map(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).unwrap_or(0)).collect();
+                o.dumps.push((f[0], f[1]));
+                i += 1;
+            }
             "--power" => {
                 let f: Vec<u64> = args[i + 1].split(':').map(|v| v.replace('_', "").parse().unwrap_or(0)).collect();
                 o.power.push((f[0], f[1]));

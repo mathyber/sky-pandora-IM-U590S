@@ -12,6 +12,7 @@
 - [RF: датчик тестового разъёма и PDM для AGC](RF_INIT_PDM_RU.md).
 - [Сенсорный экран TSC2007 по I2C: «перо не касается»](TOUCH_TSC2007_RU.md).
 - [UIM: SIM-слот пуст, ATR не приходит](UIM_NO_CARD_RU.md).
+- [UIM: пробная карта и первые команды прошивки (Rust)](UIM_CARD_PROBE_RU.md).
 - [USB: вход в режим пониженного потребления (LPM)](USB_LPM_RU.md).
 - [USB: настройки шины AHB в enable_perf_boost](USB_AHB_PERF_RU.md).
 - [USB: порт второго ядра — питание включено, ничего не подключено](USB_SECOND_PORT_RU.md).
