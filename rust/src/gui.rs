@@ -65,6 +65,7 @@ pub struct Shared {
     /// The firmware turned the LCD off (disp_off) / locked touch (Hold).
     pub display_on: bool,
     pub touch_hold: bool,
+    pub guest_assert: Option<String>,
 }
 
 /// run.py/mdp_preview.py capture_frame: the RGB565 MDPIMG source at mdp_disp_update(r0).
@@ -235,6 +236,10 @@ pub fn emulator_thread(shared: Arc<Mutex<Shared>>, build: impl Fn() -> Result<Bo
         let hold = Mem(&machine.e).read_virt(crate::machine::TOUCH_HOLD_STATE, 1).map(|b| b[0] == 1).unwrap_or(false);
         let inputs = {
             let mut s = shared.lock().unwrap();
+            if s.guest_assert != machine.guest_assert {
+                s.guest_assert = machine.guest_assert.clone();
+                s.dirty = true;
+            }
             if s.display_on != machine.display_on || s.touch_hold != hold {
                 s.display_on = machine.display_on;
                 s.touch_hold = hold;
@@ -590,6 +595,10 @@ impl App {
             if let Some(note) = &s.note {
                 lines.push(note.clone());
             }
+            if let Some(a) = &s.guest_assert {
+                lines.push(format!("Прошивка: {a}"));
+                lines.push("и ушла в сброс; F9 вернёт снимок.".to_string());
+            }
             if !s.display_on {
                 lines.push("Экран погашен прошивкой (таймаут подсветки).".to_string());
             }
@@ -756,6 +765,7 @@ pub fn new_shared() -> Arc<Mutex<Shared>> {
         note: None,
         display_on: true,
         touch_hold: false,
+        guest_assert: None,
     }))
 }
 

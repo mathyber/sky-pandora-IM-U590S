@@ -190,6 +190,9 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
         t.flush()?;
     }
     println!("stop {} {}", m.stop, m.stop_detail.clone().unwrap_or_default());
+    if let Some(a) = &m.guest_assert {
+        println!("guest assert: {a}");
+    }
     if let Some(png) = &o.png {
         let s = shared.lock().unwrap();
         gui::write_png(png, gui::PANEL.0, gui::PANEL.1, &s.frame)?;

@@ -62,6 +62,8 @@ pub const NEVER: u64 = 1 << 62;
 /// disp_on / disp_off (analysis/symbols.txt): the firmware turns the LCD on and off (backlight timeout).
 const DISP_ON: u32 = 0x0023_9330;
 const DISP_OFF: u32 = 0x0023_9522;
+/// assert_confirm_msg (analysis/symbols.txt): r0 is "ASSERT:file line[function]"; the firmware then resets.
+const ASSERT_CONFIRM_MSG: u32 = 0x024D_01E4;
 /// tsc_get_hold_state byte (UI_FASTPATH_RU.md): 1 while touch is locked (Hold) after the timeout.
 pub const TOUCH_HOLD_STATE: u32 = 0x068E_A14D;
 pub const FAST_BATCH: u64 = 10_000;
@@ -288,6 +290,8 @@ pub struct Machine {
     fw_tag: u64,
     /// Last disp_on / disp_off call: whether the firmware keeps the LCD on.
     pub display_on: bool,
+    /// Text of the last firmware assertion (assert_confirm_msg), if any.
+    pub guest_assert: Option<String>,
     /// Page hashes of guest RAM as built (before the first instruction): snapshots keep changed pages only.
     initial_pages: Vec<(u64, Vec<u64>)>,
 }
@@ -410,6 +414,7 @@ impl Machine {
             trace_blocks: std::env::var_os("SKYEMU_TRACE_BLOCKS").is_some(),
             fw_tag: firmware_tag(fw),
             display_on: true,
+            guest_assert: None,
             initial_pages: Vec::new(),
         });
         // probe() setup order: ma_irq, touch, key, power, cover enable the pending models.
@@ -466,6 +471,7 @@ impl Machine {
             for site in [DISP_ON, DISP_OFF] {
                 self.e.hook_raw(uc::UC_HOOK_CODE, on_display as *mut c_void, me as *mut c_void, site as u64, site as u64).map_err(|e| e.to_string())?;
             }
+            self.e.hook_raw(uc::UC_HOOK_CODE, on_assert as *mut c_void, me as *mut c_void, ASSERT_CONFIRM_MSG as u64, ASSERT_CONFIRM_MSG as u64).map_err(|e| e.to_string())?;
             self.e.hook_raw(uc::UC_HOOK_MEM_INVALID, on_invalid as *mut c_void, me as *mut c_void, 1, 0).map_err(|e| e.to_string())?;
             self.e.hook_raw(uc::UC_HOOK_INTR, on_interrupt as *mut c_void, me as *mut c_void, 1, 0).map_err(|e| e.to_string())?;
         }
@@ -1153,7 +1159,7 @@ impl Machine {
 
 // ------------------------------------------------------------------ snapshots
 
-const SNAP_MAGIC: &[u8; 8] = b"SKYSNAP3";
+const SNAP_MAGIC: &[u8; 8] = b"SKYSNAP4";
 /// Banked register sets: sys (= usr), fiq, irq, svc, abt, und.
 const CPU_MODES: [u32; 6] = [0x1F, 0x11, 0x12, 0x13, 0x17, 0x1B];
 /// ARM926 CP15 state (crn, crm, opc1, opc2): TTBR, DACR, DFSR, IFSR, FAR, FCSEIDR, CONTEXTIDR;
@@ -1205,7 +1211,7 @@ impl Machine {
             self.win, self.led, self.service_due, self.batch_end, self.gstmr_next_at, self.gstmr_requests,
             self.stmr_cx8, self.stmr_next_check, self.touch, self.key, self.power, self.cover, self.touch_state,
             self.key_state, self.power_state, self.cover_state, self.irq_entries, self.exceptions, self.halt_skips,
-            self.halt_skipped, self.watch_hits, self.display_on);
+            self.halt_skipped, self.watch_hits, self.display_on, self.guest_assert);
         for c in &self.cgc {
             c.put(w);
         }
@@ -1225,7 +1231,7 @@ impl Machine {
             self.win, self.led, self.service_due, self.batch_end, self.gstmr_next_at, self.gstmr_requests,
             self.stmr_cx8, self.stmr_next_check, self.touch, self.key, self.power, self.cover, self.touch_state,
             self.key_state, self.power_state, self.cover_state, self.irq_entries, self.exceptions, self.halt_skips,
-            self.halt_skipped, self.watch_hits, self.display_on);
+            self.halt_skipped, self.watch_hits, self.display_on, self.guest_assert);
         for c in self.cgc.iter_mut() {
             c.get(r)?;
         }
@@ -1421,6 +1427,12 @@ extern "C" fn on_point(_uc: *mut UcEngine, address: u64, _size: u32, user: *mut 
 extern "C" fn on_display(_uc: *mut UcEngine, address: u64, _size: u32, user: *mut c_void) {
     let m = unsafe { &mut *(user as *mut Machine) };
     m.display_on = address as u32 == DISP_ON;
+}
+
+extern "C" fn on_assert(_uc: *mut UcEngine, _address: u64, _size: u32, user: *mut c_void) {
+    let m = unsafe { &mut *(user as *mut Machine) };
+    let text = Mem(&m.e).read_virt(m.e.reg(uc::REG_R0), 120).ok().map(|raw| raw.iter().take_while(|b| **b != 0).map(|b| *b as char).collect::<String>());
+    m.guest_assert = Some(text.unwrap_or_else(|| "?".into()));
 }
 
 extern "C" fn on_sync(_uc: *mut UcEngine, _address: u64, _size: u32, _user: *mut c_void) {}
