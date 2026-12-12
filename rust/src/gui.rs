@@ -1,0 +1,642 @@
+//! Native Win32 window for the Rust emulator (the Rust counterpart of emulator/viewer.py in
+//! ui-fastpath mode): MDP source preview, jewel-box pad with the dot LEDs, side keys, power key,
+//! camera cover switch. The emulator runs in its own thread with realtime pacing; inputs are
+//! queued like viewer.py does (queue_tap / queue_key / queue_power at the next tick).
+use crate::dev::GuestMem;
+use crate::machine::{Machine, Mem};
+use crate::uc::{self, Engine};
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub const PANEL: (usize, usize) = (240, 400);
+const PAD_Y: (i32, i32) = (430, 579);
+const PAD_HEIGHT: i32 = 26 * 5 + 8;
+const SWIPE_MIN_PIXELS: i32 = 8;
+const GESTURE_POINTS: usize = 32;
+const CALIBRATION: u32 = 0x068E_C734;
+const RAW_MAX: i64 = 0xFFF;
+const COUNTER_SCALE: u64 = 4096;
+const TAP_MS: u64 = 80;
+const SWIPE_MS: u64 = 300;
+const GESTURE_MS: u64 = 900;
+const KEY_MS: u64 = 150;
+const TICK: u64 = 1_000_000;
+const BACKGROUND: u32 = 0x18_1820;
+
+fn hold(ms: u64) -> u64 {
+    ms * 32768 * COUNTER_SCALE / 1000
+}
+
+#[derive(Clone, Debug)]
+pub enum End {
+    None,
+    Point(u32, u32),
+    Path(Vec<(u32, u32)>),
+}
+#[derive(Clone, Debug)]
+pub enum Input {
+    Tap((u32, u32), End),
+    Key(u32),
+    Power,
+    Cover,
+}
+
+pub struct Shared {
+    pub frame: Vec<u32>,
+    pub frames: u64,
+    pub frame_errors: u64,
+    pub leds: Vec<[u8; 3]>,
+    pub now: u64,
+    pub calibration: Option<[i64; 7]>,
+    pub inputs: Vec<Input>,
+    pub last_tap: Option<(u64, u32, u32)>,
+    pub stop: Option<String>,
+    pub quit: bool,
+    pub dirty: bool,
+    pub started: Instant,
+    pub guest_seconds: f64,
+}
+
+/// run.py/mdp_preview.py capture_frame: the RGB565 MDPIMG source at mdp_disp_update(r0).
+fn capture_frame(e: &Engine, shared: &Mutex<Shared>) -> Result<(), String> {
+    let mut mem = Mem(e);
+    let descriptor = e.reg(uc::REG_R0);
+    let raw = mem.read_virt(descriptor, 48).map_err(|u| u.0)?;
+    let w: Vec<u32> = (0..12).map(|i| u32::from_le_bytes(raw[4 * i..4 * i + 4].try_into().unwrap())).collect();
+    let (destination, fmt, source, chroma, stride, x1, x2, y1, y2, dx, dy, flags) = (w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11]);
+    if destination != 0 || fmt != 0 || chroma != 0 || flags != 0x1000 {
+        return Err("Unsupported MDP preview destination, format or operation".into());
+    }
+    if !(x1 <= x2 && x2 < stride && stride <= 240 && y1 <= y2 && y2 < 400) {
+        return Err("Invalid MDP preview source rectangle".into());
+    }
+    let (width, height) = (x2 - x1 + 1, y2 - y1 + 1);
+    if dx + width > 240 || dy + height > 400 {
+        return Err("MDP preview destination exceeds the panel".into());
+    }
+    let mut rows = Vec::with_capacity(height as usize);
+    for y in 0..height {
+        rows.push(mem.read_virt(source + ((y1 + y) * stride + x1) * 2, width as usize * 2).map_err(|u| u.0)?);
+    }
+    let mut s = shared.lock().unwrap();
+    for (y, row) in rows.iter().enumerate() {
+        for x in 0..width as usize {
+            let v = u16::from_le_bytes([row[2 * x], row[2 * x + 1]]) as u32;
+            let (r, g, b) = ((v >> 11) * 255 / 31, ((v >> 5) & 63) * 255 / 63, (v & 31) * 255 / 31);
+            s.frame[(dy as usize + y) * PANEL.0 + dx as usize + x] = r << 16 | g << 8 | b;
+        }
+    }
+    s.frames += 1;
+    s.dirty = true;
+    Ok(())
+}
+
+fn read_calibration(e: &Engine) -> Option<[i64; 7]> {
+    let raw = Mem(e).read_virt(CALIBRATION, 56).ok()?;
+    let c: Vec<i64> = (0..7).map(|i| i64::from_le_bytes(raw[8 * i..8 * i + 8].try_into().unwrap())).collect();
+    let (d, a, b, e_, f) = (c[0], c[1], c[2], c[4], c[5]);
+    if d <= 0 || a as i128 * f as i128 - b as i128 * e_ as i128 == 0 {
+        return None;
+    }
+    Some(c.try_into().unwrap())
+}
+
+fn round_half_even(v: f64) -> f64 {
+    let r = v.round();
+    if (v - v.trunc()).abs() == 0.5 && r % 2.0 != 0.0 { r - v.signum() } else { r }
+}
+
+/// touch_input.screen_to_raw: raw (rx, ry) whose calibrated position is panel pixel (x, y).
+pub fn screen_to_raw(c: &[i64; 7], x: i32, y: i32) -> (u32, u32) {
+    let [d, a, b, cc, e, f, g] = c.map(|v| v as i128);
+    let (u, v) = (x as i128 * d - cc, y as i128 * d - g);
+    let det = a * f - b * e;
+    let rx = (u * f - b * v) as f64 / det as f64;
+    let ry = (a * v - u * e) as f64 / det as f64;
+    let clamp = |value: f64| round_half_even(value).clamp(0.0, RAW_MAX as f64) as u32;
+    (clamp(rx), clamp(ry))
+}
+
+fn apply_input(m: &mut Machine, input: Input) {
+    let now = m.now;
+    match input {
+        Input::Tap((rx, ry), end) => {
+            let length = hold(match &end {
+                End::None => TAP_MS,
+                End::Point(..) => SWIPE_MS,
+                End::Path(_) => GESTURE_MS,
+            });
+            m.touch.x = rx;
+            m.touch.y = ry;
+            m.touch.release = now + 1 + length;
+            m.touch.path = match end {
+                End::None => Vec::new(),
+                End::Point(x2, y2) => vec![(rx, ry), (x2, y2)],
+                End::Path(p) => std::iter::once((rx, ry)).chain(p).collect(),
+            };
+            m.touch.at = now + 1;
+        }
+        Input::Key(code) => {
+            m.key.key = code;
+            m.key.release = now + 1 + hold(KEY_MS);
+            m.key.at = now + 1;
+        }
+        Input::Power => {
+            m.power.release = now + 1 + hold(KEY_MS);
+            m.power.at = now + 1;
+        }
+        Input::Cover => {
+            m.cover.level ^= 1;
+            m.cover.at = now + 1;
+        }
+    }
+}
+
+/// Emulator thread: build the machine, then run in ticks, exchanging state with the window.
+pub fn emulator_thread(shared: Arc<Mutex<Shared>>, build: impl FnOnce() -> Result<Box<Machine>, String>, realtime: bool) {
+    let mut machine = match build() {
+        Ok(m) => m,
+        Err(error) => {
+            shared.lock().unwrap().stop = Some(format!("ошибка запуска: {error}"));
+            return;
+        }
+    };
+    let watch_shared = shared.clone();
+    machine.on_watch = Some(Box::new(move |e: &Engine, _now| {
+        if capture_frame(e, &watch_shared).is_err() {
+            watch_shared.lock().unwrap().frame_errors += 1;
+        }
+    }));
+    let rate = (COUNTER_SCALE * 32768) as f64;
+    let ptr: *mut Machine = &mut *machine;
+    let origin = (Instant::now(), 0u64);
+    loop {
+        let target = unsafe { (*ptr).now } + TICK;
+        let going = unsafe { Machine::run_until(ptr, target) };
+        let m = unsafe { &mut *ptr };
+        let calibration = read_calibration(&m.e);
+        let quit = {
+            let mut s = shared.lock().unwrap();
+            s.now = m.now;
+            s.guest_seconds = m.now as f64 / rate;
+            s.leds = m.led.colours();
+            if calibration.is_some() {
+                s.calibration = calibration;
+            }
+            for input in std::mem::take(&mut s.inputs) {
+                if let Input::Tap(raw, _) = &input {
+                    s.last_tap = Some((m.now, raw.0, raw.1));
+                }
+                apply_input(m, input);
+            }
+            if !going {
+                s.stop = Some(format!("{} {}", m.stop, m.stop_detail.clone().unwrap_or_default()));
+                s.dirty = true;
+            }
+            s.quit
+        };
+        if !going || quit {
+            break;
+        }
+        if realtime {
+            let ahead = (m.now - origin.1) as f64 / rate - origin.0.elapsed().as_secs_f64();
+            if ahead > 0.01 {
+                std::thread::sleep(Duration::from_secs_f64(ahead.min(0.1)));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Win32
+
+type Hwnd = isize;
+type Hdc = isize;
+#[repr(C)]
+struct WndClassW {
+    style: u32,
+    proc_: extern "system" fn(Hwnd, u32, usize, isize) -> isize,
+    cls_extra: i32,
+    wnd_extra: i32,
+    instance: isize,
+    icon: isize,
+    cursor: isize,
+    background: isize,
+    menu: *const u16,
+    class: *const u16,
+}
+#[repr(C)]
+#[derive(Default)]
+struct Msg {
+    hwnd: Hwnd,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    time: u32,
+    pt: [i32; 2],
+    private: u32,
+}
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct Rect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+#[repr(C)]
+struct PaintStruct {
+    hdc: Hdc,
+    erase: i32,
+    rc: Rect,
+    restore: i32,
+    inc_update: i32,
+    reserved: [u8; 32],
+}
+#[repr(C)]
+struct BitmapInfo {
+    size: u32,
+    width: i32,
+    height: i32,
+    planes: u16,
+    bit_count: u16,
+    compression: u32,
+    size_image: u32,
+    xppm: i32,
+    yppm: i32,
+    clr_used: u32,
+    clr_important: u32,
+    colors: [u32; 1],
+}
+
+#[link(name = "user32", kind = "raw-dylib")]
+extern "system" {
+    fn RegisterClassW(c: *const WndClassW) -> u16;
+    fn CreateWindowExW(ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, inst: isize, param: *mut c_void) -> Hwnd;
+    fn DefWindowProcW(h: Hwnd, m: u32, w: usize, l: isize) -> isize;
+    fn GetMessageW(m: *mut Msg, h: Hwnd, min: u32, max: u32) -> i32;
+    fn TranslateMessage(m: *const Msg) -> i32;
+    fn DispatchMessageW(m: *const Msg) -> isize;
+    fn PostQuitMessage(code: i32);
+    fn InvalidateRect(h: Hwnd, r: *const Rect, erase: i32) -> i32;
+    fn BeginPaint(h: Hwnd, p: *mut PaintStruct) -> Hdc;
+    fn EndPaint(h: Hwnd, p: *const PaintStruct) -> i32;
+    fn SetTimer(h: Hwnd, id: usize, ms: u32, f: usize) -> usize;
+    fn LoadCursorW(inst: isize, name: usize) -> isize;
+    fn SetCapture(h: Hwnd) -> isize;
+    fn ReleaseCapture() -> i32;
+    fn AdjustWindowRect(r: *mut Rect, style: u32, menu: i32) -> i32;
+    fn FillRect(dc: Hdc, r: *const Rect, brush: isize) -> i32;
+}
+#[link(name = "gdi32", kind = "raw-dylib")]
+extern "system" {
+    fn StretchDIBits(dc: Hdc, xd: i32, yd: i32, wd: i32, hd: i32, xs: i32, ys: i32, ws: i32, hs: i32, bits: *const c_void, info: *const BitmapInfo, usage: u32, rop: u32) -> i32;
+    fn CreateSolidBrush(color: u32) -> isize;
+    fn DeleteObject(o: isize) -> i32;
+    fn SelectObject(dc: Hdc, o: isize) -> isize;
+    fn Ellipse(dc: Hdc, l: i32, t: i32, r: i32, b: i32) -> i32;
+    fn SetBkMode(dc: Hdc, mode: i32) -> i32;
+    fn SetTextColor(dc: Hdc, color: u32) -> u32;
+    fn TextOutW(dc: Hdc, x: i32, y: i32, s: *const u16, n: i32) -> i32;
+    fn CreateCompatibleDC(dc: Hdc) -> Hdc;
+    fn CreateCompatibleBitmap(dc: Hdc, w: i32, h: i32) -> isize;
+    fn BitBlt(dc: Hdc, x: i32, y: i32, w: i32, h: i32, src: Hdc, sx: i32, sy: i32, rop: u32) -> i32;
+    fn DeleteDC(dc: Hdc) -> i32;
+    fn GetStockObject(i: i32) -> isize;
+    fn CreatePen(style: i32, width: i32, color: u32) -> isize;
+}
+#[link(name = "kernel32", kind = "raw-dylib")]
+extern "system" {
+    fn GetModuleHandleW(name: *const u16) -> isize;
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+/// COLORREF from 0xRRGGBB.
+fn colorref(rgb: u32) -> u32 {
+    (rgb >> 16 & 0xFF) | (rgb & 0xFF00) | (rgb & 0xFF) << 16
+}
+
+const BUTTONS: [&str; 5] = ["1  камера (0x1E)", "2  громк+ (0x1C)", "3  громк− (0x1D)", "4  End / питание", "5  шторка (hold)"];
+fn button_input(i: usize) -> Input {
+    match i {
+        0 => Input::Key(0x1E),
+        1 => Input::Key(0x1C),
+        2 => Input::Key(0x1D),
+        3 => Input::Power,
+        _ => Input::Cover,
+    }
+}
+
+struct App {
+    shared: Arc<Mutex<Shared>>,
+    scale: i32,
+    press: Option<(i32, i32)>,
+    stroke: Option<Vec<(i32, i32)>>,
+    message: String,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+impl App {
+    fn screen_rect(&self) -> Rect {
+        Rect { left: 10, top: 10, right: 10 + PANEL.0 as i32 * self.scale, bottom: 10 + PANEL.1 as i32 * self.scale }
+    }
+    fn pad_rect(&self) -> Rect {
+        let s = self.screen_rect();
+        Rect { left: s.left, top: s.bottom + 6, right: s.right, bottom: s.bottom + 6 + PAD_HEIGHT }
+    }
+    fn right_x(&self) -> i32 {
+        self.screen_rect().right + 16
+    }
+    fn button_rect(&self, i: usize) -> Rect {
+        let top = 200 + i as i32 * 36;
+        Rect { left: self.right_x(), top, right: self.right_x() + 220, bottom: top + 28 }
+    }
+    fn client_size(&self) -> (i32, i32) {
+        (self.right_x() + 380, self.pad_rect().bottom + 10)
+    }
+    fn panel_point(&self, x: i32, y: i32) -> Option<(i32, i32)> {
+        let s = self.screen_rect();
+        let (px, py) = ((x - s.left) / self.scale, (y - s.top) / self.scale);
+        (x >= s.left && y >= s.top && px < PANEL.0 as i32 && py < PANEL.1 as i32).then_some((px, py))
+    }
+    fn pad_point(&self, x: i32, y: i32) -> (i32, i32) {
+        let p = self.pad_rect();
+        let (w, h) = (p.right - p.left, p.bottom - p.top);
+        let px = (x - p.left).clamp(0, w - 1) * PANEL.0 as i32 / w;
+        let py = PAD_Y.0 + (y - p.top).clamp(0, h - 1) * (PAD_Y.1 - PAD_Y.0) / (h - 1);
+        (px, py)
+    }
+    fn inside(r: &Rect, x: i32, y: i32) -> bool {
+        x >= r.left && x < r.right && y >= r.top && y < r.bottom
+    }
+    fn queue(&mut self, input: Input) {
+        self.shared.lock().unwrap().inputs.push(input);
+    }
+    fn calibration(&mut self) -> Option<[i64; 7]> {
+        let c = self.shared.lock().unwrap().calibration;
+        if c.is_none() {
+            self.message = "Калибровка касания ещё не прочитана из памяти гостя".into();
+        }
+        c
+    }
+
+    fn mouse_down(&mut self, x: i32, y: i32) {
+        if let Some(p) = self.panel_point(x, y) {
+            self.press = Some(p);
+        } else if Self::inside(&self.pad_rect(), x, y) {
+            self.stroke = Some(vec![self.pad_point(x, y)]);
+        } else if let Some(i) = (0..BUTTONS.len()).find(|i| Self::inside(&self.button_rect(*i), x, y)) {
+            self.queue(button_input(i));
+        }
+    }
+    fn mouse_move(&mut self, x: i32, y: i32) {
+        let p = self.pad_point(x, y);
+        if let Some(stroke) = self.stroke.as_mut() {
+            stroke.push(p);
+        }
+    }
+    fn mouse_up(&mut self, x: i32, y: i32) {
+        if let Some(start) = self.press.take() {
+            let Some(c) = self.calibration() else { return };
+            let raw = screen_to_raw(&c, start.0, start.1);
+            let end = match self.panel_point(x, y) {
+                Some(e) if (e.0 - start.0).abs().max((e.1 - start.1).abs()) >= SWIPE_MIN_PIXELS => {
+                    let r = screen_to_raw(&c, e.0, e.1);
+                    End::Point(r.0, r.1)
+                }
+                _ => End::None,
+            };
+            self.queue(Input::Tap(raw, end));
+        }
+        if let Some(mut stroke) = self.stroke.take() {
+            let Some(c) = self.calibration() else { return };
+            stroke.push(self.pad_point(x, y));
+            let (xs, ys): (Vec<i32>, Vec<i32>) = stroke.iter().copied().unzip();
+            let raw: Vec<(u32, u32)> = stroke.iter().map(|p| screen_to_raw(&c, p.0, p.1)).collect();
+            let spread = (xs.iter().max().unwrap() - xs.iter().min().unwrap()).max(ys.iter().max().unwrap() - ys.iter().min().unwrap());
+            if spread < SWIPE_MIN_PIXELS {
+                self.queue(Input::Tap(raw[0], End::None));
+                return;
+            }
+            let step = (raw.len() / GESTURE_POINTS).max(1);
+            let mut path: Vec<(u32, u32)> = raw.iter().step_by(step).copied().collect();
+            if path.last() != raw.last() {
+                path.push(*raw.last().unwrap());
+            }
+            let first = path.remove(0);
+            self.queue(Input::Tap(first, End::Path(path)));
+        }
+    }
+
+    fn paint(&self, dc: Hdc) {
+        let (w, h) = self.client_size();
+        unsafe {
+            let mem = CreateCompatibleDC(dc);
+            let bitmap = CreateCompatibleBitmap(dc, w, h);
+            let old_bitmap = SelectObject(mem, bitmap);
+            let bg = CreateSolidBrush(colorref(0x20_2028));
+            FillRect(mem, &Rect { left: 0, top: 0, right: w, bottom: h }, bg);
+            DeleteObject(bg);
+            let s = self.shared.lock().unwrap();
+            let info = BitmapInfo {
+                size: 40,
+                width: PANEL.0 as i32,
+                height: -(PANEL.1 as i32),
+                planes: 1,
+                bit_count: 32,
+                compression: 0,
+                size_image: 0,
+                xppm: 0,
+                yppm: 0,
+                clr_used: 0,
+                clr_important: 0,
+                colors: [0],
+            };
+            let r = self.screen_rect();
+            StretchDIBits(mem, r.left, r.top, r.right - r.left, r.bottom - r.top, 0, 0, PANEL.0 as i32, PANEL.1 as i32, s.frame.as_ptr() as *const c_void, &info, 0, 0x00CC_0020);
+            // Jewel-box pad with the dot LEDs (led_matrix.position, viewer.show_leds).
+            let pad = self.pad_rect();
+            let pad_brush = CreateSolidBrush(colorref(0x10_1014));
+            FillRect(mem, &pad, pad_brush);
+            DeleteObject(pad_brush);
+            let pen = CreatePen(0, 1, colorref(0x33_3333));
+            let old_pen = SelectObject(mem, pen);
+            let width = (pad.right - pad.left) as f64;
+            for led in 0..23usize {
+                let (row, column) = if led < 20 { (led % 5, 2 * (led / 5) + (led % 5) % 2) } else { (2 * (led - 20), 8) };
+                let x = pad.left as f64 + width / 2.0 + (column as f64 - 4.0) * 26.0 * 0.9;
+                let y = pad.top as f64 + 4.0 + 13.0 + row as f64 * 26.0;
+                let rgb = s.leds.get(led).copied().unwrap_or([0; 3]);
+                let level = rgb.map(|v| if v == 0 { 0u32 } else { (255.0 * (v as f64 / 255.0).sqrt()).round().min(255.0) as u32 });
+                let colour = if level.iter().all(|v| *v == 0) { 0x20_2028 } else { level[0] << 16 | level[1] << 8 | level[2] };
+                let brush = CreateSolidBrush(colorref(colour));
+                let old = SelectObject(mem, brush);
+                Ellipse(mem, (x - 8.0) as i32, (y - 8.0) as i32, (x + 8.0) as i32, (y + 8.0) as i32);
+                SelectObject(mem, old);
+                DeleteObject(brush);
+            }
+            SelectObject(mem, old_pen);
+            DeleteObject(pen);
+            // Status and buttons.
+            SelectObject(mem, GetStockObject(17)); // DEFAULT_GUI_FONT
+            SetBkMode(mem, 1);
+            SetTextColor(mem, colorref(0xE8_E8E8));
+            let elapsed = s.started.elapsed().as_secs_f64();
+            let mut lines = vec![
+                format!("Инструкций: {}", group(s.now)),
+                format!("Гостевое время: {:.1} с, реальное: {:.0} с", s.guest_seconds, elapsed),
+                format!("Кадров MDP: {} (ошибок {})", s.frames, s.frame_errors),
+                "Клик по экрану = касание, протяжка = свайп;".to_string(),
+                "на панели с LED (jewel-box) — жест.".to_string(),
+            ];
+            if let Some((at, x, y)) = s.last_tap {
+                lines.push(format!("Касание: raw X={x} Y={y} в {}", group(at)));
+            }
+            if let Some(stop) = &s.stop {
+                lines.push(format!("Остановка: {stop}"));
+            }
+            if !self.message.is_empty() {
+                lines.push(self.message.clone());
+            }
+            for (i, line) in lines.iter().enumerate() {
+                let t: Vec<u16> = line.encode_utf16().collect();
+                TextOutW(mem, self.right_x(), 10 + i as i32 * 18, t.as_ptr(), t.len() as i32);
+            }
+            drop(s);
+            let button_brush = CreateSolidBrush(colorref(0x33_3340));
+            for (i, label) in BUTTONS.iter().enumerate() {
+                let r = self.button_rect(i);
+                FillRect(mem, &r, button_brush);
+                let t: Vec<u16> = label.encode_utf16().collect();
+                TextOutW(mem, r.left + 10, r.top + 7, t.as_ptr(), t.len() as i32);
+            }
+            DeleteObject(button_brush);
+            BitBlt(dc, 0, 0, w, h, mem, 0, 0, 0x00CC_0020);
+            SelectObject(mem, old_bitmap);
+            DeleteObject(bitmap);
+            DeleteDC(mem);
+        }
+    }
+}
+
+fn group(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out
+}
+
+extern "system" fn wndproc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
+    let (x, y) = ((l & 0xFFFF) as i16 as i32, ((l >> 16) & 0xFFFF) as i16 as i32);
+    let handled = APP.with(|app| {
+        let mut app = app.borrow_mut();
+        let Some(app) = app.as_mut() else { return false };
+        match msg {
+            0x0F => {
+                let mut ps: PaintStruct = unsafe { std::mem::zeroed() };
+                let dc = unsafe { BeginPaint(h, &mut ps) };
+                app.paint(dc);
+                unsafe { EndPaint(h, &ps) };
+                true
+            }
+            0x14 => true, // WM_ERASEBKGND: painted with double buffering
+            0x113 => {
+                unsafe { InvalidateRect(h, std::ptr::null(), 0) };
+                true
+            }
+            0x201 => {
+                unsafe { SetCapture(h) };
+                app.mouse_down(x, y);
+                true
+            }
+            0x200 => {
+                if w & 1 != 0 {
+                    app.mouse_move(x, y);
+                }
+                true
+            }
+            0x202 => {
+                unsafe { ReleaseCapture() };
+                app.mouse_up(x, y);
+                true
+            }
+            0x100 => {
+                if let Some(i) = (0x31..=0x35).position(|k| k == w) {
+                    app.queue(button_input(i));
+                }
+                true
+            }
+            0x02 => {
+                app.shared.lock().unwrap().quit = true;
+                unsafe { PostQuitMessage(0) };
+                true
+            }
+            _ => false,
+        }
+    });
+    if handled { 0 } else { unsafe { DefWindowProcW(h, msg, w, l) } }
+}
+
+/// Open the window and run the message loop; the emulator thread must already be running.
+pub fn run_window(shared: Arc<Mutex<Shared>>, scale: i32) {
+    let app = App { shared, scale, press: None, stroke: None, message: String::new() };
+    let (cw, ch) = app.client_size();
+    APP.with(|a| *a.borrow_mut() = Some(app));
+    unsafe {
+        let instance = GetModuleHandleW(std::ptr::null());
+        let class = wide("SkyEmuWindow");
+        let wc = WndClassW {
+            style: 0,
+            proc_: wndproc,
+            cls_extra: 0,
+            wnd_extra: 0,
+            instance,
+            icon: 0,
+            cursor: LoadCursorW(0, 32512),
+            background: 0,
+            menu: std::ptr::null(),
+            class: class.as_ptr(),
+        };
+        RegisterClassW(&wc);
+        let style = 0x00CA_0000 | 0x1000_0000;
+        let mut r = Rect { left: 0, top: 0, right: cw, bottom: ch };
+        AdjustWindowRect(&mut r, style, 0);
+        let title = wide("IM-U590S — эмулятор (Rust)");
+        let h = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), style, 0x8000_0000u32 as i32, 0x8000_0000u32 as i32, r.right - r.left, r.bottom - r.top, 0, 0, instance, std::ptr::null_mut());
+        SetTimer(h, 1, 50, 0);
+        let mut msg = Msg::default();
+        while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+pub fn new_shared() -> Arc<Mutex<Shared>> {
+    Arc::new(Mutex::new(Shared {
+        frame: vec![BACKGROUND; PANEL.0 * PANEL.1],
+        frames: 0,
+        frame_errors: 0,
+        leds: Vec::new(),
+        now: 0,
+        calibration: None,
+        inputs: Vec::new(),
+        last_tap: None,
+        stop: None,
+        quit: false,
+        dirty: true,
+        started: Instant::now(),
+        guest_seconds: 0.0,
+    }))
+}

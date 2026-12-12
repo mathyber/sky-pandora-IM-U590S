@@ -6,6 +6,7 @@ mod armv5;
 mod bootstrap;
 mod dev;
 mod firmware;
+mod gui;
 mod machine;
 mod nand;
 mod nv;
@@ -57,53 +58,55 @@ fn map_memory(engine: &Engine, fw: &Firmware, ram: &[(u32, u32)]) -> Result<(), 
     Ok(())
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = std::env::args().collect();
-    let mut limit: u64 = 400_000_000;
-    let mut trace: Option<PathBuf> = None;
+struct Options {
+    limit: u64,
+    trace: Option<PathBuf>,
+    nv: Option<PathBuf>,
+    headless: bool,
+    scale: i32,
+    realtime: bool,
+}
+
+fn build_machine(o: &Options, quiet: bool) -> Result<Box<machine::Machine>, String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut nv_path = Some(root.join("nv_dump.json"));
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--trace" => { trace = Some(PathBuf::from(&args[i + 1])); i += 1; }
-            "--nv" => { nv_path = Some(PathBuf::from(&args[i + 1])); i += 1; }
-            "--no-nv" => nv_path = None,
-            a => limit = a.replace('_', "").parse().map_err(|_| format!("bad argument {a}"))?,
-        }
-        i += 1;
-    }
     let path = Firmware::find_default(&root.join("sky-pandora-sources")).ok_or("IM-U590S_S0189128.pdl not found")?;
     let fw = Firmware::load(&path)?;
-    println!("firmware {} entry {:#x} (physical {:#x}), {} segments", path.display(), fw.entry_virtual, fw.entry_physical, fw.segments.len());
-
-    let engine = Engine::new_arm926()?;
+    if !quiet {
+        println!("firmware {} entry {:#x} (physical {:#x}), {} segments", path.display(), fw.entry_virtual, fw.entry_physical, fw.segments.len());
+    }
+    let engine = Engine::new_arm926().map_err(|e| e.to_string())?;
     let mut ram: Vec<(u32, u32)> = FULL_BOOT_RAM.to_vec();
     ram.extend(bootstrap::bootinfo_ram(&fw)?);
-    map_memory(&engine, &fw, &ram)?;
+    map_memory(&engine, &fw, &ram).map_err(|e| e.to_string())?;
     bootstrap::prepare_shared_configuration(&engine, &fw)?;
     let nand = dev::nandctl::NandController::new(nand::build_image(&fw)?);
-    let nv = match &nv_path {
+    let nv = match &o.nv {
         Some(p) if p.exists() => Some(nv::NvOverride::load(p)?),
         _ => None,
     };
-    println!("nv dump: {}", if nv.is_some() { "loaded" } else { "none" });
-    let mut m = machine::Machine::new(engine, &fw, nand, nv, limit);
-    if let Some(t) = &trace {
-        m.trace = Some(std::io::BufWriter::new(std::fs::File::create(t)?));
+    if !quiet {
+        println!("nv dump: {}", if nv.is_some() { "loaded" } else { "none" });
+    }
+    let mut m = machine::Machine::new(engine, &fw, nand, nv, o.limit);
+    if let Some(t) = &o.trace {
+        m.trace = Some(std::io::BufWriter::new(std::fs::File::create(t).map_err(|e| e.to_string())?));
     }
     m.attach()?;
     if let Ok(pc) = std::env::var("SKYEMU_DEBUG_PC") {
-        let pc = u32::from_str_radix(pc.trim_start_matches("0x"), 16)?;
+        let pc = u32::from_str_radix(pc.trim_start_matches("0x"), 16).map_err(|e| e.to_string())?;
         extern "C" fn dbg(uc: *mut uc::UcEngine, address: u64, _size: u32, _user: *mut std::ffi::c_void) {
             let e = Engine::from_raw(uc);
             let regs: Vec<String> = (0..13).map(|i| format!("r{i}={:#x}", e.reg(uc::REG_R0 + i))).collect();
             eprintln!("debug {address:#x} {} cpsr={:#x}", regs.join(" "), e.reg(uc::REG_CPSR));
         }
-        unsafe { m.e.hook_raw(uc::UC_HOOK_CODE, dbg as *mut std::ffi::c_void, std::ptr::null_mut(), pc as u64, pc as u64)?; }
+        unsafe { m.e.hook_raw(uc::UC_HOOK_CODE, dbg as *mut std::ffi::c_void, std::ptr::null_mut(), pc as u64, pc as u64).map_err(|e| e.to_string())?; }
     }
     m.e.set_reg(uc::REG_CPSR, 0xD3);
+    Ok(m)
+}
 
+fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
+    let mut m = build_machine(o, false)?;
     let started = std::time::Instant::now();
     let ptr: *mut machine::Machine = &mut *m;
     let step = 50_000_000;
@@ -124,5 +127,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         t.flush()?;
     }
     println!("stop {} {}", m.stop, m.stop_detail.clone().unwrap_or_default());
+    Ok(())
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().collect();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut o = Options { limit: 4_000_000_000, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: 2, realtime: true };
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--trace" => { o.trace = Some(PathBuf::from(&args[i + 1])); i += 1; }
+            "--nv" => { o.nv = Some(PathBuf::from(&args[i + 1])); i += 1; }
+            "--scale" => { o.scale = args[i + 1].parse()?; i += 1; }
+            "--no-nv" => o.nv = None,
+            "--no-realtime" => o.realtime = false,
+            "--headless" => o.headless = true,
+            a => { o.limit = a.replace('_', "").parse().map_err(|_| format!("bad argument {a}"))?; o.headless = true; }
+        }
+        i += 1;
+    }
+    if o.headless {
+        return headless(&o);
+    }
+    let shared = gui::new_shared();
+    let worker_shared = shared.clone();
+    let realtime = o.realtime;
+    let options = Options { trace: o.trace.clone(), nv: o.nv.clone(), ..o };
+    std::thread::spawn(move || gui::emulator_thread(worker_shared, move || build_machine(&options, true), realtime));
+    gui::run_window(shared, o.scale);
     Ok(())
 }
