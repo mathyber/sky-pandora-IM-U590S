@@ -1271,6 +1271,9 @@ impl Machine {
         self.uim.card = true;
         self.uim.inserted = true;
     }
+    pub fn set_probe_imsi(&mut self, digits: &str) -> Result<(), String> {
+        self.uim.set_probe_imsi(digits)
+    }
     /// SIM switch: the card model on, the card in or out of the slot.
     pub fn set_sim(&mut self, inserted: bool) {
         self.uim.set_inserted(inserted);

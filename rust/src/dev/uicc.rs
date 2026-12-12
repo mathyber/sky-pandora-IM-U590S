@@ -58,6 +58,16 @@ pub struct Card {
 }
 
 impl Card {
+    /// Research probe: change only EF_IMSI; EF_AD still declares a two-digit MNC.
+    pub fn set_imsi(&mut self, digits: &str) -> Result<(), String> {
+        if digits.len() != 15 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("probe IMSI must contain exactly 15 ASCII digits".into());
+        }
+        let i = self.index(0x6F07, Some(ADF)).unwrap() as u32;
+        self.data.insert(i, imsi_bytes(digits));
+        Ok(())
+    }
+
     pub fn new() -> Self {
         let n = |parent, fid, kind, sfi, name| Node { parent, fid, kind, sfi, name };
         let nodes = vec![
@@ -344,3 +354,28 @@ pub fn hex(bytes: &[u8]) -> String {
 }
 
 crate::snap_struct!(Card { data, current_df, current_ef, pending, command; skip nodes });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn foreign_imsi_changes_only_the_requested_file() {
+        let mut card = Card::new();
+        let before = card.data.clone();
+        card.set_imsi("250010000000001").unwrap();
+        assert_eq!(card.contents(0x6F07), &[8, 0x29, 0x05, 0x10, 0, 0, 0, 0, 0x10]);
+        let changed: Vec<_> = card.data.iter().filter(|(k, v)| before.get(k) != Some(v)).collect();
+        assert_eq!(changed.len(), 1);
+    }
+
+    #[test]
+    fn invalid_imsi_does_not_change_card() {
+        let mut card = Card::new();
+        let before = card.data.clone();
+        for value in ["", "25001", "25001000000000x", "2500100000000001"] {
+            assert!(card.set_imsi(value).is_err());
+            assert_eq!(card.data, before);
+        }
+    }
+}

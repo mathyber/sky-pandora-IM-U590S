@@ -30,6 +30,9 @@ pub struct Uim {
     rfwr: u32,
 }
 impl Uim {
+    pub fn set_probe_imsi(&mut self, digits: &str) -> Result<(), String> {
+        self.uicc.set_imsi(digits)
+    }
     pub const BASE: u32 = 0x8000_4000;
     const OFFSETS: [u32; 14] = [0x100, 0x104, 0x108, 0x110, 0x114, 0x118, 0x11C, 0x128, 0x12C, 0x130, 0x134, 0x138, 0x13C, 0x120];
     const SR: u32 = 0x108;

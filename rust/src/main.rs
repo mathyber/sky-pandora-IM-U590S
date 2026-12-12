@@ -72,6 +72,7 @@ struct Options {
     power: Vec<(u64, u64)>,
     /// UIM probe card (hypothesis, off by default).
     uim_card: bool,
+    uim_imsi: Option<String>,
     /// Card model on with an empty slot (--no-sim; the window's SIM switch off at boot).
     no_sim: bool,
     /// Headless: guest virtual ranges to print as words at the end.
@@ -179,6 +180,9 @@ fn build_machine(o: &Options, quiet: bool, firmware: Option<&std::path::Path>) -
     m.turbo = o.turbo;
     if o.uim_card {
         m.insert_probe_card();
+    }
+    if let Some(imsi) = &o.uim_imsi {
+        m.set_probe_imsi(imsi)?;
     }
     if o.no_sim {
         m.set_sim(false);
@@ -327,7 +331,7 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), power: Vec::new(), dumps: Vec::new(), uim_card: false, no_sim: false, firmware: None, host_time: false, png: None,
+    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), power: Vec::new(), dumps: Vec::new(), uim_card: false, uim_imsi: None, no_sim: false, firmware: None, host_time: false, png: None,
                          snapshot: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("snapshots").join("quick.snap"), load: false, boot: false, save_at: None };
     let mut i = 1;
     while i < args.len() {
@@ -346,6 +350,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--save-at" => { o.save_at = Some(args[i + 1].replace('_', "").parse()?); i += 1; }
             "--png" => { o.png = Some(PathBuf::from(&args[i + 1])); i += 1; }
             "--uim-card" => o.uim_card = true,
+            "--uim-imsi" => {
+                let imsi = args.get(i + 1).ok_or("--uim-imsi requires 15 digits")?;
+                if imsi.len() != 15 || !imsi.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err("--uim-imsi requires exactly 15 ASCII digits".into());
+                }
+                o.uim_imsi = Some(imsi.clone());
+                o.uim_card = true;
+                o.boot = true;
+                i += 1;
+            }
             "--host-time" => o.host_time = true,
             "--firmware" => { o.firmware = Some(PathBuf::from(&args[i + 1])); i += 1; }
             "--no-sim" => o.no_sim = true,
@@ -368,6 +382,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             a => { o.limit = a.replace('_', "").parse().map_err(|_| format!("bad argument {a}"))?; o.headless = true; }
         }
         i += 1;
+    }
+    if o.uim_imsi.is_some() && (o.load || o.no_sim) {
+        return Err("--uim-imsi requires a fresh boot with a card (no --load or --no-sim)".into());
     }
     if o.headless {
         return headless(&o);
