@@ -283,6 +283,18 @@ pub struct EarlyIrq {
     pub halt_request: bool,
 }
 
+/// External memory card detect: GPIO bank 4 bit 25, low = card in (sys_hs_SenseExtMem reads
+/// 0x8000093C and treats the bit set as an empty slot; the reference profile has it set).
+pub const MEMORY_CARD_DETECT_BIT: u32 = 1 << 25;
+
+impl EarlyIrq {
+    /// Memory card slot state at power-on (no hot swap: the slot is under the battery).
+    pub fn set_memory_card_detect(&mut self, inserted: bool) {
+        let bits = self.gpio_input_bits.entry(4).or_insert(0);
+        if inserted { *bits &= !MEMORY_CARD_DETECT_BIT } else { *bits |= MEMORY_CARD_DETECT_BIT }
+    }
+}
+
 fn gpio_in_bank(off: u32) -> Option<u32> {
     match off {
         0x934 => Some(0),

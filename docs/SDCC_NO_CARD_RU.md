@@ -26,8 +26,8 @@
 |---|---|---|
 | 0 | `0x01` | CMDCRCFAIL |
 | 1 | `0x04` | CMDTIMEOUT |
-| 2 | `0x08` | DATACRCFAIL |
-| 3 | `0x10` | DATATIMEOUT |
+| 2 | `0x08` | DATATIMEOUT (исправлено 12 декабря, см. [SD_CARD_RU.md](SD_CARD_RU.md)) |
+| 3 | `0x10` | TXUNDERRUN |
 | 5 | `0x40` | CMDRESPEND |
 | 6 | `0x80` | CMDSENT |
 

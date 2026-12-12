@@ -2,22 +2,75 @@
 use super::{map_of, Map, Windows, R, W_DL, W_RXFE, W_SBI};
 use super::sbi::ByteRegs;
 use crate::bail;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 // ---------------------------------------------------------------- SDCC
+/// Status bits: the jump table of HAL_sdcc_StatusCheckFlag (0x011A3280), Qualcomm MCI layout
+/// (docs/SD_CARD_RU.md).
+pub mod sdcc_status {
+    pub const CMD_TIMEOUT: u32 = 0x04;
+    pub const CMD_RESPONSE_END: u32 = 0x40;
+    pub const CMD_SENT: u32 = 0x80;
+    pub const DATA_END: u32 = 0x100;
+    pub const DATA_BLOCK_END: u32 = 0x400;
+    pub const TX_FIFO_EMPTY: u32 = 0x4_0000;
+    pub const RX_DATA_AVAILABLE: u32 = 0x20_0000;
+    /// The card released busy after programming (HAL flag 11), for commands with PROG_ENA.
+    pub const PROGRAM_DONE: u32 = 0x80_0000;
+}
+/// COMMAND bit 11: report PROGRAM_DONE when the card finishes programming.
+const SDCC_PROG_ENA: u32 = 0x800;
 pub struct Sdcc {
     values: Map,
     status: u32,
     pub command_count: u32,
+    /// Memory card in the slot (`--sd-card`); None: empty slot (the reference trace).
+    pub card: Option<crate::dev::sdcard::SdCard>,
+    /// Data of the last command waiting for the data path (card to host).
+    rx_pending: Vec<u8>,
+    /// Bytes the host can read from the FIFO now.
+    rx_fifo: Vec<u8>,
+    rx_pos: usize,
+    /// Write in progress: byte address, bytes expected, bytes received.
+    tx: Option<(u64, usize)>,
+    tx_data: Vec<u8>,
+    /// PROG_ENA command waiting for the end of its write data.
+    program_pending: bool,
 }
 impl Sdcc {
     pub const BASE: u32 = 0x5000_0000;
+    /// sdcc_ctrl0_isr: tramp 0x5C -> HAL 0x61 -> second-level group 4 (status 0x80000490,
+    /// enable 0x8000044C bit 0, clear 0x8000041C) -> PIC vector 29.
+    pub const PIC_VECTOR: u32 = 29;
+    pub const GROUP_ENABLE: u32 = 0x44C;
+    pub const GROUP_STATUS: u32 = 0x490;
+    pub const GROUP_BIT: u32 = 1;
+    /// Interrupt request: STATUS & MASK0 (0x3C), only with a card (the empty slot never
+    /// enabled one in the reference trace).
+    pub fn irq_pending(&self) -> bool {
+        self.card.is_some() && self.status & self.values[&0x3C] != 0
+    }
+    /// FIFO window (PL180 0x80..0xBC).
+    const FIFO: std::ops::Range<u32> = 0x80..0xC0;
     pub fn new() -> Self {
         let mut values = Map::new();
         for o in [0x00, 0x04, 0x08, 0x0C, 0x24, 0x28, 0x2C, 0x3C, 0x40] {
             values.insert(o, 0);
         }
-        Sdcc { values, status: 0, command_count: 0 }
+        Sdcc { values, status: 0, command_count: 0, card: None, rx_pending: Vec::new(),
+               rx_fifo: Vec::new(), rx_pos: 0, tx: None, tx_data: Vec::new(), program_pending: false }
+    }
+    pub fn insert_card(&mut self, image: Option<std::path::PathBuf>) {
+        self.card = Some(crate::dev::sdcard::SdCard::new(image));
+        for o in [0x10, 0x14, 0x18, 0x1C, 0x20] {
+            self.values.insert(o, 0);
+        }
+    }
+    /// Empty slot again: the reset state of the reference model.
+    pub fn remove_card(&mut self) {
+        let command_count = self.command_count;
+        *self = Sdcc::new();
+        self.command_count = command_count;
     }
     pub fn read(&mut self, off: u32, size: u32) -> R<u32> {
         if size != 4 {
@@ -26,12 +79,26 @@ impl Sdcc {
         if off == 0x34 {
             return Ok(self.status);
         }
+        if self.card.is_some() && Self::FIFO.contains(&off) {
+            let mut word = 0u32;
+            for i in 0..4 {
+                word |= (self.rx_fifo.get(self.rx_pos).copied().unwrap_or(0) as u32) << (8 * i);
+                self.rx_pos += 1;
+            }
+            if self.rx_pos >= self.rx_fifo.len() {
+                self.status &= !sdcc_status::RX_DATA_AVAILABLE;
+            }
+            return Ok(word);
+        }
         match self.values.get(&off) {
             Some(v) => Ok(*v),
             None => bail!("Unknown SDCC read {off:#x}/{size}"),
         }
     }
     pub fn write(&mut self, off: u32, size: u32, value: u32) -> R<()> {
+        if self.card.is_some() && size == 4 && Self::FIFO.contains(&off) {
+            return self.fifo_write(value);
+        }
         if size != 4 || !(self.values.contains_key(&off) || off == 0x38) {
             bail!("Unknown SDCC write {off:#x}/{size}");
         }
@@ -40,6 +107,10 @@ impl Sdcc {
             return Ok(());
         }
         if off == 0x0C && value & 0x400 != 0 {
+            if self.card.is_some() {
+                self.values.insert(off, value);
+                return self.card_command(value);
+            }
             if value & !0x7FF != 0 || value & 0x300 != 0 {
                 bail!("SDCC active command {value:#x}, argument {:#x}", self.values[&0x08]);
             }
@@ -48,9 +119,130 @@ impl Sdcc {
             self.command_count += 1;
         }
         if off == 0x2C && value & 1 != 0 {
-            bail!("SDCC data transfer is not modeled");
+            if self.card.is_none() {
+                bail!("SDCC data transfer is not modeled");
+            }
+            self.values.insert(off, value);
+            return self.start_data(value);
         }
         self.values.insert(off, value);
+        Ok(())
+    }
+
+    fn card_command(&mut self, value: u32) -> R<()> {
+        use crate::dev::sdcard::{Response, Transfer};
+        if value & 0x300 != 0 || value & !0x1FFF != 0 {
+            bail!("SDCC command bits {value:#x} with a card, argument {:#x}", self.values[&0x08]);
+        }
+        let index = value & 0x3F;
+        let arg = self.values[&0x08];
+        self.command_count += 1;
+        if std::env::var_os("SKYEMU_SD_TRACE").is_some() {
+            eprintln!("sdcc: COMMAND {value:#06x} ARGUMENT {arg:#x}");
+        }
+        let (response, transfer) = self.card.as_mut().unwrap().command(index, arg);
+        let wants = value & 0x40 != 0;
+        match response {
+            _ if !wants => self.status |= sdcc_status::CMD_SENT,
+            Response::None => self.status |= sdcc_status::CMD_TIMEOUT,
+            Response::Short(r) => {
+                self.values.insert(0x10, index);
+                self.values.insert(0x14, r);
+                self.status |= sdcc_status::CMD_RESPONSE_END;
+            }
+            Response::Long(r) => {
+                self.values.insert(0x10, 0x3F);
+                for i in 0..4u32 {
+                    self.values.insert(0x14 + 4 * i, (r >> (96 - 32 * i)) as u32);
+                }
+                self.status |= sdcc_status::CMD_RESPONSE_END;
+            }
+        }
+        let writes = matches!(transfer, Transfer::Write { .. });
+        match transfer {
+            Transfer::None => {}
+            Transfer::Read(data) => self.rx_pending = data,
+            Transfer::Write { address, len } => {
+                self.tx = Some((address, len));
+                self.tx_data.clear();
+            }
+        }
+        // Programming is instant: busy ends with the write data, or at once without data.
+        if value & SDCC_PROG_ENA != 0 {
+            if writes || self.tx.is_some() {
+                self.program_pending = true;
+            } else {
+                self.status |= sdcc_status::PROGRAM_DONE;
+            }
+        }
+        Ok(())
+    }
+
+    /// DATACTRL enable: blocksize << 4, bit 1 direction (card to host), bit 3 DMA.
+    fn start_data(&mut self, control: u32) -> R<()> {
+        if std::env::var_os("SKYEMU_SD_TRACE").is_some() {
+            eprintln!("sdcc: DATACTRL {control:#x} DATALENGTH {:#x} status {:#x}", self.values[&0x28], self.status);
+        }
+        // DMA (bit 3): the same FIFO, drained or filled by a data mover box command.
+        let len = self.values[&0x28] as usize;
+        if control & 2 != 0 {
+            let mut data = std::mem::take(&mut self.rx_pending);
+            let card = self.card.as_mut().unwrap();
+            while data.len() < len {
+                match card.stream_next() {
+                    Some(b) => data.extend(b),
+                    None => break,
+                }
+            }
+            data.resize(len, 0);
+            self.rx_fifo = data;
+            self.rx_pos = 0;
+            self.status |= sdcc_status::RX_DATA_AVAILABLE | sdcc_status::DATA_END | sdcc_status::DATA_BLOCK_END;
+        } else {
+            if self.tx.is_none() {
+                bail!("SDCC write data phase without a write command (DATACTRL {control:#x})");
+            }
+            self.status |= sdcc_status::TX_FIFO_EMPTY;
+        }
+        Ok(())
+    }
+
+    /// FIFO window for the data mover: physical addresses of the FIFO words.
+    pub fn fifo_address(address: u32) -> bool {
+        address >= Self::BASE + Self::FIFO.start && address < Self::BASE + Self::FIFO.end
+    }
+    /// Bytes waiting in the receive FIFO (card to host).
+    pub fn fifo_readable(&self) -> usize {
+        self.rx_fifo.len().saturating_sub(self.rx_pos)
+    }
+    /// A write data phase is running (DATACTRL enabled towards the card).
+    pub fn fifo_writable(&self) -> bool {
+        self.tx.is_some() && self.values[&0x2C] & 3 == 1
+    }
+    pub fn fifo_read_word(&mut self) -> R<u32> {
+        self.read(Self::FIFO.start, 4)
+    }
+    pub fn fifo_write_word(&mut self, value: u32) -> R<()> {
+        self.write(Self::FIFO.start, 4, value)
+    }
+    fn fifo_write(&mut self, value: u32) -> R<()> {
+        let Some((address, len)) = self.tx else {
+            bail!("SDCC FIFO write {value:#x} without a write command");
+        };
+        self.tx_data.extend_from_slice(&value.to_le_bytes());
+        let want = (self.values[&0x28] as usize).max(len);
+        if self.tx_data.len() >= want {
+            let data = std::mem::take(&mut self.tx_data);
+            self.card.as_mut().unwrap().write_bytes(address, &data[..want]);
+            if std::env::var_os("SKYEMU_SD_TRACE").is_some() {
+                eprintln!("sdcc: write data {want:#x} bytes at {address:#x} stored");
+            }
+            self.tx = None;
+            self.status |= sdcc_status::DATA_END | sdcc_status::DATA_BLOCK_END;
+            if std::mem::take(&mut self.program_pending) {
+                self.status |= sdcc_status::PROGRAM_DONE;
+            }
+        }
         Ok(())
     }
 }
@@ -607,8 +799,47 @@ pub struct Dmov {
     device_init_phase: u32,
     probe: Option<(u32, u32)>,
     probe_remaining: u32,
+    /// Channel commands (docs/SD_CARD_RU.md): (domain * 16 + channel, CMD_PTR value) waiting
+    /// for the machine to run them, and result words per channel not read yet.
+    pub queued: Vec<(u32, u32)>,
+    results: BTreeMap<u32, Vec<u32>>,
+    pub commands_done: u64,
 }
 impl Dmov {
+    /// PIC source of dmov_dev0_isr: tramp 0x3A -> HAL 0x38 -> vector 16 (bank 0, 0x10000).
+    pub const PIC_VECTOR: u32 = 16;
+    /// Result word of a finished command: valid (bit 31) and done (bit 1).
+    pub const RESULT_DONE: u32 = 0x8000_0002;
+    pub fn complete(&mut self, channel: u32) {
+        self.results.entry(channel).or_default().push(Self::RESULT_DONE);
+        self.commands_done += 1;
+    }
+    pub fn irq_pending(&self) -> bool {
+        self.results.values().any(|r| !r.is_empty())
+    }
+    fn channel_reads(&mut self, off: u32, size: u32) -> Option<u32> {
+        let (domain, word) = (off / 0x400, off % 0x400);
+        if size != 4 || domain >= 4 || word % 4 != 0 {
+            return None;
+        }
+        let channel = |w: u32, base: u32| domain * 16 + (w - base) / 4;
+        match word {
+            // RSLT: pops one result word, 0 when none.
+            0x40..=0x7C => {
+                let r = self.results.entry(channel(word, 0x40)).or_default();
+                Some(if r.is_empty() { 0 } else { r.remove(0) })
+            }
+            // STATUS: CMD_PTR_RDY always; result count (bits 29..31) and RSLT_VALID (bit 1).
+            0x200..=0x23C => {
+                let count = self.results.get(&channel(word, 0x200)).map_or(0, |r| r.len() as u32).min(7);
+                Some(1 | (count << 29) | if count != 0 { 2 } else { 0 })
+            }
+            // SEC_DOMAIN_IRQ_STATUS: channels of this domain with results.
+            0x380 => Some((0..16).filter(|c| self.results.get(&(domain * 16 + c)).map_or(false, |r| !r.is_empty()))
+                                 .fold(0, |m, c| m | 1 << c)),
+            _ => None,
+        }
+    }
     pub const BASE: u32 = 0x9040_0000;
     pub fn ci_offset(off: u32) -> bool {
         (0x390..0x3A4).contains(&off) && off % 4 == 0
@@ -625,6 +856,9 @@ impl Dmov {
             device_init_phase: 0,
             probe: None,
             probe_remaining: 0,
+            queued: Vec::new(),
+            results: BTreeMap::new(),
+            commands_done: 0,
         }
     }
     fn word_range(word: u32, lo: u32, hi: u32) -> bool {
@@ -706,6 +940,9 @@ impl Dmov {
             }
         }
         if (off, size) != (0x3D8, 4) {
+            if let Some(v) = self.channel_reads(off, size) {
+                return Ok(v);
+            }
             bail!("Unknown DMOV bus control initial value");
         }
         Ok(self.value)
@@ -756,6 +993,14 @@ impl Dmov {
             if Self::word_range(off, 0x240, 0x260) {
                 self.channel_configuration.insert(off, value);
             }
+            return Ok(());
+        }
+        // CMD_PTR (0x000 + 4 * channel per domain): the machine runs the command list.
+        if size == 4 && off / 0x400 < 4 && off % 0x400 < 0x40 && off % 4 == 0 {
+            if value >> 29 != 0 {
+                bail!("DMOV CMD_PTR {value:#x}: only the pointer-list mode 0 is modeled");
+            }
+            self.queued.push(((off / 0x400) * 16 + (off % 0x400) / 4, value));
             return Ok(());
         }
         if (off, size) != (0x3D8, 4) || value & 0x3FF != 0xC0 {
@@ -1108,7 +1353,7 @@ impl Cgc {
 #[allow(dead_code)]
 fn _unused(_: HashMap<u32, u32>) {}
 
-crate::snap_struct!(Sdcc { values, status, command_count });
+crate::snap_struct!(Sdcc { values, status, command_count, card, rx_pending, rx_fifo, rx_pos, tx, tx_data, program_pending });
 crate::snap_struct!(MiscClock { value });
 crate::snap_struct!(ClockBoot { values });
 crate::snap_struct!(Pll { values });
@@ -1121,7 +1366,7 @@ crate::snap_struct!(SleepControllers { status, values, acked });
 crate::snap_struct!(AuxClock { sleepctl, pdm_values, hw_misc, ssbi, value, initial_read, initial_written, clear_read,
                                clear_written, control04, parameters, pulse_phase, pulse_read_pending });
 crate::snap_struct!(Dmov { start_status_bits, start_drain, start_drain_remaining, debug_bit0, channel_configuration, value,
-                           ci_read_pending, device_init_phase, probe, probe_remaining });
+                           ci_read_pending, device_init_phase, probe, probe_remaining, queued, results, commands_done });
 crate::snap_struct!(ClockGate { reads, writes, rxf_discarded_reads, stmr_events, stmr_latched, stmr_event_status });
 crate::snap_struct!(RxfeLatches { unwritten, values; skip windows, excluded });
 crate::snap_struct!(SbiHwRequestEnable { values });

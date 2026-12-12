@@ -10,6 +10,7 @@ pub mod i2c;
 pub mod nandctl;
 pub mod pic;
 pub mod sbi;
+pub mod sdcard;
 pub mod uicc;
 pub mod uim;
 pub mod usb;

@@ -55,6 +55,8 @@ pub enum Input {
     /// SIM switch: the card sits under the battery, so this restarts the phone with the slot
     /// state flipped (power off, swap, power on).
     Sim,
+    /// Memory card switch: also under the battery, restarts the same way.
+    MemoryCard,
     /// Boot another firmware file (picked in the window).
     Firmware(std::path::PathBuf),
     /// Held input from the window: pressed until the matching Up (at least TAP_MS / KEY_MS).
@@ -89,6 +91,8 @@ pub struct Shared {
     pub guest_assert: Option<String>,
     /// SIM card in the slot (the running machine's state).
     pub sim: bool,
+    /// Memory card in the slot.
+    pub memory_card: bool,
     /// Firmware file and its check against the reference.
     pub firmware_note: String,
 }
@@ -208,7 +212,7 @@ pub fn apply_input(m: &mut Machine, input: Input) {
             m.power.release = NEVER;
         }
         Input::PowerUp => m.power.release = (now + 1).max(m.power.at + hold(KEY_MS)),
-        Input::Save | Input::Load | Input::Sim | Input::Firmware(_) => {}
+        Input::Save | Input::Load | Input::Sim | Input::MemoryCard | Input::Firmware(_) => {}
     }
 }
 
@@ -296,8 +300,9 @@ pub fn emulator_thread(shared: Arc<Mutex<Shared>>, build: impl Fn(Option<&std::p
                 s.touch_hold = hold;
                 s.dirty = true;
             }
-            if s.sim != machine.sim_inserted() {
+            if s.sim != machine.sim_inserted() || s.memory_card != machine.memory_card_inserted() {
                 s.sim = machine.sim_inserted();
+                s.memory_card = machine.memory_card_inserted();
                 s.dirty = true;
             }
             s.now = machine.now;
@@ -320,8 +325,11 @@ pub fn emulator_thread(shared: Arc<Mutex<Shared>>, build: impl Fn(Option<&std::p
                 Input::Save => note(save_snapshot_file(&machine, &shared, &snapshot).unwrap_or_else(failed)),
                 Input::Firmware(path) => {
                     let previous = firmware.replace(Some(path));
+                    let (sim, card) = (machine.sim_inserted(), machine.memory_card_inserted());
                     match fresh() {
-                        Ok(m) => {
+                        Ok(mut m) => {
+                            m.set_sim(sim);
+                            m.set_memory_card(card);
                             machine = m;
                             origin = (Instant::now(), machine.now);
                             note("Прошивка сменена, телефон включается заново".into());
@@ -332,14 +340,24 @@ pub fn emulator_thread(shared: Arc<Mutex<Shared>>, build: impl Fn(Option<&std::p
                         }
                     }
                 }
-                Input::Sim => {
-                    let inserted = !machine.sim_inserted();
+                Input::Sim | Input::MemoryCard => {
+                    // Both slots sit under the battery: power off, flip one, power on; the
+                    // other slot keeps its state.
+                    let (mut sim, mut card) = (machine.sim_inserted(), machine.memory_card_inserted());
+                    let text = if matches!(input, Input::Sim) {
+                        sim = !sim;
+                        if sim { "SIM вставлена" } else { "SIM вынута" }
+                    } else {
+                        card = !card;
+                        if card { "Карта памяти вставлена" } else { "Карта памяти вынута" }
+                    };
                     match fresh() {
                         Ok(mut m) => {
-                            m.set_sim(inserted);
+                            m.set_sim(sim);
+                            m.set_memory_card(card);
                             machine = m;
                             origin = (Instant::now(), machine.now);
-                            note(if inserted { "SIM вставлена, телефон включается заново".into() } else { "SIM вынута, телефон включается заново".into() });
+                            note(format!("{text}, телефон включается заново"));
                         }
                         Err(e) => note(format!("Перезапуск: ошибка: {e}")),
                     }
@@ -553,8 +571,8 @@ fn colorref(rgb: u32) -> u32 {
     (rgb >> 16 & 0xFF) | (rgb & 0xFF00) | (rgb & 0xFF) << 16
 }
 
-const BUTTONS: [&str; 9] = ["1  камера (0x1E)", "2  громк+ (0x1C)", "3  громк− (0x1D)", "4  End / питание", "5  шторка камеры (сзади)",
-                            "6  SIM", "F5  сохранить снимок", "F9  загрузить снимок", "Прошивка… (перезапуск)"];
+const BUTTONS: [&str; 10] = ["1  камера (0x1E)", "2  громк+ (0x1C)", "3  громк− (0x1D)", "4  End / питание", "5  шторка камеры (сзади)",
+                            "6  SIM", "7  карта памяти", "F5  сохранить снимок", "F9  загрузить снимок", "Прошивка… (перезапуск)"];
 /// Side keys on the body (front view). Fractions of the body height from the user manual (p. 17)
 /// and the side photos 05.jpg / 06.jpg; `button` is the BUTTONS index (keyboard digit - 1).
 struct SideKey {
@@ -574,12 +592,13 @@ const SIDE_KEYS: [SideKey; 4] = [
 const SIDE_PARTS: [(bool, f64, f64, &str); 2] = [(false, 0.18, 0.30, "I/O"), (true, 0.53, 0.56, "ИК-порт")];
 /// BUTTONS from this index are panel buttons; the first ones are the side keys.
 const FIRST_PANEL_BUTTON: usize = 4;
-/// Button caption; the SIM button shows the slot state.
-fn button_label(i: usize, sim: bool) -> String {
-    if i == 5 {
-        format!("6  SIM: {} (перезапуск)", if sim { "есть → вынуть" } else { "нет → вставить" })
-    } else {
-        BUTTONS[i].to_string()
+/// Button caption; the SIM and memory card buttons show the slot state.
+fn button_label(i: usize, sim: bool, memory_card: bool) -> String {
+    let slot = |present: bool| if present { "есть → вынуть" } else { "нет → вставить" };
+    match i {
+        5 => format!("6  SIM: {} (перезапуск)", slot(sim)),
+        6 => format!("7  Карта: {} (перезапуск)", slot(memory_card)),
+        _ => BUTTONS[i].to_string(),
     }
 }
 fn button_input(i: usize) -> Input {
@@ -590,8 +609,9 @@ fn button_input(i: usize) -> Input {
         3 => Input::Power,
         4 => Input::Cover,
         5 => Input::Sim,
-        6 => Input::Save,
-        7 => Input::Load,
+        6 => Input::MemoryCard,
+        7 => Input::Save,
+        8 => Input::Load,
         _ => Input::Firmware(std::path::PathBuf::new()), // the window opens the file dialog
     }
 }
@@ -935,13 +955,13 @@ impl App {
                 let t: Vec<u16> = line.encode_utf16().collect();
                 TextOutW(mem, self.right_x(), 10 + i as i32 * 18, t.as_ptr(), t.len() as i32);
             }
-            let sim = s.sim;
+            let (sim, memory_card) = (s.sim, s.memory_card);
             drop(s);
             let button_brush = CreateSolidBrush(colorref(0x33_3340));
             for i in FIRST_PANEL_BUTTON..BUTTONS.len() {
                 let r = self.button_rect(i);
                 FillRect(mem, &r, button_brush);
-                let t: Vec<u16> = button_label(i, sim).encode_utf16().collect();
+                let t: Vec<u16> = button_label(i, sim, memory_card).encode_utf16().collect();
                 TextOutW(mem, r.left + 10, r.top + 7, t.as_ptr(), t.len() as i32);
             }
             DeleteObject(button_brush);
@@ -1016,7 +1036,7 @@ extern "system" fn wndproc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
             }
             0x100 => {
                 let repeat = l & (1 << 30) != 0;
-                if let Some(i) = (0x31..=0x36).position(|k| k == w) {
+                if let Some(i) = (0x31..=0x37).position(|k| k == w) {
                     if !repeat {
                         app.press_button(i);
                     }
@@ -1103,6 +1123,7 @@ pub fn new_shared() -> Arc<Mutex<Shared>> {
         touch_hold: false,
         guest_assert: None,
         sim: false,
+        memory_card: false,
         firmware_note: String::new(),
     }))
 }

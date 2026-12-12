@@ -528,6 +528,10 @@ impl Machine {
                 if self.uim.card && (off, size) == (0x48C, 4) {
                     return Ok(if self.uim.irq_pending() { Uim::GROUP_BIT } else { 0 });
                 }
+                // Group 0x44C: the memory card controller (bit 0), only with a card.
+                if self.sdcc.card.is_some() && (off, size) == (Sdcc::GROUP_STATUS, 4) {
+                    return Ok(if self.sdcc.irq_pending() { Sdcc::GROUP_BIT } else { 0 });
+                }
                 if off == 0x4A4 || off == 0x4A8 {
                     let (site, caller) = if off == 0x4A4 { (0xE82CC2, 0x2E58AF5) } else { (0xE82CB8, 0x2E58AE9) };
                     let extra = off == 0x4A8 && lr == 0x5D084B;
@@ -639,7 +643,13 @@ impl Machine {
                 self.usb.write(off, size, value)
             }
             Dev::Usb2 => self.usb2.write(off, size, value, pc),
-            Dev::Sdcc => self.sdcc.write(off, size, value),
+            Dev::Sdcc => {
+                self.sdcc.write(off, size, value)?;
+                if !self.dmov.queued.is_empty() {
+                    self.run_dmov()?;
+                }
+                Ok(())
+            }
             Dev::Irq => {
                 if off == 0xA68 {
                     return self.usb.write_phy_control(off, size, value, pc);
@@ -692,7 +702,11 @@ impl Machine {
                     0x1E418BE | 0x1E41906 => DmovWrite::Channel,
                     _ => DmovWrite::Plain,
                 };
-                self.dmov.write(off, size, value, kind)
+                self.dmov.write(off, size, value, kind)?;
+                if !self.dmov.queued.is_empty() {
+                    self.run_dmov()?;
+                }
+                Ok(())
             }
             Dev::I2cCtl => self.i2c_control.write(off, size, value),
             Dev::Uim => self.uim.write(&mut self.win, off, size, value),
@@ -738,6 +752,107 @@ impl Machine {
     fn pic_ready(&self, vector: u32) -> bool {
         let pic = &self.irq.single_pending;
         pic.pending == Some(vector) && pic.active.is_none() && pic.asserted(&self.irq.enable) && !masked(&self.e)
+    }
+
+    /// Run queued data mover commands whose peripheral is ready (docs/SD_CARD_RU.md).
+    /// CMD_PTR points to a pointer list (bit 31 = last pointer, bits 29..30 = 0: command list,
+    /// address >> 3); a command list ends at the command with bit 31 (LC). Modes: 0 single
+    /// (cmd, src, dst, len), 3 box (cmd, src, dst, row lengths, row counts, row offsets).
+    /// Only memory and the SDCC FIFO are known endpoints; SDCC commands wait for its data path.
+    fn run_dmov(&mut self) -> R<()> {
+        let mut i = 0;
+        while i < self.dmov.queued.len() {
+            let (channel, ptr) = self.dmov.queued[i];
+            let commands = self.dmov_commands(ptr)?;
+            let ready = commands.iter().all(|c| {
+                let (src, dst) = (c[1], c[2]);
+                (!Sdcc::fifo_address(src) || self.sdcc.fifo_readable() > 0) && (!Sdcc::fifo_address(dst) || self.sdcc.fifo_writable())
+            });
+            if !ready {
+                i += 1;
+                continue;
+            }
+            for c in &commands {
+                self.dmov_execute(c)?;
+            }
+            self.dmov.queued.remove(i);
+            self.dmov.complete(channel);
+        }
+        Ok(())
+    }
+    fn dmov_commands(&mut self, ptr: u32) -> R<Vec<[u32; 6]>> {
+        let word = |m: &mut Self, a: u32| -> R<u32> {
+            let b = Mem(&m.e).read_phys(a, 4)?;
+            Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        };
+        let mut out = Vec::new();
+        let mut p = ptr << 3;
+        for _ in 0..64 {
+            let pointer = word(self, p)?;
+            if pointer >> 29 & 3 != 0 {
+                crate::bail!("DMOV pointer {pointer:#x} at {p:#x}: only command lists are modeled");
+            }
+            let mut c = (pointer & 0x1FFF_FFFF) << 3;
+            for _ in 0..256 {
+                let cmd = word(self, c)?;
+                let n = match cmd & 7 {
+                    0 => 4,
+                    3 => 6,
+                    m => crate::bail!("DMOV command {cmd:#x} at {c:#x}: mode {m} is not modeled"),
+                };
+                let mut entry = [0u32; 6];
+                for k in 0..n {
+                    entry[k] = word(self, c + 4 * k as u32)?;
+                }
+                out.push(entry);
+                c += 4 * n as u32;
+                if cmd >> 31 != 0 {
+                    break;
+                }
+            }
+            if pointer >> 31 != 0 {
+                return Ok(out);
+            }
+            p += 4;
+        }
+        crate::bail!("DMOV pointer list at {:#x} has no last pointer", ptr << 3)
+    }
+    fn dmov_execute(&mut self, c: &[u32; 6]) -> R<()> {
+        let (cmd, src, dst) = (c[0], c[1], c[2]);
+        // (rows, src row length, dst row length, src row step, dst row step)
+        let (rows, src_len, dst_len, src_step, dst_step) = if cmd & 7 == 0 {
+            (1, c[3] & 0xFFFF, c[3] & 0xFFFF, 0, 0)
+        } else {
+            (c[4] & 0xFFFF, c[3] >> 16, c[3] & 0xFFFF, c[5] >> 16, c[5] & 0xFFFF)
+        };
+        if src_len != dst_len || src_len % 4 != 0 || (c[4] >> 16 != rows && cmd & 7 == 3) {
+            crate::bail!("DMOV command {:x?}: unequal rows or lengths", c);
+        }
+        for r in 0..rows {
+            let (s, d) = (src + r * src_step, dst + r * dst_step);
+            let mut data = Vec::with_capacity(src_len as usize);
+            if s >= Sdcc::BASE && !Sdcc::fifo_address(s) {
+                crate::bail!("DMOV command {:x?}: unknown source {s:#x}", c);
+            }
+            if Sdcc::fifo_address(s) {
+                for _ in 0..src_len / 4 {
+                    data.extend_from_slice(&self.sdcc.fifo_read_word()?.to_le_bytes());
+                }
+            } else {
+                data = Mem(&self.e).read_phys(s, src_len as usize)?;
+            }
+            if Sdcc::fifo_address(d) {
+                for w in data.chunks(4) {
+                    self.sdcc.fifo_write_word(u32::from_le_bytes([w[0], w[1], w[2], w[3]]))?;
+                }
+            } else if d >= Sdcc::BASE {
+                // Device windows start at the SDCC; only its FIFO is a known endpoint.
+                crate::bail!("DMOV command {:x?}: unknown destination {d:#x}", c);
+            } else {
+                Mem(&self.e).write_phys(d, &data)?;
+            }
+        }
+        Ok(())
     }
 
     fn halt_skip(&mut self) {
@@ -953,6 +1068,20 @@ impl Machine {
             let _ = self.irq.single_pending.request(Uim::PIC_VECTOR);
         }
         if self.uim.card && self.pic_ready(Uim::PIC_VECTOR) {
+            return self.deliver();
+        }
+        // Memory card controller (PROGDONE and other enabled status bits): sdcc_ctrl0_isr.
+        if self.sdcc.irq_pending() && self.irq.group_word(Sdcc::GROUP_ENABLE) & Sdcc::GROUP_BIT != 0 && self.pic_free_enabled(Sdcc::PIC_VECTOR) {
+            let _ = self.irq.single_pending.request(Sdcc::PIC_VECTOR);
+        }
+        if self.sdcc.card.is_some() && self.pic_ready(Sdcc::PIC_VECTOR) {
+            return self.deliver();
+        }
+        // Data mover results (memory card DMA): dmov_dev0_isr.
+        if self.dmov.irq_pending() && self.pic_free_enabled(Dmov::PIC_VECTOR) {
+            let _ = self.irq.single_pending.request(Dmov::PIC_VECTOR);
+        }
+        if self.dmov.commands_done != 0 && self.pic_ready(Dmov::PIC_VECTOR) {
             return self.deliver();
         }
         // WCDMA STMR events.
@@ -1196,7 +1325,7 @@ impl Machine {
 
 // ------------------------------------------------------------------ snapshots
 
-const SNAP_MAGIC: &[u8; 8] = b"SKYSNAP8";
+const SNAP_MAGIC: &[u8; 8] = b"SKYSNAP9";
 /// Banked register sets: sys (= usr), fiq, irq, svc, abt, und.
 const CPU_MODES: [u32; 6] = [0x1F, 0x11, 0x12, 0x13, 0x17, 0x1B];
 /// ARM926 CP15 state (crn, crm, opc1, opc2): TTBR, DACR, DFSR, IFSR, FAR, FCSEIDR, CONTEXTIDR;
@@ -1266,6 +1395,30 @@ impl Machine {
             off.push("подмена NV (nv_dump.json) выключена".into());
         }
         off
+    }
+    /// Memory card in the slot at power-on (`--sd-card`).
+    pub fn insert_memory_card(&mut self, image: Option<std::path::PathBuf>) {
+        self.irq.set_memory_card_detect(true);
+        self.sdcc.insert_card(image);
+    }
+    /// Memory card switch at power-on (the window restarts the phone for it): a freshly
+    /// formatted card in, or the slot empty.
+    pub fn set_memory_card(&mut self, inserted: bool) {
+        if inserted == self.memory_card_inserted() {
+            return;
+        }
+        if inserted {
+            self.insert_memory_card(None);
+        } else {
+            self.irq.set_memory_card_detect(false);
+            self.sdcc.remove_card();
+        }
+    }
+    pub fn memory_card_inserted(&self) -> bool {
+        self.sdcc.card.is_some()
+    }
+    pub fn memory_card_log(&self) -> &[String] {
+        self.sdcc.card.as_ref().map(|c| c.log.as_slice()).unwrap_or(&[])
     }
     pub fn insert_probe_card(&mut self) {
         self.uim.card = true;

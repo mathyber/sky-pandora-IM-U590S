@@ -84,6 +84,9 @@ struct Options {
     /// Window: start from reset even when the snapshot file exists.
     boot: bool,
     save_at: Option<u64>,
+    /// Memory card in the slot (--sd-card; the card model is a hypothesis under construction).
+    sd_card: bool,
+    sd_image: Option<PathBuf>,
     /// Firmware PDL (--firmware); the reference S0189128 when absent.
     firmware: Option<PathBuf>,
     /// PMIC RTC from the host clock (window default; headless --host-time; never with --exact).
@@ -186,6 +189,9 @@ fn build_machine(o: &Options, quiet: bool, firmware: Option<&std::path::Path>) -
     }
     if o.no_sim {
         m.set_sim(false);
+    }
+    if o.sd_card {
+        m.insert_memory_card(o.sd_image.clone());
     }
     if o.host_time && o.turbo {
         m.set_rtc(host_rtc_seconds());
@@ -320,6 +326,9 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
     if o.uim_card || o.no_sim {
         println!("uim log: {} entries", m.uim_log().len());
     }
+    if o.sd_card {
+        println!("memory card: {} commands", m.memory_card_log().len());
+    }
     if let Some(png) = &o.png {
         let s = shared.lock().unwrap();
         gui::write_png(png, gui::PANEL.0, gui::PANEL.1, &s.frame)?;
@@ -331,7 +340,7 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), power: Vec::new(), dumps: Vec::new(), uim_card: false, uim_imsi: None, no_sim: false, firmware: None, host_time: false, png: None,
+    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), power: Vec::new(), dumps: Vec::new(), uim_card: false, uim_imsi: None, no_sim: false, sd_card: false, sd_image: None, firmware: None, host_time: false, png: None,
                          snapshot: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("snapshots").join("quick.snap"), load: false, boot: false, save_at: None };
     let mut i = 1;
     while i < args.len() {
@@ -361,8 +370,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 i += 1;
             }
             "--host-time" => o.host_time = true,
+            "--sd-card" => o.sd_card = true,
+            "--sd-image" => {
+                o.sd_card = true;
+                o.sd_image = Some(PathBuf::from(args.get(i + 1).ok_or("--sd-image needs a file")?));
+                i += 1;
+            }
             "--firmware" => { o.firmware = Some(PathBuf::from(&args[i + 1])); i += 1; }
             "--no-sim" => o.no_sim = true,
+            "--no-sd-card" => o.sd_card = false,
             "--no-host-time" => o.host_time = false,
             "--dump" => {
                 let f: Vec<u32> = args[i + 1].split(':').map(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).unwrap_or(0)).collect();
@@ -395,8 +411,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !args.iter().any(|a| a == "--no-host-time") {
         o.host_time = true;
     }
-    // The window starts with the SIM card in the slot unless --no-sim (button 6 flips it).
+    // The window starts with the SIM card in the slot unless --no-sim (button 6 flips it), and
+    // with a formatted memory card unless --no-sd-card (button 7 flips it).
     o.uim_card = true;
+    if !args.iter().any(|a| a == "--no-sd-card") {
+        o.sd_card = true;
+    }
     // A panic in the window procedure aborts the process: keep its message in a log file.
     std::panic::set_hook(Box::new(|info| {
         let path = std::env::temp_dir().join("skyemu-panic.log");
