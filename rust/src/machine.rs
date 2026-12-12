@@ -72,6 +72,9 @@ const ASSERT_CONFIRM_MSG: u32 = 0x024D_01E4;
 const LOCAL_TIME_ZONE_SITE: u32 = 0x0185_9B42;
 const LOCAL_TIME_ZONE_BYTES: [u8; 4] = [0x00, 0x98, 0x00, 0x28]; // ldr r0, [sp]; cmp r0, #0
 const KOREA_TIME_ZONE: u32 = 9;
+/// Second SDCC (HAL_sdcc_Init for the Wi-Fi SDIO slot writes 0xB800000C): same registers as
+/// the first controller; no Atheros chip is modeled, so the slot answers like an empty one.
+const SDCC2_BASE: u32 = 0xB800_0000;
 /// rdm_issue_opens after rdm_reset_state_machine / rdm_remove_dup_mappings, before it walks the
 /// device -> service map (byte per device, 0x0617EFAC; 0xFF = none). On a fresh EFS the map
 /// from rdm_init has UART1 (device 1) -> DIAG (service 0) and USB CDC -> DATA. The firmware's
@@ -191,6 +194,7 @@ enum Dev {
     Usb2,
     Usb,
     Sdcc,
+    Sdcc2,
     Irq,
     Nand,
     Qdsp,
@@ -255,6 +259,8 @@ pub struct Machine {
     usb: UsbStartup,
     usb2: UsbSecondary,
     sdcc: Sdcc,
+    /// Second SD controller (Wi-Fi SDIO slot, docs/WIFI_RU.md): always an empty slot.
+    sdcc2: Sdcc,
     nand: NandController,
     qdsp: Qdsp,
     mdsp: Mdsp,
@@ -393,6 +399,7 @@ impl Machine {
             usb: UsbStartup::new(),
             usb2: UsbSecondary::new(),
             sdcc: Sdcc::new(),
+            sdcc2: Sdcc::new(),
             nand,
             qdsp: Qdsp::new(),
             mdsp: Mdsp::new(),
@@ -459,6 +466,7 @@ impl Machine {
             (Dev::Usb2, UsbSecondary::BASE),
             (Dev::Usb, UsbStartup::BASE),
             (Dev::Sdcc, Sdcc::BASE),
+            (Dev::Sdcc2, SDCC2_BASE),
             (Dev::Irq, EarlyIrq::BASE),
             (Dev::Nand, NandController::BASE),
             (Dev::Qdsp, Qdsp::BASE),
@@ -542,6 +550,7 @@ impl Machine {
             }
             Dev::Usb2 => self.usb2.read(off, size, pc),
             Dev::Sdcc => self.sdcc.read(off, size),
+            Dev::Sdcc2 => self.sdcc2.read(off, size),
             Dev::Irq => {
                 // Second-level status of group 0x448 (HAL table: status 0x48C, clear 0x418,
                 // vector 31); only the UIM probe card drives it (bit 1).
@@ -674,6 +683,7 @@ impl Machine {
                 }
                 Ok(())
             }
+            Dev::Sdcc2 => self.sdcc2.write(off, size, value),
             Dev::Irq => {
                 if off == 0xA68 {
                     return self.usb.write_phy_control(off, size, value, pc);
@@ -1390,7 +1400,7 @@ impl Machine {
 
 // ------------------------------------------------------------------ snapshots
 
-const SNAP_MAGIC: &[u8; 8] = b"SKYSNAPA";
+const SNAP_MAGIC: &[u8; 8] = b"SKYSNAPB";
 /// Banked register sets: sys (= usr), fiq, irq, svc, abt, und.
 const CPU_MODES: [u32; 6] = [0x1F, 0x11, 0x12, 0x13, 0x17, 0x1B];
 /// ARM926 CP15 state (crn, crm, opc1, opc2): TTBR, DACR, DFSR, IFSR, FAR, FCSEIDR, CONTEXTIDR;
@@ -1533,7 +1543,7 @@ impl Machine {
 
     fn put_state(&self, w: &mut Vec<u8>) {
         crate::snap_put!(w; self.now, self.stop, self.stop_detail, self.resume, self.begin,
-            self.irq, self.usb, self.usb2, self.sdcc, self.nand, self.qdsp, self.mdsp, self.counter, self.sgpio,
+            self.irq, self.usb, self.usb2, self.sdcc, self.sdcc2, self.nand, self.qdsp, self.mdsp, self.counter, self.sgpio,
             self.spic, self.aux, self.gate, self.refresh, self.dmov, self.i2c_control, self.uim, self.uartdm, self.bluetooth, self.co,
             self.win, self.led, self.service_due, self.batch_end, self.gstmr_next_at, self.gstmr_requests,
             self.stmr_cx8, self.stmr_next_check, self.touch, self.key, self.power, self.cover, self.touch_state,
@@ -1553,7 +1563,7 @@ impl Machine {
 
     fn get_state(&mut self, r: &mut Reader) -> Result<(), String> {
         crate::snap_get!(r; self.now, self.stop, self.stop_detail, self.resume, self.begin,
-            self.irq, self.usb, self.usb2, self.sdcc, self.nand, self.qdsp, self.mdsp, self.counter, self.sgpio,
+            self.irq, self.usb, self.usb2, self.sdcc, self.sdcc2, self.nand, self.qdsp, self.mdsp, self.counter, self.sgpio,
             self.spic, self.aux, self.gate, self.refresh, self.dmov, self.i2c_control, self.uim, self.uartdm, self.bluetooth, self.co,
             self.win, self.led, self.service_due, self.batch_end, self.gstmr_next_at, self.gstmr_requests,
             self.stmr_cx8, self.stmr_next_check, self.touch, self.key, self.power, self.cover, self.touch_state,
