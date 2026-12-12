@@ -86,6 +86,8 @@ struct Options {
     save_at: Option<u64>,
     /// Memory card in the slot (--sd-card; the card model is a hypothesis under construction).
     sd_card: bool,
+    /// Bluetooth controller behind UART1DM (docs/BLUETOOTH_RU.md).
+    bluetooth: bool,
     sd_image: Option<PathBuf>,
     /// Firmware PDL (--firmware); the reference S0189128 when absent.
     firmware: Option<PathBuf>,
@@ -193,6 +195,9 @@ fn build_machine(o: &Options, quiet: bool, firmware: Option<&std::path::Path>) -
     if o.sd_card {
         m.insert_memory_card(o.sd_image.clone());
     }
+    if o.bluetooth {
+        m.enable_bluetooth();
+    }
     if o.host_time && o.turbo {
         m.set_rtc(host_rtc_seconds());
     }
@@ -216,6 +221,26 @@ fn build_machine(o: &Options, quiet: bool, firmware: Option<&std::path::Path>) -
         for pc in list.split(',') {
             let pc = u32::from_str_radix(pc.trim().trim_start_matches("0x"), 16).map_err(|e| e.to_string())?;
             unsafe { m.e.hook_raw(uc::UC_HOOK_CODE, dbg as *mut std::ffi::c_void, std::ptr::null_mut(), pc as u64, pc as u64).map_err(|e| e.to_string())?; }
+        }
+    }
+    // SKYEMU_DUMP=pc:addr:len[,...]: hex dump of guest virtual memory each time pc runs.
+    if let Ok(list) = std::env::var("SKYEMU_DUMP") {
+        extern "C" fn dump(uc: *mut uc::UcEngine, address: u64, _size: u32, user: *mut std::ffi::c_void) {
+            let e = Engine::from_raw(uc);
+            let (pc, a, n) = unsafe { *(user as *const (u32, u32, u32)) };
+            if address as u32 != pc { return; }
+            match dev::GuestMem::read_virt(&mut machine::Mem(&e), a, n as usize) {
+                Ok(raw) => for (i, row) in raw.chunks(16).enumerate() {
+                    let words: Vec<String> = row.chunks(4).map(|w| format!("{:08x}", u32::from_le_bytes([w[0], w[1], w.get(2).copied().unwrap_or(0), w.get(3).copied().unwrap_or(0)]))).collect();
+                    eprintln!("dump {:#010x}: {}", a + 16 * i as u32, words.join(" "));
+                },
+                Err(err) => eprintln!("dump {a:#x}: {err:?}"),
+            }
+        }
+        for item in list.split(',') {
+            let f: Vec<u32> = item.split(':').map(|s| u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).unwrap()).collect();
+            let user = Box::into_raw(Box::new((f[0], f[1], f[2])));
+            unsafe { m.e.hook_raw(uc::UC_HOOK_CODE, dump as *mut std::ffi::c_void, user as *mut std::ffi::c_void, f[0] as u64, f[0] as u64).map_err(|e| e.to_string())?; }
         }
     }
     // SKYEMU_WATCH=addr[,addr...]: print pc, lr and the value of guest writes there.
@@ -329,6 +354,9 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
     if o.sd_card {
         println!("memory card: {} commands", m.memory_card_log().len());
     }
+    if o.bluetooth {
+        println!("bluetooth: {} log entries", m.bluetooth_log().len());
+    }
     if let Some(png) = &o.png {
         let s = shared.lock().unwrap();
         gui::write_png(png, gui::PANEL.0, gui::PANEL.1, &s.frame)?;
@@ -340,7 +368,7 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), power: Vec::new(), dumps: Vec::new(), uim_card: false, uim_imsi: None, no_sim: false, sd_card: false, sd_image: None, firmware: None, host_time: false, png: None,
+    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), power: Vec::new(), dumps: Vec::new(), uim_card: false, uim_imsi: None, no_sim: false, sd_card: false, bluetooth: false, sd_image: None, firmware: None, host_time: false, png: None,
                          snapshot: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("snapshots").join("quick.snap"), load: false, boot: false, save_at: None };
     let mut i = 1;
     while i < args.len() {
@@ -379,6 +407,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--firmware" => { o.firmware = Some(PathBuf::from(&args[i + 1])); i += 1; }
             "--no-sim" => o.no_sim = true,
             "--no-sd-card" => o.sd_card = false,
+            "--bluetooth" => o.bluetooth = true,
+            "--no-bluetooth" => o.bluetooth = false,
             "--no-host-time" => o.host_time = false,
             "--dump" => {
                 let f: Vec<u32> = args[i + 1].split(':').map(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).unwrap_or(0)).collect();

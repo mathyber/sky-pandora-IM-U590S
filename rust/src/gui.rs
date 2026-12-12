@@ -313,6 +313,8 @@ pub fn emulator_thread(shared: Arc<Mutex<Shared>>, build: impl Fn(Option<&std::p
             }
             if !going {
                 s.stop = Some(format!("{} {}", machine.stop, machine.stop_detail.clone().unwrap_or_default()));
+                // The window line is cut at its edge: the full reason goes to stderr too.
+                eprintln!("stop at {}: {}", machine.now, s.stop.as_deref().unwrap_or_default());
                 s.dirty = true;
             }
             if !going || s.quit {

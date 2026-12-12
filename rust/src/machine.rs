@@ -12,6 +12,7 @@ use crate::dev::nandctl::NandController;
 use crate::dev::pic::{pic_source_location, EarlyIrq, GpioInterrupt, IrqReadFlags, SecondaryGpio, SecondaryPic};
 use crate::dev::sbi::SlowCounter;
 use crate::dev::uim::Uim;
+use crate::dev::uartdm::UartDm;
 use crate::dev::usb::{UsbSecondary, UsbStartup};
 use crate::dev::video::{Mddi, Mdp};
 use crate::dev::{GuestMem, Unsupported, Windows, R};
@@ -71,6 +72,15 @@ const ASSERT_CONFIRM_MSG: u32 = 0x024D_01E4;
 const LOCAL_TIME_ZONE_SITE: u32 = 0x0185_9B42;
 const LOCAL_TIME_ZONE_BYTES: [u8; 4] = [0x00, 0x98, 0x00, 0x28]; // ldr r0, [sp]; cmp r0, #0
 const KOREA_TIME_ZONE: u32 = 9;
+/// rdm_issue_opens after rdm_reset_state_machine / rdm_remove_dup_mappings, before it walks the
+/// device -> service map (byte per device, 0x0617EFAC; 0xFF = none). On a fresh EFS the map
+/// from rdm_init has UART1 (device 1) -> DIAG (service 0) and USB CDC -> DATA. The firmware's
+/// compatibility masks (rdm_set_bt_mode) allow the BT SoC service (3) only on UART1 and DIAG
+/// also on USB DIAG (device 6). Hypothesis (--bluetooth): a phone set up at the factory keeps
+/// UART1 -> BT SoC and USB DIAG -> DIAG in /RDM_DEV_MAP; rdm_notify then writes it to EFS.
+const RDM_ISSUE_OPENS_SITE: u32 = 0x02E1_EAC2;
+const RDM_ISSUE_OPENS_BYTES: [u8; 4] = [0xC0, 0x4C, 0xBD, 0x4F]; // ldr r4, [pc, #0x300]; ldr r7, [pc, #0x2f4]
+const RDM_DEVICE_MAP: u32 = 0x0617_EFAC;
 /// tsc_get_hold_state byte (UI_FASTPATH_RU.md): 1 while touch is locked (Hold) after the timeout.
 pub const TOUCH_HOLD_STATE: u32 = 0x068E_A14D;
 pub const FAST_BATCH: u64 = 10_000;
@@ -194,6 +204,7 @@ enum Dev {
     Dmov,
     I2cCtl,
     Uim,
+    UartDm,
     Co,
     Cgc(usize),
 }
@@ -256,6 +267,7 @@ pub struct Machine {
     dmov: Dmov,
     i2c_control: I2cControl,
     uim: Uim,
+    uartdm: UartDm,
     co: ExternalCo,
     cgc: Vec<Cgc>,
     win: Windows,
@@ -301,6 +313,8 @@ pub struct Machine {
     fw_tag: u64,
     /// Last disp_on / disp_off call: whether the firmware keeps the LCD on.
     pub display_on: bool,
+    /// Bluetooth controller behind UART1DM (`--bluetooth`, docs/BLUETOOTH_RU.md).
+    bluetooth: bool,
     /// Text of the last firmware assertion (assert_confirm_msg), if any.
     pub guest_assert: Option<String>,
     /// Page hashes of guest RAM as built (before the first instruction): snapshots keep changed pages only.
@@ -391,6 +405,7 @@ impl Machine {
             dmov: Dmov::new(),
             i2c_control: I2cControl::new(),
             uim: Uim::new(),
+            uartdm: UartDm::new(),
             co: ExternalCo::new(),
             cgc: Cgc::BASES.iter().map(|b| Cgc::new(*b)).collect(),
             win: Windows::new(),
@@ -427,6 +442,7 @@ impl Machine {
             trace_blocks: std::env::var_os("SKYEMU_TRACE_BLOCKS").is_some(),
             fw_tag: firmware_tag(fw),
             display_on: true,
+            bluetooth: false,
             guest_assert: None,
             initial_pages: Vec::new(),
         });
@@ -456,6 +472,7 @@ impl Machine {
             (Dev::Dmov, Dmov::BASE),
             (Dev::I2cCtl, I2cControl::BASE),
             (Dev::Uim, Uim::BASE),
+            (Dev::UartDm, UartDm::BASE),
             (Dev::Co, ExternalCo::BASE),
         ];
         for (i, base) in Cgc::BASES.iter().enumerate() {
@@ -486,6 +503,9 @@ impl Machine {
             }
             if self.counter.ssbi.pmic.rtc_offset.is_some() && !self.disabled.contains(&LOCAL_TIME_ZONE_SITE) {
                 self.e.hook_raw(uc::UC_HOOK_CODE, on_local_time_zone as *mut c_void, me as *mut c_void, LOCAL_TIME_ZONE_SITE as u64, LOCAL_TIME_ZONE_SITE as u64).map_err(|e| e.to_string())?;
+            }
+            if self.bluetooth && !self.disabled.contains(&RDM_ISSUE_OPENS_SITE) {
+                self.e.hook_raw(uc::UC_HOOK_CODE, on_rdm_issue_opens as *mut c_void, me as *mut c_void, RDM_ISSUE_OPENS_SITE as u64, RDM_ISSUE_OPENS_SITE as u64).map_err(|e| e.to_string())?;
             }
             if !self.disabled.contains(&ASSERT_CONFIRM_MSG) {
                 self.e.hook_raw(uc::UC_HOOK_CODE, on_assert as *mut c_void, me as *mut c_void, ASSERT_CONFIRM_MSG as u64, ASSERT_CONFIRM_MSG as u64).map_err(|e| e.to_string())?;
@@ -525,8 +545,11 @@ impl Machine {
             Dev::Irq => {
                 // Second-level status of group 0x448 (HAL table: status 0x48C, clear 0x418,
                 // vector 31); only the UIM probe card drives it (bit 1).
-                if self.uim.card && (off, size) == (0x48C, 4) {
-                    return Ok(if self.uim.irq_pending() { Uim::GROUP_BIT } else { 0 });
+                // UART1DM (Bluetooth HCI port) drives bit 0 of the same group.
+                if (self.uim.card || self.bluetooth) && (off, size) == (0x48C, 4) {
+                    let uim = if self.uim.irq_pending() { Uim::GROUP_BIT } else { 0 };
+                    let uart = if self.uartdm.irq_pending() { UartDm::GROUP_BIT } else { 0 };
+                    return Ok(uim | uart);
                 }
                 // Group 0x44C: the memory card controller (bit 0), only with a card.
                 if self.sdcc.card.is_some() && (off, size) == (Sdcc::GROUP_STATUS, 4) {
@@ -612,6 +635,7 @@ impl Machine {
             }
             Dev::I2cCtl => self.i2c_control.read(off, size),
             Dev::Uim => self.uim.read(&mut self.win, off, size),
+            Dev::UartDm => self.uartdm.read(off, size, pc),
             Dev::Co => self.co.read(off, size, now),
             Dev::Cgc(i) => {
                 if LNA_DISCARDED_READS.iter().any(|(p, _)| *p == pc) {
@@ -703,6 +727,9 @@ impl Machine {
                     _ => DmovWrite::Plain,
                 };
                 self.dmov.write(off, size, value, kind)?;
+                if !self.dmov.flushes.is_empty() {
+                    self.run_flushes()?;
+                }
                 if !self.dmov.queued.is_empty() {
                     self.run_dmov()?;
                 }
@@ -710,6 +737,7 @@ impl Machine {
             }
             Dev::I2cCtl => self.i2c_control.write(off, size, value),
             Dev::Uim => self.uim.write(&mut self.win, off, size, value),
+            Dev::UartDm => self.uartdm.write(off, size, value, pc),
             Dev::Co => self.co.write(off, size, value, now),
             Dev::Cgc(i) => self.cgc[i].write(&mut self.win, off, size, value),
         }
@@ -764,9 +792,11 @@ impl Machine {
         while i < self.dmov.queued.len() {
             let (channel, ptr) = self.dmov.queued[i];
             let commands = self.dmov_commands(ptr)?;
+            // UART1DM receive commands end only with a flush (stale event) or never.
             let ready = commands.iter().all(|c| {
                 let (src, dst) = (c[1], c[2]);
                 (!Sdcc::fifo_address(src) || self.sdcc.fifo_readable() > 0) && (!Sdcc::fifo_address(dst) || self.sdcc.fifo_writable())
+                    && !UartDm::fifo_address(src)
             });
             if !ready {
                 i += 1;
@@ -777,6 +807,30 @@ impl Machine {
             }
             self.dmov.queued.remove(i);
             self.dmov.complete(channel);
+        }
+        Ok(())
+    }
+    /// FLUSH0 writes: a queued UART1DM receive command gets the latched bytes, row by row.
+    fn run_flushes(&mut self) -> R<()> {
+        for channel in std::mem::take(&mut self.dmov.flushes) {
+            let Some(i) = self.dmov.queued.iter().position(|q| q.0 == channel) else {
+                crate::bail!("DMOV flush of channel {channel} with no command queued");
+            };
+            let commands = self.dmov_commands(self.dmov.queued[i].1)?;
+            if commands.len() != 1 || !UartDm::fifo_address(commands[0][1]) || commands[0][0] & 7 != 3 {
+                crate::bail!("DMOV flush of channel {channel}: only a UART1DM receive box command is modeled");
+            }
+            let c = commands[0];
+            let (rows, row_len, dst_step) = (c[4] & 0xFFFF, c[3] & 0xFFFF, c[5] & 0xFFFF);
+            let data = self.uartdm.take_rx();
+            if data.len() > (rows * row_len) as usize {
+                crate::bail!("UART1DM receive of {} bytes exceeds the command", data.len());
+            }
+            for (r, chunk) in data.chunks(row_len as usize).enumerate() {
+                Mem(&self.e).write_phys(c[2] + r as u32 * dst_step, chunk)?;
+            }
+            self.dmov.queued.remove(i);
+            self.dmov.flushed(channel);
         }
         Ok(())
     }
@@ -831,7 +885,7 @@ impl Machine {
         for r in 0..rows {
             let (s, d) = (src + r * src_step, dst + r * dst_step);
             let mut data = Vec::with_capacity(src_len as usize);
-            if s >= Sdcc::BASE && !Sdcc::fifo_address(s) {
+            if s >= Sdcc::BASE && !Sdcc::fifo_address(s) || UartDm::fifo_address(s) {
                 crate::bail!("DMOV command {:x?}: unknown source {s:#x}", c);
             }
             if Sdcc::fifo_address(s) {
@@ -841,7 +895,9 @@ impl Machine {
             } else {
                 data = Mem(&self.e).read_phys(s, src_len as usize)?;
             }
-            if Sdcc::fifo_address(d) {
+            if UartDm::fifo_address(d) {
+                self.uartdm.transmit(&data)?;
+            } else if Sdcc::fifo_address(d) {
                 for w in data.chunks(4) {
                     self.sdcc.fifo_write_word(u32::from_le_bytes([w[0], w[1], w[2], w[3]]))?;
                 }
@@ -1069,6 +1125,15 @@ impl Machine {
         }
         if self.uim.card && self.pic_ready(Uim::PIC_VECTOR) {
             return self.deliver();
+        }
+        // UART1DM (option --bluetooth): stale and TX ready through the same vector 31, bit 0.
+        if self.bluetooth {
+            if self.uartdm.irq_pending() && self.irq.group_word(UartDm::GROUP_WORD) & UartDm::GROUP_BIT != 0 && self.pic_free_enabled(UartDm::PIC_VECTOR) {
+                let _ = self.irq.single_pending.request(UartDm::PIC_VECTOR);
+            }
+            if self.pic_ready(UartDm::PIC_VECTOR) {
+                return self.deliver();
+            }
         }
         // Memory card controller (PROGDONE and other enabled status bits): sdcc_ctrl0_isr.
         if self.sdcc.irq_pending() && self.irq.group_word(Sdcc::GROUP_ENABLE) & Sdcc::GROUP_BIT != 0 && self.pic_free_enabled(Sdcc::PIC_VECTOR) {
@@ -1325,7 +1390,7 @@ impl Machine {
 
 // ------------------------------------------------------------------ snapshots
 
-const SNAP_MAGIC: &[u8; 8] = b"SKYSNAP9";
+const SNAP_MAGIC: &[u8; 8] = b"SKYSNAPA";
 /// Banked register sets: sys (= usr), fiq, irq, svc, abt, und.
 const CPU_MODES: [u32; 6] = [0x1F, 0x11, 0x12, 0x13, 0x17, 0x1B];
 /// ARM926 CP15 state (crn, crm, opc1, opc2): TTBR, DACR, DFSR, IFSR, FAR, FCSEIDR, CONTEXTIDR;
@@ -1365,8 +1430,9 @@ impl Machine {
         // Sites outside the file segments (code copied at run time) compare as None == None.
         let same = |a: u32| fw.bytes_at(a & !1, SITE_BYTES) == reference.bytes_at(a & !1, SITE_BYTES);
         let mut off = Vec::new();
-        let named: [(u32, &str); 5] = [(DISP_ON, "disp_on"), (DISP_OFF, "disp_off"), (ASSERT_CONFIRM_MSG, "assert_confirm_msg"),
-                                       (LOCAL_TIME_ZONE_SITE, "PAL_tmr_GetLocalTime"), (MDP_DISP_UPDATE, "mdp_disp_update")];
+        let named: [(u32, &str); 6] = [(DISP_ON, "disp_on"), (DISP_OFF, "disp_off"), (ASSERT_CONFIRM_MSG, "assert_confirm_msg"),
+                                       (LOCAL_TIME_ZONE_SITE, "PAL_tmr_GetLocalTime"), (MDP_DISP_UPDATE, "mdp_disp_update"),
+                                       (RDM_ISSUE_OPENS_SITE, "rdm_issue_opens")];
         for (a, name) in named {
             if !same(a) {
                 self.disabled.insert(a);
@@ -1414,6 +1480,16 @@ impl Machine {
             self.sdcc.remove_card();
         }
     }
+    /// Bluetooth controller (`--bluetooth`): RDM map hypothesis and the UART1DM model. Call before attach().
+    pub fn enable_bluetooth(&mut self) {
+        self.bluetooth = true;
+    }
+    pub fn bluetooth_enabled(&self) -> bool {
+        self.bluetooth
+    }
+    pub fn bluetooth_log(&self) -> &[String] {
+        &self.uartdm.soc.log
+    }
     pub fn memory_card_inserted(&self) -> bool {
         self.sdcc.card.is_some()
     }
@@ -1458,7 +1534,7 @@ impl Machine {
     fn put_state(&self, w: &mut Vec<u8>) {
         crate::snap_put!(w; self.now, self.stop, self.stop_detail, self.resume, self.begin,
             self.irq, self.usb, self.usb2, self.sdcc, self.nand, self.qdsp, self.mdsp, self.counter, self.sgpio,
-            self.spic, self.aux, self.gate, self.refresh, self.dmov, self.i2c_control, self.uim, self.co,
+            self.spic, self.aux, self.gate, self.refresh, self.dmov, self.i2c_control, self.uim, self.uartdm, self.bluetooth, self.co,
             self.win, self.led, self.service_due, self.batch_end, self.gstmr_next_at, self.gstmr_requests,
             self.stmr_cx8, self.stmr_next_check, self.touch, self.key, self.power, self.cover, self.touch_state,
             self.key_state, self.power_state, self.cover_state, self.irq_entries, self.exceptions, self.halt_skips,
@@ -1478,7 +1554,7 @@ impl Machine {
     fn get_state(&mut self, r: &mut Reader) -> Result<(), String> {
         crate::snap_get!(r; self.now, self.stop, self.stop_detail, self.resume, self.begin,
             self.irq, self.usb, self.usb2, self.sdcc, self.nand, self.qdsp, self.mdsp, self.counter, self.sgpio,
-            self.spic, self.aux, self.gate, self.refresh, self.dmov, self.i2c_control, self.uim, self.co,
+            self.spic, self.aux, self.gate, self.refresh, self.dmov, self.i2c_control, self.uim, self.uartdm, self.bluetooth, self.co,
             self.win, self.led, self.service_due, self.batch_end, self.gstmr_next_at, self.gstmr_requests,
             self.stmr_cx8, self.stmr_next_check, self.touch, self.key, self.power, self.cover, self.touch_state,
             self.key_state, self.power_state, self.cover_state, self.irq_entries, self.exceptions, self.halt_skips,
@@ -1684,6 +1760,20 @@ extern "C" fn on_assert(_uc: *mut UcEngine, _address: u64, _size: u32, user: *mu
     let m = unsafe { &mut *(user as *mut Machine) };
     let text = Mem(&m.e).read_virt(m.e.reg(uc::REG_R0), 120).ok().map(|raw| raw.iter().take_while(|b| **b != 0).map(|b| *b as char).collect::<String>());
     m.guest_assert = Some(text.unwrap_or_else(|| "?".into()));
+}
+
+extern "C" fn on_rdm_issue_opens(_uc: *mut UcEngine, address: u64, _size: u32, user: *mut c_void) {
+    let m = unsafe { &mut *(user as *mut Machine) };
+    if Mem(&m.e).read_virt(address as u32, 4).ok().as_deref() != Some(&RDM_ISSUE_OPENS_BYTES[..]) {
+        return;
+    }
+    let Ok(map) = Mem(&m.e).read_virt(RDM_DEVICE_MAP, 7) else { return };
+    let Ok(p) = armv5::translate(&m.e, RDM_DEVICE_MAP) else { return };
+    // Only the fresh map (UART1 -> DIAG, USB DIAG free) is changed; a map from EFS stays.
+    if map[1] == 0 && map[6] == 0xFF {
+        let _ = m.e.mem_write(p as u64 + 1, &[3]);
+        let _ = m.e.mem_write(p as u64 + 6, &[0]);
+    }
 }
 
 extern "C" fn on_local_time_zone(_uc: *mut UcEngine, address: u64, _size: u32, user: *mut c_void) {

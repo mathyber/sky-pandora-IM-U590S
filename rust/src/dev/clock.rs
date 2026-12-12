@@ -1,4 +1,4 @@
-//! Clock, DMOV, CGC, RX front-end and SBI request words (devices.py lines 10-1336).
+﻿//! Clock, DMOV, CGC, RX front-end and SBI request words (devices.py lines 10-1336).
 use super::{map_of, Map, Windows, R, W_DL, W_RXFE, W_SBI};
 use super::sbi::ByteRegs;
 use crate::bail;
@@ -804,6 +804,11 @@ pub struct Dmov {
     pub queued: Vec<(u32, u32)>,
     results: BTreeMap<u32, Vec<u32>>,
     pub commands_done: u64,
+    /// FLUSH0 writes (0x080 + 4 * channel): channels whose queued command the machine ends.
+    pub flushes: Vec<u32>,
+    /// Channels that ended with a flush: their FLUSH0..5 state words read as 0 (no residue
+    /// reported; the UART driver takes the byte count from RX_TOTAL_SNAP).
+    flushed_channels: std::collections::BTreeSet<u32>,
 }
 impl Dmov {
     /// PIC source of dmov_dev0_isr: tramp 0x3A -> HAL 0x38 -> vector 16 (bank 0, 0x10000).
@@ -812,6 +817,13 @@ impl Dmov {
     pub const RESULT_DONE: u32 = 0x8000_0002;
     pub fn complete(&mut self, channel: u32) {
         self.results.entry(channel).or_default().push(Self::RESULT_DONE);
+        self.commands_done += 1;
+    }
+    /// Result word of a flushed command: valid (bit 31) and flush (bit 2), as in msm_dmov.
+    pub const RESULT_FLUSHED: u32 = 0x8000_0004;
+    pub fn flushed(&mut self, channel: u32) {
+        self.results.entry(channel).or_default().push(Self::RESULT_FLUSHED);
+        self.flushed_channels.insert(channel);
         self.commands_done += 1;
     }
     pub fn irq_pending(&self) -> bool {
@@ -834,6 +846,8 @@ impl Dmov {
                 let count = self.results.get(&channel(word, 0x200)).map_or(0, |r| r.len() as u32).min(7);
                 Some(1 | (count << 29) | if count != 0 { 2 } else { 0 })
             }
+            // FLUSH0..FLUSH5 state of a flushed channel.
+            0x80..=0x1FC if self.flushed_channels.contains(&channel(word, 0x80 + (word - 0x80) / 0x40 * 0x40)) => Some(0),
             // SEC_DOMAIN_IRQ_STATUS: channels of this domain with results.
             0x380 => Some((0..16).filter(|c| self.results.get(&(domain * 16 + c)).map_or(false, |r| !r.is_empty()))
                                  .fold(0, |m, c| m | 1 << c)),
@@ -859,6 +873,8 @@ impl Dmov {
             queued: Vec::new(),
             results: BTreeMap::new(),
             commands_done: 0,
+            flushes: Vec::new(),
+            flushed_channels: Default::default(),
         }
     }
     fn word_range(word: u32, lo: u32, hi: u32) -> bool {
@@ -993,6 +1009,14 @@ impl Dmov {
             if Self::word_range(off, 0x240, 0x260) {
                 self.channel_configuration.insert(off, value);
             }
+            return Ok(());
+        }
+        // FLUSH0 (0x080 + 4 * channel per domain), bit 31 = graceful flush.
+        if size == 4 && off / 0x400 < 4 && (0x80..0xC0).contains(&(off % 0x400)) && off % 4 == 0 {
+            if value & 0x7FFF_FFFF != 0 {
+                bail!("DMOV FLUSH0 {value:#x}: only the flush type bit is modeled");
+            }
+            self.flushes.push((off / 0x400) * 16 + (off % 0x400 - 0x80) / 4);
             return Ok(());
         }
         // CMD_PTR (0x000 + 4 * channel per domain): the machine runs the command list.
@@ -1366,7 +1390,7 @@ crate::snap_struct!(SleepControllers { status, values, acked });
 crate::snap_struct!(AuxClock { sleepctl, pdm_values, hw_misc, ssbi, value, initial_read, initial_written, clear_read,
                                clear_written, control04, parameters, pulse_phase, pulse_read_pending });
 crate::snap_struct!(Dmov { start_status_bits, start_drain, start_drain_remaining, debug_bit0, channel_configuration, value,
-                           ci_read_pending, device_init_phase, probe, probe_remaining, queued, results, commands_done });
+                           ci_read_pending, device_init_phase, probe, probe_remaining, queued, results, commands_done, flushed_channels; skip flushes });
 crate::snap_struct!(ClockGate { reads, writes, rxf_discarded_reads, stmr_events, stmr_latched, stmr_event_status });
 crate::snap_struct!(RxfeLatches { unwritten, values; skip windows, excluded });
 crate::snap_struct!(SbiHwRequestEnable { values });
