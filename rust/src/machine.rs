@@ -893,6 +893,9 @@ impl Machine {
             } else if st.phase == Phase::Down && self.touch.path.len() >= 2 {
                 let (x, y) = self.touch.drag_position(now);
                 tsc.press(x, y, self.touch.z1, self.touch.z2);
+            } else if st.phase == Phase::Down {
+                // A held touch from the window follows the mouse (same values otherwise).
+                tsc.press(self.touch.x, self.touch.y, self.touch.z1, self.touch.z2);
             }
             let level = self.sgpio.input_bits[1] & TOUCH_PEN_BIT != 0;
             gpio_trigger(&mut self.spic.gpio_interrupt, TOUCH_PEN_BIT, level, self.touch_state.level, TOUCH_GPIO_STATUS, TOUCH_TRIGGER_EDGE, TOUCH_TRIGGER_POLARITY);

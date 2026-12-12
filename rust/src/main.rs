@@ -68,6 +68,8 @@ struct Options {
     realtime: bool,
     turbo: bool,
     taps: Vec<(u64, i32, i32)>,
+    /// Headless power-key holds (at, milliseconds).
+    power: Vec<(u64, u64)>,
     png: Option<PathBuf>,
     /// Snapshot file for --load, --save-at and the window's F5 / F9.
     snapshot: PathBuf,
@@ -144,6 +146,8 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", gui::load_snapshot_file(&mut m, &shared, &o.snapshot)?);
     }
     let mut save_at = o.save_at;
+    let mut power = o.power.clone();
+    power.sort();
     let ptr: *mut machine::Machine = &mut *m;
     let step = 50_000_000;
     loop {
@@ -155,8 +159,20 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(at) = save_at {
             target = target.min(at.max(now + 1));
         }
+        if let Some(p) = power.first() {
+            target = target.min(p.0.max(now + 1));
+        }
         let going = unsafe { machine::Machine::run_until(ptr, target) };
         let m = unsafe { &mut *ptr };
+        while let Some(&(at, ms)) = power.first() {
+            if m.now < at {
+                break;
+            }
+            power.remove(0);
+            m.power.at = m.now + 1;
+            m.power.release = m.now + 1 + ms * 32768 * 4096 / 1000;
+            println!("power key held {ms} ms at {}", m.now);
+        }
         if save_at.is_some_and(|at| m.now >= at) {
             save_at = None;
             println!("{}", gui::save_snapshot_file(m, &shared, &o.snapshot)?);
@@ -204,7 +220,7 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), png: None,
+    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), power: Vec::new(), png: None,
                          snapshot: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("snapshots").join("quick.snap"), load: false, boot: false, save_at: None };
     let mut i = 1;
     while i < args.len() {
@@ -222,6 +238,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--boot" => o.boot = true,
             "--save-at" => { o.save_at = Some(args[i + 1].replace('_', "").parse()?); i += 1; }
             "--png" => { o.png = Some(PathBuf::from(&args[i + 1])); i += 1; }
+            "--power" => {
+                let f: Vec<u64> = args[i + 1].split(':').map(|v| v.replace('_', "").parse().unwrap_or(0)).collect();
+                o.power.push((f[0], f[1]));
+                i += 1;
+            }
             "--tap" => {
                 let f: Vec<u64> = args[i + 1].split(':').map(|v| v.replace('_', "").parse().unwrap_or(0)).collect();
                 o.taps.push((f[0], f[1] as i32, f[2] as i32));

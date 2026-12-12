@@ -3,7 +3,7 @@
 //! camera cover switch. The emulator runs in its own thread with realtime pacing; inputs are
 //! queued like viewer.py does (queue_tap / queue_key / queue_power at the next tick).
 use crate::dev::GuestMem;
-use crate::machine::{Machine, Mem};
+use crate::machine::{Machine, Mem, NEVER};
 use crate::uc::{self, Engine};
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -44,6 +44,14 @@ pub enum Input {
     /// Save / load the snapshot file (handled by the emulator thread).
     Save,
     Load,
+    /// Held input from the window: pressed until the matching Up (at least TAP_MS / KEY_MS).
+    TouchDown((u32, u32)),
+    TouchMove((u32, u32)),
+    TouchUp,
+    KeyDown(u32),
+    KeyUp,
+    PowerDown,
+    PowerUp,
 }
 
 pub struct Shared {
@@ -160,6 +168,29 @@ pub fn apply_input(m: &mut Machine, input: Input) {
             m.cover.level ^= 1;
             m.cover.at = now + 1;
         }
+        Input::TouchDown((rx, ry)) => {
+            m.touch.x = rx;
+            m.touch.y = ry;
+            m.touch.path = Vec::new();
+            m.touch.at = now + 1;
+            m.touch.release = NEVER;
+        }
+        Input::TouchMove((rx, ry)) => {
+            m.touch.x = rx;
+            m.touch.y = ry;
+        }
+        Input::TouchUp => m.touch.release = (now + 1).max(m.touch.at + hold(TAP_MS)),
+        Input::KeyDown(code) => {
+            m.key.key = code;
+            m.key.at = now + 1;
+            m.key.release = NEVER;
+        }
+        Input::KeyUp => m.key.release = (now + 1).max(m.key.at + hold(KEY_MS)),
+        Input::PowerDown => {
+            m.power.at = now + 1;
+            m.power.release = NEVER;
+        }
+        Input::PowerUp => m.power.release = (now + 1).max(m.power.at + hold(KEY_MS)),
         Input::Save | Input::Load => {}
     }
 }
@@ -416,7 +447,10 @@ fn button_input(i: usize) -> Input {
 struct App {
     shared: Arc<Mutex<Shared>>,
     scale: f64,
-    press: Option<(i32, i32)>,
+    /// Screen touch held: last raw position sent.
+    touching: Option<(u32, u32)>,
+    /// Key or power button held (from a button or the keyboard), released on mouse/key up.
+    held: Option<Input>,
     stroke: Option<Vec<(i32, i32)>>,
     message: String,
 }
@@ -448,6 +482,13 @@ impl App {
         let (px, py) = (((x - s.left) as f64 / self.scale) as i32, ((y - s.top) as f64 / self.scale) as i32);
         (x >= s.left && y >= s.top && px < PANEL.0 as i32 && py < PANEL.1 as i32).then_some((px, py))
     }
+    /// Panel point for a drag that left the screen: clamped to the edge.
+    fn clamped_panel_point(&self, x: i32, y: i32) -> (i32, i32) {
+        let s = self.screen_rect();
+        let px = ((x - s.left) as f64 / self.scale) as i32;
+        let py = ((y - s.top) as f64 / self.scale) as i32;
+        (px.clamp(0, PANEL.0 as i32 - 1), py.clamp(0, PANEL.1 as i32 - 1))
+    }
     fn pad_point(&self, x: i32, y: i32) -> (i32, i32) {
         let p = self.pad_rect();
         let (w, h) = (p.right - p.left, p.bottom - p.top);
@@ -469,13 +510,37 @@ impl App {
         c
     }
 
+    /// Press for a button index: held keys go down now and up on release.
+    fn press_button(&mut self, i: usize) {
+        self.release_held();
+        match button_input(i) {
+            Input::Key(code) => {
+                self.queue(Input::KeyDown(code));
+                self.held = Some(Input::KeyUp);
+            }
+            Input::Power => {
+                self.queue(Input::PowerDown);
+                self.held = Some(Input::PowerUp);
+            }
+            other => self.queue(other),
+        }
+    }
+    fn release_held(&mut self) {
+        if let Some(up) = self.held.take() {
+            self.queue(up);
+        }
+    }
+
     fn mouse_down(&mut self, x: i32, y: i32) {
         if let Some(p) = self.panel_point(x, y) {
-            self.press = Some(p);
+            let Some(c) = self.calibration() else { return };
+            let raw = screen_to_raw(&c, p.0, p.1);
+            self.queue(Input::TouchDown(raw));
+            self.touching = Some(raw);
         } else if Self::inside(&self.pad_rect(), x, y) {
             self.stroke = Some(vec![self.pad_point(x, y)]);
         } else if let Some(i) = (0..BUTTONS.len()).find(|i| Self::inside(&self.button_rect(*i), x, y)) {
-            self.queue(button_input(i));
+            self.press_button(i);
         }
     }
     fn mouse_move(&mut self, x: i32, y: i32) {
@@ -483,20 +548,21 @@ impl App {
         if let Some(stroke) = self.stroke.as_mut() {
             stroke.push(p);
         }
+        if let Some(last) = self.touching {
+            let Some(c) = self.shared.lock().unwrap().calibration else { return };
+            let (px, py) = self.clamped_panel_point(x, y);
+            let raw = screen_to_raw(&c, px, py);
+            if raw != last {
+                self.queue(Input::TouchMove(raw));
+                self.touching = Some(raw);
+            }
+        }
     }
     fn mouse_up(&mut self, x: i32, y: i32) {
-        if let Some(start) = self.press.take() {
-            let Some(c) = self.calibration() else { return };
-            let raw = screen_to_raw(&c, start.0, start.1);
-            let end = match self.panel_point(x, y) {
-                Some(e) if (e.0 - start.0).abs().max((e.1 - start.1).abs()) >= SWIPE_MIN_PIXELS => {
-                    let r = screen_to_raw(&c, e.0, e.1);
-                    End::Point(r.0, r.1)
-                }
-                _ => End::None,
-            };
-            self.queue(Input::Tap(raw, end));
+        if self.touching.take().is_some() {
+            self.queue(Input::TouchUp);
         }
+        self.release_held();
         if let Some(mut stroke) = self.stroke.take() {
             let Some(c) = self.calibration() else { return };
             stroke.push(self.pad_point(x, y));
@@ -583,7 +649,8 @@ impl App {
                 format!("Инструкций: {}", group(s.now)),
                 format!("Гостевое время: {:.1} с, реальное: {:.0} с", s.guest_seconds, elapsed),
                 format!("Кадров MDP: {} (ошибок {})", s.frames, s.frame_errors),
-                "Клик по экрану = касание, протяжка = свайп;".to_string(),
+                "Экран и кнопки держатся, пока держишь мышь/клавишу;".to_string(),
+                "протяжка по экрану = свайп.".to_string(),
                 "на панели с LED (jewel-box) — жест.".to_string(),
             ];
             if let Some((at, x, y)) = s.last_tap {
@@ -686,9 +753,18 @@ extern "system" fn wndproc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
                 app.mouse_up(x, y);
                 true
             }
+            0x101 => {
+                if (0x31..=0x34).contains(&w) {
+                    app.release_held();
+                }
+                true
+            }
             0x100 => {
+                let repeat = l & (1 << 30) != 0;
                 if let Some(i) = (0x31..=0x35).position(|k| k == w) {
-                    app.queue(button_input(i));
+                    if !repeat {
+                        app.press_button(i);
+                    }
                 } else if w == 0x74 {
                     app.queue(Input::Save); // VK_F5
                 } else if w == 0x78 {
@@ -714,7 +790,7 @@ pub fn run_window(shared: Arc<Mutex<Shared>>, scale: Option<f64>) {
     // Fit the window into the work area: screen + LED pad + caption and borders.
     let available = unsafe { GetSystemMetrics(17) } - PAD_HEIGHT - 30; // SM_CYFULLSCREEN: work area below the caption
     let scale = scale.unwrap_or_else(|| (available as f64 / PANEL.1 as f64).clamp(1.0, 2.0));
-    let app = App { shared, scale, press: None, stroke: None, message: String::new() };
+    let app = App { shared, scale, touching: None, held: None, stroke: None, message: String::new() };
     let (cw, ch) = app.client_size();
     APP.with(|a| *a.borrow_mut() = Some(app));
     unsafe {
