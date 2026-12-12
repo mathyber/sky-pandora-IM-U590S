@@ -55,6 +55,8 @@ pub enum Input {
     /// SIM switch: the card sits under the battery, so this restarts the phone with the slot
     /// state flipped (power off, swap, power on).
     Sim,
+    /// Boot another firmware file (picked in the window).
+    Firmware(std::path::PathBuf),
     /// Held input from the window: pressed until the matching Up (at least TAP_MS / KEY_MS).
     TouchDown((u32, u32)),
     TouchMove((u32, u32)),
@@ -87,6 +89,8 @@ pub struct Shared {
     pub guest_assert: Option<String>,
     /// SIM card in the slot (the running machine's state).
     pub sim: bool,
+    /// Firmware file and its check against the reference.
+    pub firmware_note: String,
 }
 
 /// run.py/mdp_preview.py capture_frame: the RGB565 MDPIMG source at mdp_disp_update(r0).
@@ -204,7 +208,7 @@ pub fn apply_input(m: &mut Machine, input: Input) {
             m.power.release = NEVER;
         }
         Input::PowerUp => m.power.release = (now + 1).max(m.power.at + hold(KEY_MS)),
-        Input::Save | Input::Load | Input::Sim => {}
+        Input::Save | Input::Load | Input::Sim | Input::Firmware(_) => {}
     }
 }
 
@@ -236,10 +240,13 @@ pub fn load_snapshot_file(m: &mut Machine, shared: &Mutex<Shared>, path: &std::p
 
 /// Emulator thread: build the machine, then run in ticks, exchanging state with the window.
 /// Loading a snapshot builds a fresh machine and applies the file to it.
-pub fn emulator_thread(shared: Arc<Mutex<Shared>>, build: impl Fn() -> Result<Box<Machine>, String>, realtime: bool,
+pub fn emulator_thread(shared: Arc<Mutex<Shared>>, build: impl Fn(Option<&std::path::Path>) -> Result<Box<Machine>, String>, realtime: bool,
                        snapshot: std::path::PathBuf, load: bool) {
+    // Firmware picked in the window (None: the command line's or the reference image).
+    let firmware: RefCell<Option<std::path::PathBuf>> = RefCell::new(None);
     let fresh = || -> Result<Box<Machine>, String> {
-        let mut m = build()?;
+        let mut m = build(firmware.borrow().as_deref())?;
+        shared.lock().unwrap().firmware_note = m.firmware_note.clone();
         let watch_shared = shared.clone();
         m.on_watch = Some(Box::new(move |e: &Engine, _now| {
             if capture_frame(e, &watch_shared).is_err() {
@@ -311,6 +318,20 @@ pub fn emulator_thread(shared: Arc<Mutex<Shared>>, build: impl Fn() -> Result<Bo
         for input in inputs {
             match input {
                 Input::Save => note(save_snapshot_file(&machine, &shared, &snapshot).unwrap_or_else(failed)),
+                Input::Firmware(path) => {
+                    let previous = firmware.replace(Some(path));
+                    match fresh() {
+                        Ok(m) => {
+                            machine = m;
+                            origin = (Instant::now(), machine.now);
+                            note("Прошивка сменена, телефон включается заново".into());
+                        }
+                        Err(e) => {
+                            firmware.replace(previous);
+                            note(format!("Прошивка: ошибка: {e}"));
+                        }
+                    }
+                }
                 Input::Sim => {
                     let inserted = !machine.sim_inserted();
                     match fresh() {
@@ -409,6 +430,75 @@ struct BitmapInfo {
     colors: [u32; 1],
 }
 
+#[repr(C)]
+struct OpenFileNameW {
+    struct_size: u32,
+    owner: Hwnd,
+    instance: isize,
+    filter: *const u16,
+    custom_filter: *mut u16,
+    max_custom_filter: u32,
+    filter_index: u32,
+    file: *mut u16,
+    max_file: u32,
+    file_title: *mut u16,
+    max_file_title: u32,
+    initial_dir: *const u16,
+    title: *const u16,
+    flags: u32,
+    file_offset: u16,
+    file_extension: u16,
+    default_ext: *const u16,
+    cust_data: isize,
+    hook: usize,
+    template_name: *const u16,
+    reserved_ptr: usize,
+    reserved: u32,
+    flags_ex: u32,
+}
+#[link(name = "comdlg32", kind = "raw-dylib")]
+extern "system" {
+    fn GetOpenFileNameW(ofn: *mut OpenFileNameW) -> i32;
+}
+
+/// File dialog for a firmware PDL; None when cancelled.
+fn open_firmware_dialog() -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let filter: Vec<u16> = "Прошивка PDL (*.pdl)\0*.pdl\0Все файлы\0*.*\0\0".encode_utf16().collect();
+    let title = wide("Прошивка для эмулятора (телефон включится заново)");
+    let mut file = vec![0u16; 1024];
+    let mut ofn = OpenFileNameW {
+        struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        owner: unsafe { GetActiveWindow() },
+        instance: 0,
+        filter: filter.as_ptr(),
+        custom_filter: std::ptr::null_mut(),
+        max_custom_filter: 0,
+        filter_index: 1,
+        file: file.as_mut_ptr(),
+        max_file: file.len() as u32,
+        file_title: std::ptr::null_mut(),
+        max_file_title: 0,
+        initial_dir: std::ptr::null(),
+        title: title.as_ptr(),
+        flags: 0x0000_1000 | 0x0000_0800 | 0x0000_0008, // OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
+        file_offset: 0,
+        file_extension: 0,
+        default_ext: std::ptr::null(),
+        cust_data: 0,
+        hook: 0,
+        template_name: std::ptr::null(),
+        reserved_ptr: 0,
+        reserved: 0,
+        flags_ex: 0,
+    };
+    if unsafe { GetOpenFileNameW(&mut ofn) } == 0 {
+        return None;
+    }
+    let len = file.iter().position(|c| *c == 0).unwrap_or(file.len());
+    Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(&file[..len])))
+}
+
 #[link(name = "user32", kind = "raw-dylib")]
 extern "system" {
     fn RegisterClassW(c: *const WndClassW) -> u16;
@@ -428,6 +518,7 @@ extern "system" {
     fn AdjustWindowRect(r: *mut Rect, style: u32, menu: i32) -> i32;
     fn FillRect(dc: Hdc, r: *const Rect, brush: isize) -> i32;
     fn GetSystemMetrics(index: i32) -> i32;
+    fn GetActiveWindow() -> Hwnd;
 }
 #[link(name = "gdi32", kind = "raw-dylib")]
 extern "system" {
@@ -461,8 +552,8 @@ fn colorref(rgb: u32) -> u32 {
     (rgb >> 16 & 0xFF) | (rgb & 0xFF00) | (rgb & 0xFF) << 16
 }
 
-const BUTTONS: [&str; 8] = ["1  камера (0x1E)", "2  громк+ (0x1C)", "3  громк− (0x1D)", "4  End / питание", "5  шторка камеры (сзади)",
-                            "6  SIM", "F5  сохранить снимок", "F9  загрузить снимок"];
+const BUTTONS: [&str; 9] = ["1  камера (0x1E)", "2  громк+ (0x1C)", "3  громк− (0x1D)", "4  End / питание", "5  шторка камеры (сзади)",
+                            "6  SIM", "F5  сохранить снимок", "F9  загрузить снимок", "Прошивка… (перезапуск)"];
 /// Side keys on the body (front view). Fractions of the body height from the user manual (p. 17)
 /// and the side photos 05.jpg / 06.jpg; `button` is the BUTTONS index (keyboard digit - 1).
 struct SideKey {
@@ -499,7 +590,8 @@ fn button_input(i: usize) -> Input {
         4 => Input::Cover,
         5 => Input::Sim,
         6 => Input::Save,
-        _ => Input::Load,
+        7 => Input::Load,
+        _ => Input::Firmware(std::path::PathBuf::new()), // the window opens the file dialog
     }
 }
 
@@ -610,6 +702,11 @@ impl App {
                 self.queue(Input::PowerDown);
                 self.held = Some(Input::PowerUp);
                 self.held_button = Some(i);
+            }
+            Input::Firmware(_) => {
+                if let Some(path) = open_firmware_dialog() {
+                    self.queue(Input::Firmware(path));
+                }
             }
             other => self.queue(other),
         }
@@ -785,6 +882,9 @@ impl App {
                 "протяжка по экрану = свайп.".to_string(),
                 "на панели с LED (jewel-box) — жест.".to_string(),
             ];
+            if !s.firmware_note.is_empty() {
+                lines.push(s.firmware_note.clone());
+            }
             if let Some((at, x, y)) = s.last_tap {
                 lines.push(format!("Касание: raw X={x} Y={y} в {}", group(at)));
             }
@@ -976,6 +1076,7 @@ pub fn new_shared() -> Arc<Mutex<Shared>> {
         touch_hold: false,
         guest_assert: None,
         sim: false,
+        firmware_note: String::new(),
     }))
 }
 

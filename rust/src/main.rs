@@ -83,6 +83,8 @@ struct Options {
     /// Window: start from reset even when the snapshot file exists.
     boot: bool,
     save_at: Option<u64>,
+    /// Firmware PDL (--firmware); the reference S0189128 when absent.
+    firmware: Option<PathBuf>,
     /// PMIC RTC from the host clock (window default; headless --host-time; never with --exact).
     host_time: bool,
 }
@@ -120,9 +122,16 @@ fn host_rtc_seconds() -> u32 {
     (local - 9 * 3600 - 315_964_800).max(0) as u32
 }
 
-fn build_machine(o: &Options, quiet: bool) -> Result<Box<machine::Machine>, String> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let path = Firmware::find_default(&root.join("sky-pandora-sources")).ok_or("IM-U590S_S0189128.pdl not found")?;
+/// The reference image: S0189128 under sky-pandora-sources.
+fn reference_firmware() -> Option<PathBuf> {
+    Firmware::find_default(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("sky-pandora-sources"))
+}
+
+/// `firmware` overrides `o.firmware` (the window's firmware picker).
+fn build_machine(o: &Options, quiet: bool, firmware: Option<&std::path::Path>) -> Result<Box<machine::Machine>, String> {
+    let reference = reference_firmware();
+    let path = firmware.map(|p| p.to_path_buf()).or_else(|| o.firmware.clone()).or_else(|| reference.clone())
+        .ok_or("IM-U590S_S0189128.pdl not found (pass --firmware)")?;
     let fw = Firmware::load(&path)?;
     if !quiet {
         println!("firmware {} entry {:#x} (physical {:#x}), {} segments", path.display(), fw.entry_virtual, fw.entry_physical, fw.segments.len());
@@ -141,6 +150,29 @@ fn build_machine(o: &Options, quiet: bool) -> Result<Box<machine::Machine>, Stri
         println!("nv dump: {}", if nv.is_some() { "loaded" } else { "none" });
     }
     let mut m = machine::Machine::new(engine, &fw, nand, nv, o.limit);
+    // A modified image: compare the hook sites with the reference and switch off changed ones.
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let same_file = reference.as_ref().is_some_and(|r| std::fs::canonicalize(r).ok() == std::fs::canonicalize(&path).ok());
+    m.firmware_note = if same_file {
+        format!("Прошивка: {name} (эталон)")
+    } else {
+        match reference.as_ref().map(|r| Firmware::load(r)) {
+            Some(Ok(r)) if r.tag() == fw.tag() => format!("Прошивка: {name} (совпадает с эталоном)"),
+            Some(Ok(r)) => {
+                let off = m.disable_changed_sites(&fw, &r);
+                if !quiet {
+                    for line in &off {
+                        println!("firmware: hook off: {line}");
+                    }
+                }
+                format!("Прошивка: {name} (изменённая, хуков отключено: {})", off.len())
+            }
+            _ => format!("Прошивка: {name} (эталона нет: хуки не проверены)"),
+        }
+    };
+    if !quiet {
+        println!("{}", m.firmware_note);
+    }
     if let Some(t) = &o.trace {
         m.trace = Some(std::io::BufWriter::new(std::fs::File::create(t).map_err(|e| e.to_string())?));
     }
@@ -192,7 +224,7 @@ fn build_machine(o: &Options, quiet: bool) -> Result<Box<machine::Machine>, Stri
 }
 
 fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
-    let mut m = build_machine(o, false)?;
+    let mut m = build_machine(o, false, None)?;
     let shared = gui::new_shared();
     let watch_shared = shared.clone();
     m.on_watch = Some(Box::new(move |e: &Engine, _now| {
@@ -295,7 +327,7 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), power: Vec::new(), dumps: Vec::new(), uim_card: false, no_sim: false, host_time: false, png: None,
+    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), power: Vec::new(), dumps: Vec::new(), uim_card: false, no_sim: false, firmware: None, host_time: false, png: None,
                          snapshot: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("snapshots").join("quick.snap"), load: false, boot: false, save_at: None };
     let mut i = 1;
     while i < args.len() {
@@ -315,6 +347,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--png" => { o.png = Some(PathBuf::from(&args[i + 1])); i += 1; }
             "--uim-card" => o.uim_card = true,
             "--host-time" => o.host_time = true,
+            "--firmware" => { o.firmware = Some(PathBuf::from(&args[i + 1])); i += 1; }
             "--no-sim" => o.no_sim = true,
             "--no-host-time" => o.host_time = false,
             "--dump" => {
@@ -359,7 +392,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The window starts from the snapshot when there is one (F5 makes it), unless --boot.
     let (snapshot, load) = (o.snapshot.clone(), o.load || (!o.boot && o.snapshot.exists()));
     let options = Options { trace: o.trace.clone(), nv: o.nv.clone(), taps: Vec::new(), png: None, snapshot: o.snapshot.clone(), ..o };
-    std::thread::spawn(move || gui::emulator_thread(worker_shared, move || build_machine(&options, true), realtime, snapshot, load));
+    std::thread::spawn(move || gui::emulator_thread(worker_shared, move |firmware: Option<&std::path::Path>| build_machine(&options, true, firmware), realtime, snapshot, load));
     gui::run_window(shared, o.scale);
     Ok(())
 }

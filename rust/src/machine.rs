@@ -269,6 +269,10 @@ pub struct Machine {
     pub turbo: bool,
     batch_end: u64,
     points: BTreeSet<u32>,
+    /// Hook sites switched off for a modified firmware (disable_changed_sites).
+    disabled: BTreeSet<u32>,
+    /// Firmware file name and, for a modified image, what was switched off (window status).
+    pub firmware_note: String,
     entries: BTreeSet<u32>,
     gstmr_next_at: u64,
     gstmr_requests: u64,
@@ -398,6 +402,8 @@ impl Machine {
             turbo: false,
             batch_end: 0,
             points,
+            disabled: BTreeSet::new(),
+            firmware_note: String::new(),
             entries,
             gstmr_next_at: GSTMR_PERIOD,
             gstmr_requests: 0,
@@ -470,18 +476,20 @@ impl Machine {
                 self.e.hook_raw(uc::UC_HOOK_CODE, on_point as *mut c_void, me as *mut c_void, site as u64, site as u64).map_err(|e| e.to_string())?;
             }
             if self.turbo {
-                for site in GUARD_SITES.iter().filter(|s| !self.points.contains(s)) {
+                for site in GUARD_SITES.iter().filter(|s| !self.points.contains(s) && !self.disabled.contains(s)) {
                     self.e.hook_raw(uc::UC_HOOK_CODE, on_sync as *mut c_void, me as *mut c_void, *site as u64, *site as u64).map_err(|e| e.to_string())?;
                 }
             }
             // Flag-only hooks: no service() call, so the exact trace is unchanged.
-            for site in [DISP_ON, DISP_OFF] {
+            for site in [DISP_ON, DISP_OFF].into_iter().filter(|s| !self.disabled.contains(s)) {
                 self.e.hook_raw(uc::UC_HOOK_CODE, on_display as *mut c_void, me as *mut c_void, site as u64, site as u64).map_err(|e| e.to_string())?;
             }
-            if self.counter.ssbi.pmic.rtc_offset.is_some() {
+            if self.counter.ssbi.pmic.rtc_offset.is_some() && !self.disabled.contains(&LOCAL_TIME_ZONE_SITE) {
                 self.e.hook_raw(uc::UC_HOOK_CODE, on_local_time_zone as *mut c_void, me as *mut c_void, LOCAL_TIME_ZONE_SITE as u64, LOCAL_TIME_ZONE_SITE as u64).map_err(|e| e.to_string())?;
             }
-            self.e.hook_raw(uc::UC_HOOK_CODE, on_assert as *mut c_void, me as *mut c_void, ASSERT_CONFIRM_MSG as u64, ASSERT_CONFIRM_MSG as u64).map_err(|e| e.to_string())?;
+            if !self.disabled.contains(&ASSERT_CONFIRM_MSG) {
+                self.e.hook_raw(uc::UC_HOOK_CODE, on_assert as *mut c_void, me as *mut c_void, ASSERT_CONFIRM_MSG as u64, ASSERT_CONFIRM_MSG as u64).map_err(|e| e.to_string())?;
+            }
             self.e.hook_raw(uc::UC_HOOK_MEM_INVALID, on_invalid as *mut c_void, me as *mut c_void, 1, 0).map_err(|e| e.to_string())?;
             self.e.hook_raw(uc::UC_HOOK_INTR, on_interrupt as *mut c_void, me as *mut c_void, 1, 0).map_err(|e| e.to_string())?;
         }
@@ -1188,7 +1196,7 @@ impl Machine {
 
 // ------------------------------------------------------------------ snapshots
 
-const SNAP_MAGIC: &[u8; 8] = b"SKYSNAP7";
+const SNAP_MAGIC: &[u8; 8] = b"SKYSNAP8";
 /// Banked register sets: sys (= usr), fiq, irq, svc, abt, und.
 const CPU_MODES: [u32; 6] = [0x1F, 0x11, 0x12, 0x13, 0x17, 0x1B];
 /// ARM926 CP15 state (crn, crm, opc1, opc2): TTBR, DACR, DFSR, IFSR, FAR, FCSEIDR, CONTEXTIDR;
@@ -1207,13 +1215,11 @@ fn page_hash(page: &[u8]) -> u64 {
 }
 
 fn firmware_tag(fw: &Firmware) -> u64 {
-    // FNV-1a over the length and every 4096th byte: enough to tell images apart.
-    let mut h: u64 = 0xcbf29ce484222325 ^ fw.data.len() as u64;
-    for b in fw.data.iter().step_by(4096) {
-        h = (h ^ *b as u64).wrapping_mul(0x100000001b3);
-    }
-    h
+    fw.tag()
 }
+
+/// Bytes compared at each hook site between a modified image and the reference S0189128.
+const SITE_BYTES: usize = 16;
 
 impl Machine {
     /// Insert the UIM probe card (`--uim-card`, docs/UIM_CARD_PROBE_RU.md).
@@ -1222,6 +1228,44 @@ impl Machine {
         let pmic = &mut self.counter.ssbi.pmic;
         pmic.rtc_offset = Some(seconds);
         pmic.values.insert(0x25, 0x80); // hypothesis: RTC_CTRL bit 7 = RTC running across power-off
+    }
+    /// Modified firmware: hooks whose code differs from the reference image are switched off
+    /// (they were written for S0189128 code at those addresses). Call before attach().
+    /// Returns the disabled sites with names, for the window and the console.
+    pub fn disable_changed_sites(&mut self, fw: &Firmware, reference: &Firmware) -> Vec<String> {
+        // Sites outside the file segments (code copied at run time) compare as None == None.
+        let same = |a: u32| fw.bytes_at(a & !1, SITE_BYTES) == reference.bytes_at(a & !1, SITE_BYTES);
+        let mut off = Vec::new();
+        let named: [(u32, &str); 5] = [(DISP_ON, "disp_on"), (DISP_OFF, "disp_off"), (ASSERT_CONFIRM_MSG, "assert_confirm_msg"),
+                                       (LOCAL_TIME_ZONE_SITE, "PAL_tmr_GetLocalTime"), (MDP_DISP_UPDATE, "mdp_disp_update")];
+        for (a, name) in named {
+            if !same(a) {
+                self.disabled.insert(a);
+                off.push(format!("{a:#010x} {name}"));
+            }
+        }
+        for a in self.points.clone() {
+            if !same(a) {
+                self.points.remove(&a);
+                if self.disabled.insert(a) {
+                    off.push(format!("{a:#010x} точка сервиса"));
+                }
+            }
+        }
+        for &a in GUARD_SITES.iter() {
+            if !same(a) && self.disabled.insert(a) {
+                off.push(format!("{a:#010x} точка синхронизации"));
+            }
+        }
+        // NV override: both entry points and the item table must be the reference ones.
+        let table_same = fw.bytes_at(nv::ITEM_TABLE, 0x100) == reference.bytes_at(nv::ITEM_TABLE, 0x100);
+        if self.nv.is_some() && (!table_same || self.disabled.contains(&nv::READ_ITEM) || self.disabled.contains(&nv::WRITE_ITEM)) {
+            self.nv = None;
+            self.points.remove(&nv::READ_ITEM);
+            self.points.remove(&nv::WRITE_ITEM);
+            off.push("подмена NV (nv_dump.json) выключена".into());
+        }
+        off
     }
     pub fn insert_probe_card(&mut self) {
         self.uim.card = true;

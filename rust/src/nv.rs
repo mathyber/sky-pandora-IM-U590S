@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 
 pub const READ_ITEM: u32 = 0x0059_3DA4;
 pub const WRITE_ITEM: u32 = 0x0059_4388;
-const ITEM_TABLE: u32 = 0x0168_07A4;
+pub const ITEM_TABLE: u32 = 0x0168_07A4;
 const ITEM_LIMIT: u32 = 0x1ABA;
 const DONE: u32 = 0;
 const NOT_ACTIVE: u32 = 5;

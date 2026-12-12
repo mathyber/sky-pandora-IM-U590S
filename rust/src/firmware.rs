@@ -74,6 +74,29 @@ impl Firmware {
         &self.data[s.offset..s.offset + s.file_size as usize]
     }
 
+    /// `n` bytes of the image at a virtual address, when one segment holds all of them.
+    pub fn bytes_at(&self, address: u32, n: usize) -> Option<&[u8]> {
+        self.segments.iter().find_map(|s| {
+            let start = address.checked_sub(s.virtual_address)? as usize;
+            (start + n <= s.file_size as usize).then(|| &self.payload(s)[start..start + n])
+        })
+    }
+
+    /// FNV-1a style over the whole file in 8-byte words: any change gives another tag
+    /// (snapshots, reference check).
+    pub fn tag(&self) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325 ^ self.data.len() as u64;
+        let words = self.data.chunks_exact(8);
+        let tail = words.remainder();
+        for w in words {
+            h = (h ^ u64::from_le_bytes(w.try_into().unwrap())).wrapping_mul(0x100000001b3);
+        }
+        for b in tail {
+            h = (h ^ *b as u64).wrapping_mul(0x100000001b3);
+        }
+        h
+    }
+
     /// The S0189128 PDL under sky-pandora-sources (same search as the Python tools).
     pub fn find_default(root: &Path) -> Option<PathBuf> {
         fn walk(dir: &Path, out: &mut Option<PathBuf>) {
