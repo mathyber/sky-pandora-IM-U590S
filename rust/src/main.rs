@@ -1,4 +1,4 @@
-﻿//! skyemu: Rust port of the IM-U590S research emulator. The Python emulator in ../emulator stays
+//! skyemu: Rust port of the IM-U590S research emulator. The Python emulator in ../emulator stays
 //! the reference; every model here must reproduce its device-access trace.
 
 #![allow(dead_code)]
@@ -10,6 +10,7 @@ mod gui;
 mod machine;
 mod nand;
 mod nv;
+mod snap;
 mod uc;
 
 use firmware::Firmware;
@@ -68,6 +69,10 @@ struct Options {
     turbo: bool,
     taps: Vec<(u64, i32, i32)>,
     png: Option<PathBuf>,
+    /// Snapshot file for --load, --save-at and the window's F5 / F9.
+    snapshot: PathBuf,
+    load: bool,
+    save_at: Option<u64>,
 }
 
 fn build_machine(o: &Options, quiet: bool) -> Result<Box<machine::Machine>, String> {
@@ -121,6 +126,10 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
     let mut taps = o.taps.clone();
     taps.sort();
     let started = std::time::Instant::now();
+    if o.load {
+        println!("{}", gui::load_snapshot_file(&mut m, &shared, &o.snapshot)?);
+    }
+    let mut save_at = o.save_at;
     let ptr: *mut machine::Machine = &mut *m;
     let step = 50_000_000;
     loop {
@@ -129,8 +138,15 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(t) = taps.first() {
             target = target.min(t.0.max(now + 1));
         }
+        if let Some(at) = save_at {
+            target = target.min(at.max(now + 1));
+        }
         let going = unsafe { machine::Machine::run_until(ptr, target) };
         let m = unsafe { &mut *ptr };
+        if save_at.is_some_and(|at| m.now >= at) {
+            save_at = None;
+            println!("{}", gui::save_snapshot_file(m, &shared, &o.snapshot)?);
+        }
         while let Some(&(at, x, y)) = taps.first() {
             if m.now < at {
                 break;
@@ -171,7 +187,8 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), png: None };
+    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), png: None,
+                         snapshot: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("snapshots").join("quick.snap"), load: false, save_at: None };
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -183,6 +200,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--headless" => o.headless = true,
             "--turbo" => o.turbo = true,
             "--exact" => o.turbo = false,
+            "--snapshot" => { o.snapshot = PathBuf::from(&args[i + 1]); i += 1; }
+            "--load" => o.load = true,
+            "--save-at" => { o.save_at = Some(args[i + 1].replace('_', "").parse()?); i += 1; }
             "--png" => { o.png = Some(PathBuf::from(&args[i + 1])); i += 1; }
             "--tap" => {
                 let f: Vec<u64> = args[i + 1].split(':').map(|v| v.replace('_', "").parse().unwrap_or(0)).collect();
@@ -208,8 +228,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shared = gui::new_shared();
     let worker_shared = shared.clone();
     let realtime = o.realtime;
-    let options = Options { trace: o.trace.clone(), nv: o.nv.clone(), taps: Vec::new(), png: None, ..o };
-    std::thread::spawn(move || gui::emulator_thread(worker_shared, move || build_machine(&options, true), realtime));
+    let (snapshot, load) = (o.snapshot.clone(), o.load);
+    let options = Options { trace: o.trace.clone(), nv: o.nv.clone(), taps: Vec::new(), png: None, snapshot: o.snapshot.clone(), ..o };
+    std::thread::spawn(move || gui::emulator_thread(worker_shared, move || build_machine(&options, true), realtime, snapshot, load));
     gui::run_window(shared, o.scale);
     Ok(())
 }

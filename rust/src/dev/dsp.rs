@@ -221,3 +221,8 @@ impl Latch {
         Ok(())
     }
 }
+
+crate::snap_struct!(Qdsp { reset_seen, boot_configured, boot_pending });
+crate::snap_struct!(Mdsp { sync_pending, irq_pending, irqs, mailbox_pending, held, start_pending });
+crate::snap_struct!(I2cControl { values });
+crate::snap_struct!(Latch { value });

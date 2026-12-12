@@ -35,3 +35,5 @@ impl Uim {
         Ok(())
     }
 }
+
+crate::snap_struct!(Uim { writes, status_reads });

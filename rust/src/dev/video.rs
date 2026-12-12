@@ -76,6 +76,7 @@ impl Mdp {
     }
 }
 
+#[derive(Default)]
 pub struct VideoPacket {
     pub descriptor: u32,
     pub header: Vec<u8>,
@@ -262,3 +263,8 @@ impl Mddi {
         Ok(())
     }
 }
+
+crate::snap_struct!(Mdp { bytes, debug_bus, status, irq_pending, irqs, scripts });
+crate::snap_struct!(VideoPacket { descriptor, header, data_ptr, payload });
+crate::snap_struct!(Mddi { values, client_registers, pending_reads, rev_write, int_status, link_active, video_packet_count,
+                           video_packets, irqs, list_delay, short_list_delay, completion_due });

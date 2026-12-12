@@ -41,6 +41,9 @@ pub enum Input {
     Key(u32),
     Power,
     Cover,
+    /// Save / load the snapshot file (handled by the emulator thread).
+    Save,
+    Load,
 }
 
 pub struct Shared {
@@ -57,6 +60,8 @@ pub struct Shared {
     pub dirty: bool,
     pub started: Instant,
     pub guest_seconds: f64,
+    /// Last snapshot message from the emulator thread.
+    pub note: Option<String>,
 }
 
 /// run.py/mdp_preview.py capture_frame: the RGB565 MDPIMG source at mdp_disp_update(r0).
@@ -151,57 +156,117 @@ pub fn apply_input(m: &mut Machine, input: Input) {
             m.cover.level ^= 1;
             m.cover.at = now + 1;
         }
+        Input::Save | Input::Load => {}
     }
 }
 
+/// Write the machine and the shown frame to a snapshot file.
+pub fn save_snapshot_file(m: &Machine, shared: &Mutex<Shared>, path: &std::path::Path) -> Result<String, String> {
+    let extra: Vec<u8> = shared.lock().unwrap().frame.iter().flat_map(|p| p.to_le_bytes()).collect();
+    let data = m.save_snapshot(&extra)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, &data).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(format!("Снимок сохранён: {} ({} МБ, {} инструкций)", short(path), data.len() >> 20, group(m.now)))
+}
+
+/// Apply a snapshot file to the machine and show its frame.
+pub fn load_snapshot_file(m: &mut Machine, shared: &Mutex<Shared>, path: &std::path::Path) -> Result<String, String> {
+    let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let extra = m.load_snapshot(&data)?;
+    let mut s = shared.lock().unwrap();
+    if extra.len() == s.frame.len() * 4 {
+        for (p, b) in s.frame.iter_mut().zip(extra.chunks_exact(4)) {
+            *p = u32::from_le_bytes(b.try_into().unwrap());
+        }
+    }
+    s.now = m.now;
+    s.dirty = true;
+    Ok(format!("Снимок загружен: {} ({} инструкций)", short(path), group(m.now)))
+}
+
 /// Emulator thread: build the machine, then run in ticks, exchanging state with the window.
-pub fn emulator_thread(shared: Arc<Mutex<Shared>>, build: impl FnOnce() -> Result<Box<Machine>, String>, realtime: bool) {
-    let mut machine = match build() {
+/// Loading a snapshot builds a fresh machine and applies the file to it.
+pub fn emulator_thread(shared: Arc<Mutex<Shared>>, build: impl Fn() -> Result<Box<Machine>, String>, realtime: bool,
+                       snapshot: std::path::PathBuf, load: bool) {
+    let fresh = || -> Result<Box<Machine>, String> {
+        let mut m = build()?;
+        let watch_shared = shared.clone();
+        m.on_watch = Some(Box::new(move |e: &Engine, _now| {
+            if capture_frame(e, &watch_shared).is_err() {
+                watch_shared.lock().unwrap().frame_errors += 1;
+            }
+        }));
+        Ok(m)
+    };
+    let from_snapshot = || -> Result<(Box<Machine>, String), String> {
+        let mut m = fresh()?;
+        let text = load_snapshot_file(&mut m, &shared, &snapshot)?;
+        Ok((m, text))
+    };
+    let note = |text: String| shared.lock().unwrap().note = Some(text);
+    let failed = |e: String| format!("Снимок: ошибка: {e}");
+    let mut machine = match fresh() {
         Ok(m) => m,
         Err(error) => {
             shared.lock().unwrap().stop = Some(format!("ошибка запуска: {error}"));
             return;
         }
     };
-    let watch_shared = shared.clone();
-    machine.on_watch = Some(Box::new(move |e: &Engine, _now| {
-        if capture_frame(e, &watch_shared).is_err() {
-            watch_shared.lock().unwrap().frame_errors += 1;
+    if load {
+        match from_snapshot() {
+            Ok((m, text)) => {
+                machine = m;
+                note(text);
+            }
+            Err(e) => note(failed(e)),
         }
-    }));
+    }
     let rate = (COUNTER_SCALE * 32768) as f64;
-    let ptr: *mut Machine = &mut *machine;
-    let origin = (Instant::now(), 0u64);
+    let mut origin = (Instant::now(), machine.now);
     loop {
-        let target = unsafe { (*ptr).now } + TICK;
-        let going = unsafe { Machine::run_until(ptr, target) };
-        let m = unsafe { &mut *ptr };
-        let calibration = read_calibration(&m.e);
-        let quit = {
+        let target = machine.now + TICK;
+        let going = unsafe { Machine::run_until(&mut *machine, target) };
+        let calibration = read_calibration(&machine.e);
+        let inputs = {
             let mut s = shared.lock().unwrap();
-            s.now = m.now;
-            s.guest_seconds = m.now as f64 / rate;
-            s.leds = m.led.colours();
+            s.now = machine.now;
+            s.guest_seconds = machine.now as f64 / rate;
+            s.leds = machine.led.colours();
             if calibration.is_some() {
                 s.calibration = calibration;
             }
-            for input in std::mem::take(&mut s.inputs) {
-                if let Input::Tap(raw, _) = &input {
-                    s.last_tap = Some((m.now, raw.0, raw.1));
-                }
-                apply_input(m, input);
-            }
             if !going {
-                s.stop = Some(format!("{} {}", m.stop, m.stop_detail.clone().unwrap_or_default()));
+                s.stop = Some(format!("{} {}", machine.stop, machine.stop_detail.clone().unwrap_or_default()));
                 s.dirty = true;
             }
-            s.quit
+            if !going || s.quit {
+                break;
+            }
+            std::mem::take(&mut s.inputs)
         };
-        if !going || quit {
-            break;
+        for input in inputs {
+            match input {
+                Input::Save => note(save_snapshot_file(&machine, &shared, &snapshot).unwrap_or_else(failed)),
+                Input::Load => match from_snapshot() {
+                    Ok((m, text)) => {
+                        machine = m;
+                        origin = (Instant::now(), machine.now);
+                        note(text);
+                    }
+                    Err(e) => note(failed(e)),
+                },
+                input => {
+                    if let Input::Tap(raw, _) = &input {
+                        shared.lock().unwrap().last_tap = Some((machine.now, raw.0, raw.1));
+                    }
+                    apply_input(&mut machine, input);
+                }
+            }
         }
         if realtime {
-            let ahead = (m.now - origin.1) as f64 / rate - origin.0.elapsed().as_secs_f64();
+            let ahead = (machine.now - origin.1) as f64 / rate - origin.0.elapsed().as_secs_f64();
             if ahead > 0.01 {
                 std::thread::sleep(Duration::from_secs_f64(ahead.min(0.1)));
             }
@@ -320,14 +385,17 @@ fn colorref(rgb: u32) -> u32 {
     (rgb >> 16 & 0xFF) | (rgb & 0xFF00) | (rgb & 0xFF) << 16
 }
 
-const BUTTONS: [&str; 5] = ["1  камера (0x1E)", "2  громк+ (0x1C)", "3  громк− (0x1D)", "4  End / питание", "5  шторка (hold)"];
+const BUTTONS: [&str; 7] = ["1  камера (0x1E)", "2  громк+ (0x1C)", "3  громк− (0x1D)", "4  End / питание", "5  шторка (hold)",
+                            "F5  сохранить снимок", "F9  загрузить снимок"];
 fn button_input(i: usize) -> Input {
     match i {
         0 => Input::Key(0x1E),
         1 => Input::Key(0x1C),
         2 => Input::Key(0x1D),
         3 => Input::Power,
-        _ => Input::Cover,
+        4 => Input::Cover,
+        5 => Input::Save,
+        _ => Input::Load,
     }
 }
 
@@ -502,6 +570,9 @@ impl App {
             if let Some(stop) = &s.stop {
                 lines.push(format!("Остановка: {stop}"));
             }
+            if let Some(note) = &s.note {
+                lines.push(note.clone());
+            }
             if !self.message.is_empty() {
                 lines.push(self.message.clone());
             }
@@ -584,6 +655,10 @@ extern "system" fn wndproc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
             0x100 => {
                 if let Some(i) = (0x31..=0x35).position(|k| k == w) {
                     app.queue(button_input(i));
+                } else if w == 0x74 {
+                    app.queue(Input::Save); // VK_F5
+                } else if w == 0x78 {
+                    app.queue(Input::Load); // VK_F9
                 }
                 true
             }
@@ -653,6 +728,7 @@ pub fn new_shared() -> Arc<Mutex<Shared>> {
         dirty: true,
         started: Instant::now(),
         guest_seconds: 0.0,
+        note: None,
     }))
 }
 
@@ -706,4 +782,9 @@ pub fn write_png(path: &std::path::Path, width: usize, height: usize, pixels: &[
     chunk(b"IDAT", &z);
     chunk(b"IEND", &[]);
     std::fs::write(path, out)
+}
+
+/// File name for status lines (the full path does not fit the column).
+fn short(path: &std::path::Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
 }

@@ -171,3 +171,8 @@ impl NandSelect {
         Ok(())
     }
 }
+
+crate::snap_struct!(NandStatus { pending });
+crate::snap_struct!(NandController { values, image, sector_cursor, buffer, write_buffer, write_coverage, sector_reads,
+                                     programs, erases });
+crate::snap_struct!(NandSelect { value });

@@ -17,6 +17,7 @@ use crate::dev::video::{Mddi, Mdp};
 use crate::dev::{GuestMem, Unsupported, Windows, R};
 use crate::firmware::Firmware;
 use crate::nv::{self, NvOverride};
+use crate::snap::{Reader, Snap};
 use crate::uc::{self, Engine, MmioRead, MmioWrite, UcEngine};
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::c_void;
@@ -148,7 +149,7 @@ enum Phase {
     Up,
 }
 #[derive(Clone, Debug)]
-struct InputState {
+pub(crate) struct InputState {
     phase: Phase,
     released_at: u64,
     irq_entries: u64,
@@ -278,6 +279,10 @@ pub struct Machine {
     pub on_watch: Option<Box<dyn FnMut(&Engine, u64)>>,
     pub trace: Option<std::io::BufWriter<std::fs::File>>,
     pub trace_blocks: bool,
+    /// Identifies the firmware image a snapshot was taken from.
+    fw_tag: u64,
+    /// Page hashes of guest RAM as built (before the first instruction): snapshots keep changed pages only.
+    initial_pages: Vec<(u64, Vec<u64>)>,
 }
 
 fn masked(e: &Engine) -> bool {
@@ -396,6 +401,8 @@ impl Machine {
             on_watch: None,
             trace: None,
             trace_blocks: std::env::var_os("SKYEMU_TRACE_BLOCKS").is_some(),
+            fw_tag: firmware_tag(fw),
+            initial_pages: Vec::new(),
         });
         // probe() setup order: ma_irq, touch, key, power, cover enable the pending models.
         m.irq.gpio_interrupt.enable_pending();
@@ -450,6 +457,7 @@ impl Machine {
             self.e.hook_raw(uc::UC_HOOK_MEM_INVALID, on_invalid as *mut c_void, me as *mut c_void, 1, 0).map_err(|e| e.to_string())?;
             self.e.hook_raw(uc::UC_HOOK_INTR, on_interrupt as *mut c_void, me as *mut c_void, 1, 0).map_err(|e| e.to_string())?;
         }
+        self.initial_pages = self.page_hashes()?;
         Ok(())
     }
 
@@ -1131,6 +1139,232 @@ impl Machine {
     }
 }
 
+// ------------------------------------------------------------------ snapshots
+
+const SNAP_MAGIC: &[u8; 8] = b"SKYSNAP2";
+/// Banked register sets: sys (= usr), fiq, irq, svc, abt, und.
+const CPU_MODES: [u32; 6] = [0x1F, 0x11, 0x12, 0x13, 0x17, 0x1B];
+/// ARM926 CP15 state (crn, crm, opc1, opc2): TTBR, DACR, DFSR, IFSR, FAR, FCSEIDR, CONTEXTIDR;
+/// SCTLR last, so its write (which flushes the TLB) sees the restored tables.
+const CP15_STATE: [(u32, u32, u32, u32); 8] = [(2, 0, 0, 0), (3, 0, 0, 0), (5, 0, 0, 0), (5, 0, 0, 1), (6, 0, 0, 0), (13, 0, 0, 0), (13, 0, 0, 1), (1, 0, 0, 0)];
+
+const PAGE: usize = 4096;
+
+fn page_hash(page: &[u8]) -> u64 {
+    let (mut a, mut b) = (0x9E37_79B9_7F4A_7C15u64, 0xC2B2_AE3D_27D4_EB4Fu64);
+    for word in page.chunks_exact(16) {
+        a = (a ^ u64::from_le_bytes(word[..8].try_into().unwrap())).wrapping_mul(0xFF51_AFD7_ED55_8CCD).rotate_left(29);
+        b = (b ^ u64::from_le_bytes(word[8..].try_into().unwrap())).wrapping_mul(0xC4CE_B9FE_1A85_EC53).rotate_left(31);
+    }
+    a ^ b.rotate_left(17)
+}
+
+fn firmware_tag(fw: &Firmware) -> u64 {
+    // FNV-1a over the length and every 4096th byte: enough to tell images apart.
+    let mut h: u64 = 0xcbf29ce484222325 ^ fw.data.len() as u64;
+    for b in fw.data.iter().step_by(4096) {
+        h = (h ^ *b as u64).wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+impl Machine {
+    /// Guest RAM regions (everything mapped except the device windows).
+    fn ram_regions(&self) -> Result<Vec<(u64, u64)>, String> {
+        let windows: BTreeSet<u64> = self.cookies.iter().map(|c| c.base as u64).collect();
+        let regions = self.e.mem_regions().map_err(|e| e.to_string())?;
+        Ok(regions.iter().filter(|r| !windows.contains(&r.begin)).map(|r| (r.begin, r.end - r.begin + 1)).collect())
+    }
+
+    fn page_hashes(&self) -> Result<Vec<(u64, Vec<u64>)>, String> {
+        let mut out = Vec::new();
+        for (begin, size) in self.ram_regions()? {
+            let mut data = vec![0u8; size as usize];
+            self.e.mem_read(begin, &mut data).map_err(|x| format!("read {begin:#x}: {x}"))?;
+            out.push((begin, data.chunks(PAGE).map(page_hash).collect()));
+        }
+        Ok(out)
+    }
+
+    fn put_state(&self, w: &mut Vec<u8>) {
+        crate::snap_put!(w; self.now, self.stop, self.stop_detail, self.resume, self.begin,
+            self.irq, self.usb, self.usb2, self.sdcc, self.nand, self.qdsp, self.mdsp, self.counter, self.sgpio,
+            self.spic, self.aux, self.gate, self.refresh, self.dmov, self.i2c_control, self.uim, self.co,
+            self.win, self.led, self.service_due, self.batch_end, self.gstmr_next_at, self.gstmr_requests,
+            self.stmr_cx8, self.stmr_next_check, self.touch, self.key, self.power, self.cover, self.touch_state,
+            self.key_state, self.power_state, self.cover_state, self.irq_entries, self.exceptions, self.halt_skips,
+            self.halt_skipped, self.watch_hits);
+        for c in &self.cgc {
+            c.put(w);
+        }
+        match &self.nv {
+            None => false.put(w),
+            Some(nv) => {
+                true.put(w);
+                nv.put(w);
+            }
+        }
+    }
+
+    fn get_state(&mut self, r: &mut Reader) -> Result<(), String> {
+        crate::snap_get!(r; self.now, self.stop, self.stop_detail, self.resume, self.begin,
+            self.irq, self.usb, self.usb2, self.sdcc, self.nand, self.qdsp, self.mdsp, self.counter, self.sgpio,
+            self.spic, self.aux, self.gate, self.refresh, self.dmov, self.i2c_control, self.uim, self.co,
+            self.win, self.led, self.service_due, self.batch_end, self.gstmr_next_at, self.gstmr_requests,
+            self.stmr_cx8, self.stmr_next_check, self.touch, self.key, self.power, self.cover, self.touch_state,
+            self.key_state, self.power_state, self.cover_state, self.irq_entries, self.exceptions, self.halt_skips,
+            self.halt_skipped, self.watch_hits);
+        for c in self.cgc.iter_mut() {
+            c.get(r)?;
+        }
+        let mut has_nv = false;
+        has_nv.get(r)?;
+        match (has_nv, self.nv.as_mut()) {
+            (false, None) => Ok(()),
+            (true, Some(nv)) => nv.get(r),
+            (true, None) => Err("snapshot was taken with the NV override; start with nv_dump.json".into()),
+            (false, Some(_)) => Err("snapshot was taken without the NV override; start with --no-nv".into()),
+        }
+    }
+
+    /// Whole machine state; take it between batches (after run_until returned).
+    /// `extra` is frontend data (the last frame) given back by load_snapshot.
+    pub fn save_snapshot(&self, extra: &[u8]) -> Result<Vec<u8>, String> {
+        let mut w = Vec::with_capacity(48 << 20);
+        w.extend_from_slice(SNAP_MAGIC);
+        self.fw_tag.put(&mut w);
+        // CPU: banked registers per mode, then the current mode's view.
+        let e = &self.e;
+        let cpsr = e.reg(uc::REG_CPSR);
+        for mode in CPU_MODES {
+            e.set_reg(uc::REG_CPSR, (cpsr & !0x1F) | mode);
+            let first = if mode == 0x1F || mode == 0x11 { 8 } else { 13 };
+            for i in first..13 {
+                e.reg(uc::REG_R0 + i).put(&mut w);
+            }
+            e.reg(uc::REG_SP).put(&mut w);
+            e.reg(uc::REG_LR).put(&mut w);
+            if mode != 0x1F {
+                e.reg(uc::REG_SPSR).put(&mut w);
+            }
+        }
+        e.set_reg(uc::REG_CPSR, cpsr);
+        cpsr.put(&mut w);
+        for i in 0..8 {
+            e.reg(uc::REG_R0 + i).put(&mut w);
+        }
+        e.reg(uc::REG_PC).put(&mut w);
+        for (crn, crm, opc1, opc2) in CP15_STATE {
+            e.cp15(crn, crm, opc1, opc2).put(&mut w);
+        }
+        // RAM: pages that differ from the machine as built (a snapshot loads into a fresh machine).
+        let ram = self.ram_regions()?;
+        ram.len().put(&mut w);
+        for (begin, size) in ram {
+            begin.put(&mut w);
+            size.put(&mut w);
+            let initial = self.initial_pages.iter().find(|p| p.0 == begin).map(|p| &p.1).ok_or("RAM changed since attach")?;
+            let mut data = vec![0u8; size as usize];
+            e.mem_read(begin, &mut data).map_err(|x| format!("read {begin:#x}: {x}"))?;
+            let changed: Vec<usize> = data.chunks(PAGE).enumerate().filter(|(i, p)| page_hash(p) != initial[*i]).map(|(i, _)| i).collect();
+            changed.len().put(&mut w);
+            for i in changed {
+                (i as u32).put(&mut w);
+                w.extend_from_slice(&data[i * PAGE..((i + 1) * PAGE).min(data.len())]);
+            }
+        }
+        self.put_state(&mut w);
+        extra.len().put(&mut w);
+        w.extend_from_slice(extra);
+        Ok(w)
+    }
+
+    /// Apply a snapshot to a freshly built (and attached) machine from the same firmware:
+    /// RAM pages not in the snapshot must still be as built.
+    pub fn load_snapshot(&mut self, data: &[u8]) -> Result<Vec<u8>, String> {
+        let mut r = Reader::new(data);
+        if r.bytes(8)? != SNAP_MAGIC {
+            return Err("not a skyemu Rust snapshot".into());
+        }
+        let mut tag = 0u64;
+        tag.get(&mut r)?;
+        if tag != self.fw_tag {
+            return Err("snapshot was taken from another firmware image".into());
+        }
+        if self.now != 0 {
+            return Err("a snapshot loads only into a machine that has not run yet".into());
+        }
+        let e = Engine::from_raw(self.e.raw);
+        let word = |r: &mut Reader| -> Result<u32, String> {
+            let mut v = 0u32;
+            v.get(r)?;
+            Ok(v)
+        };
+        let mut cpsr = 0xD3u32;
+        for mode in CPU_MODES {
+            e.set_reg(uc::REG_CPSR, (cpsr & !0x1F) | mode);
+            let first = if mode == 0x1F || mode == 0x11 { 8 } else { 13 };
+            for i in first..13 {
+                e.set_reg(uc::REG_R0 + i, word(&mut r)?);
+            }
+            e.set_reg(uc::REG_SP, word(&mut r)?);
+            e.set_reg(uc::REG_LR, word(&mut r)?);
+            if mode != 0x1F {
+                e.set_reg(uc::REG_SPSR, word(&mut r)?);
+            }
+        }
+        cpsr = word(&mut r)?;
+        e.set_reg(uc::REG_CPSR, cpsr);
+        for i in 0..8 {
+            e.set_reg(uc::REG_R0 + i, word(&mut r)?);
+        }
+        e.set_reg(uc::REG_PC, word(&mut r)?);
+        let mut cp15 = Vec::new();
+        for _ in CP15_STATE {
+            cp15.push(word(&mut r)?);
+        }
+        let ram = self.ram_regions()?;
+        let mut count = 0usize;
+        count.get(&mut r)?;
+        if count != ram.len() {
+            return Err(format!("snapshot has {count} RAM regions, this machine {}", ram.len()));
+        }
+        for (begin, size) in ram {
+            let (mut b, mut n) = (0u64, 0u64);
+            b.get(&mut r)?;
+            n.get(&mut r)?;
+            if (b, n) != (begin, size) {
+                return Err(format!("snapshot region {b:#x}+{n:#x} differs from {begin:#x}+{size:#x}"));
+            }
+            let mut pages = 0usize;
+            pages.get(&mut r)?;
+            for _ in 0..pages {
+                let mut i = 0u32;
+                i.get(&mut r)?;
+                let at = i as u64 * PAGE as u64;
+                if at >= size {
+                    return Err(format!("snapshot page {i} outside region {begin:#x}"));
+                }
+                let data = r.bytes(PAGE.min((size - at) as usize))?;
+                e.mem_write(begin + at, data).map_err(|x| format!("write {:#x}: {x}", begin + at))?;
+            }
+        }
+        for ((crn, crm, opc1, opc2), value) in CP15_STATE.iter().zip(cp15) {
+            e.set_cp15(*crn, *crm, *opc1, *opc2, value);
+        }
+        e.flush_caches().map_err(|x| x.to_string())?;
+        self.get_state(&mut r)?;
+        let mut n = 0usize;
+        n.get(&mut r)?;
+        let extra = r.bytes(n)?.to_vec();
+        if !r.done() {
+            return Err("snapshot has trailing data".into());
+        }
+        self.block_counts.clear();
+        Ok(extra)
+    }
+}
+
 // ------------------------------------------------------------------ C callbacks
 
 extern "C" fn io_read(uc: *mut UcEngine, offset: u64, size: u32, user: *mut c_void) -> u64 {
@@ -1186,3 +1420,10 @@ extern "C" fn on_invalid(uc: *mut UcEngine, access: i32, address: u64, size: i32
     m.stop_detail = Some(format!("access {access} address {address:#x} size {size} value {value:#x} pc {pc:#x}"));
     false
 }
+
+crate::snap_enum!(Phase { Waiting, Down, Up });
+crate::snap_struct!(InputState { phase, released_at, irq_entries, level, levels });
+crate::snap_struct!(TouchPress { at, release, x, y, z1, z2, path });
+crate::snap_struct!(KeyPress { at, release, key });
+crate::snap_struct!(PowerPress { at, release });
+crate::snap_struct!(CoverSwitch { at, level });

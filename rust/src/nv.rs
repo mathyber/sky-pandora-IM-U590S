@@ -196,3 +196,5 @@ impl NvOverride {
         true
     }
 }
+
+crate::snap_struct!(NvOverride { items, not_active, written, served, writes });

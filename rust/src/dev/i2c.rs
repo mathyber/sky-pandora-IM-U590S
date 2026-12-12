@@ -187,3 +187,9 @@ impl LedMatrix {
             .collect()
     }
 }
+
+crate::snap_struct!(I2cMaster { open });
+crate::snap_struct!(Tsc2007 { result, function, touch });
+crate::snap_struct!(I2cBus { tsc, active, target, last_byte });
+crate::snap_struct!(I2cTrace { previous, active, bits, finished });
+crate::snap_struct!(LedMatrix { registers, page, frame_count });

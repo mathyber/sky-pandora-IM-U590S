@@ -291,3 +291,9 @@ impl SlowCounter {
         bail!("Unknown slow-counter write {off:#x}/{size}")
     }
 }
+
+crate::snap_struct!(ByteRegs { values, pwr_model, pwr_down, pwr_pending; skip name });
+crate::snap_struct!(Adie { regs, adc_codes });
+crate::snap_struct!(SsbiChannels { pmic, adie, control, done_pending, read_data });
+crate::snap_struct!(TimerCompare { value, last_write_counter, status_pending, armed });
+crate::snap_struct!(SlowCounter { mao, mao_registers, timer, ssbi; skip instructions_per_tick });

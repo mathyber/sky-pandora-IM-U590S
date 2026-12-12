@@ -664,3 +664,15 @@ impl SecondaryGpio {
         bail!("Unknown secondary GPIO read {off:#x}/{size}")
     }
 }
+
+crate::snap_struct!(SinglePending { pending, active, acknowledged, requests, completion_reads });
+crate::snap_struct!(PicGroups { values; skip config, ack });
+crate::snap_struct!(PicTrigger { values; skip offsets });
+crate::snap_struct!(GpioInterrupt { values, pending; skip config, commands, groups });
+crate::snap_struct!(GpioConfig { selected });
+crate::snap_struct!(EarlyIrq { config, enable, single_pending, gpio, gpio_latches, gpio_input_bits, led_trace, mdp, i2c_master,
+                               i2c, nand_status, nand_select, gpio_drive, misc_clock, clock_latches, clock_boot, pll, mclk,
+                               clock_inversion, mddi, adie, clock_reset, clock_reset_c, pic_control, pic_trigger, pic_groups,
+                               gpio_interrupt, halt_request });
+crate::snap_struct!(SecondaryPic { trigger, groups, gpio_interrupt, gpio_bank6_input, key_down });
+crate::snap_struct!(SecondaryGpio { gpio, latches, input_bits });

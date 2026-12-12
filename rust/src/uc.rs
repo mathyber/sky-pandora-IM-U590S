@@ -56,6 +56,8 @@ extern "C" {
     fn uc_context_save(uc: *mut UcEngine, context: *mut c_void) -> UcErr;
     fn uc_context_restore(uc: *mut UcEngine, context: *mut c_void) -> UcErr;
     fn uc_context_free(context: *mut c_void) -> UcErr;
+    fn uc_mem_regions(uc: *mut UcEngine, regions: *mut *mut MemRegion, count: *mut u32) -> UcErr;
+    fn uc_free(mem: *mut c_void) -> UcErr;
 }
 
 /// MMIO read callback: returns the value for (offset, size).
@@ -97,6 +99,15 @@ pub struct CpReg {
     pub opc1: u32,
     pub opc2: u32,
     pub val: u64,
+}
+
+/// uc_mem_region: inclusive [begin, end].
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MemRegion {
+    pub begin: u64,
+    pub end: u64,
+    pub perms: u32,
 }
 
 /// Raw engine handle. Hooks receive this pointer; `Engine::from_raw` gives a non-owning view.
@@ -184,6 +195,20 @@ impl Engine {
     }
     pub fn context_restore(&self, context: &Context) -> Result<(), Error> {
         check(unsafe { uc_context_restore(self.raw, context.0) })
+    }
+    /// Mapped regions (RAM and MMIO windows).
+    pub fn mem_regions(&self) -> Result<Vec<MemRegion>, Error> {
+        let (mut raw, mut count) = (std::ptr::null_mut(), 0u32);
+        check(unsafe { uc_mem_regions(self.raw, &mut raw, &mut count) })?;
+        let out = unsafe { std::slice::from_raw_parts(raw, count as usize) }.to_vec();
+        unsafe { uc_free(raw as *mut c_void) };
+        Ok(out)
+    }
+    /// Drop translated code and the soft TLB (after guest memory or MMU state was replaced).
+    pub fn flush_caches(&self) -> Result<(), Error> {
+        // UC_CTL_WRITE(UC_CTL_TB_FLUSH = 10, 0) and UC_CTL_WRITE(UC_CTL_TLB_FLUSH = 11, 0)
+        check(unsafe { uc_ctl(self.raw, (UC_CTL_IO_WRITE << 30) | 10) })?;
+        check(unsafe { uc_ctl(self.raw, (UC_CTL_IO_WRITE << 30) | 11) })
     }
     pub fn stop(&self) {
         unsafe { uc_emu_stop(self.raw) };

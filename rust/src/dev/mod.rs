@@ -92,3 +92,5 @@ impl Windows {
             || mask & W_SBI != 0 && self.sbi.owns(address)
     }
 }
+
+crate::snap_struct!(Windows { rxfe, dl, sbi });

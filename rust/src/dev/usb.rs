@@ -350,3 +350,9 @@ impl UsbSecondary {
         Ok(())
     }
 }
+
+crate::snap_struct!(UsbMode { word });
+crate::snap_struct!(UsbStartup { phy_a68_word, otg_inputs, otg_controls, otg_status, otg_enable, mode, interrupt_mask,
+                                 ahb_words, portsc_control_word, function_control, interface_control, phy_registers,
+                                 viewport_word, reset_requested, reset_busy_reads_left, command_vendor_bits });
+crate::snap_struct!(UsbSecondary { word, portsc_controls, mode, host_registers, reset_busy_reads_left });

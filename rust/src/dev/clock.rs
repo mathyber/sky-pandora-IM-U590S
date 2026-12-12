@@ -1107,3 +1107,22 @@ impl Cgc {
 
 #[allow(dead_code)]
 fn _unused(_: HashMap<u32, u32>) {}
+
+crate::snap_struct!(Sdcc { values, status, command_count });
+crate::snap_struct!(MiscClock { value });
+crate::snap_struct!(ClockBoot { values });
+crate::snap_struct!(Pll { values });
+crate::snap_struct!(Mclk { values });
+crate::snap_struct!(ClockInversion { values });
+crate::snap_struct!(MemoryRefresh { value });
+crate::snap_struct!(HwMisc { values, initial_word });
+crate::snap_struct!(AuxSsbi { busy_bit0, values, rtr, bbrx, armed, done_channel, read_data });
+crate::snap_struct!(SleepControllers { status, values, acked });
+crate::snap_struct!(AuxClock { sleepctl, pdm_values, hw_misc, ssbi, value, initial_read, initial_written, clear_read,
+                               clear_written, control04, parameters, pulse_phase, pulse_read_pending });
+crate::snap_struct!(Dmov { start_status_bits, start_drain, start_drain_remaining, debug_bit0, channel_configuration, value,
+                           ci_read_pending, device_init_phase, probe, probe_remaining });
+crate::snap_struct!(ClockGate { reads, writes, rxf_discarded_reads, stmr_events, stmr_latched, stmr_event_status });
+crate::snap_struct!(RxfeLatches { unwritten, values; skip windows, excluded });
+crate::snap_struct!(SbiHwRequestEnable { values });
+crate::snap_struct!(Cgc { base, values, lna, pdm, gstmr_running });

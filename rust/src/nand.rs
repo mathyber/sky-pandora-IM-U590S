@@ -249,3 +249,6 @@ pub fn build_image(fw: &Firmware) -> Result<SparseNand, String> {
     }
     Ok(SparseNand { pages, regions, erased_blocks: HashSet::new(), partitions })
 }
+
+// The backing regions and partitions come from the firmware; written pages and erases are state.
+crate::snap_struct!(SparseNand { pages, erased_blocks; skip regions, partitions });

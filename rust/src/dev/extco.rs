@@ -238,3 +238,14 @@ impl AdieControl {
         Ok(())
     }
 }
+
+impl Default for Field {
+    fn default() -> Self {
+        Field::Time
+    }
+}
+crate::snap_enum!(Field { Time, Address, Data });
+crate::snap_struct!(ExternalCo { irq_delay, irq_flags, fifo_activity, delayed, soft_pending, registers, intermediate,
+                                 intermediate_selected, internal, read_mode, packet_address, packet_shift, packet_done,
+                                 read_ready, selected });
+crate::snap_struct!(AdieControl { values });
