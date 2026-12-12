@@ -14,8 +14,10 @@ const PROBE_ATR: [u8; 2] = [0x3B, 0x00];
 pub struct Uim {
     pub writes: u64,
     pub status_reads: u64,
-    /// Probe card present (`--uim-card`).
+    /// UART card model active (`--uim-card`, or the window's SIM switch).
     pub card: bool,
+    /// Card physically in the slot: without it the model gives no ATR and no answers.
+    pub inserted: bool,
     /// ATR is sent at the next RX enable (armed by a mode reset).
     atr_armed: bool,
     rx: Vec<u8>,
@@ -53,7 +55,16 @@ impl Uim {
         self.card && self.isr() & self.imr != 0
     }
     pub fn new() -> Self {
-        Uim { writes: 0, status_reads: 0, card: false, atr_armed: false, rx: Vec::new(), uicc: Card::new(), log: Vec::new(), imr: 0, rfwr: 0 }
+        Uim { writes: 0, status_reads: 0, card: false, inserted: false, atr_armed: false, rx: Vec::new(), uicc: Card::new(), log: Vec::new(), imr: 0, rfwr: 0 }
+    }
+    /// Window SIM switch: put the card in or take it out (the model stays on).
+    pub fn set_inserted(&mut self, inserted: bool) {
+        self.card = true;
+        if self.inserted != inserted {
+            self.inserted = inserted;
+            self.uicc.reset();
+            self.note(if inserted { "card inserted".into() } else { "card removed".into() });
+        }
     }
     fn note(&mut self, text: String) {
         eprintln!("uim: {text}");
@@ -121,7 +132,7 @@ impl Uim {
             0x10 if !self.atr_armed => self.rx.clear(),
             _ => {}
         }
-        if value & 1 != 0 && self.atr_armed {
+        if value & 1 != 0 && self.atr_armed && self.inserted {
             self.atr_armed = false;
             self.rx.clear();
             self.rx.extend_from_slice(&PROBE_ATR);
@@ -132,6 +143,9 @@ impl Uim {
     fn transmit(&mut self, byte: u8) {
         // Assumption: single-wire I/O line, the UART receives its own byte back (echo).
         self.rx.push(byte);
+        if !self.inserted {
+            return;
+        }
         let mut lines = Vec::new();
         let reply = self.uicc.receive(byte, &mut lines);
         self.rx.extend(reply);
@@ -143,4 +157,4 @@ impl Uim {
 
 use super::uicc::{hex, Card};
 
-crate::snap_struct!(Uim { writes, status_reads, card, atr_armed, rx, uicc, log, imr, rfwr });
+crate::snap_struct!(Uim { writes, status_reads, card, inserted, atr_armed, rx, uicc, log, imr, rfwr });

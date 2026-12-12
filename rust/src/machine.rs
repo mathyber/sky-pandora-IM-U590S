@@ -1188,7 +1188,7 @@ impl Machine {
 
 // ------------------------------------------------------------------ snapshots
 
-const SNAP_MAGIC: &[u8; 8] = b"SKYSNAP6";
+const SNAP_MAGIC: &[u8; 8] = b"SKYSNAP7";
 /// Banked register sets: sys (= usr), fiq, irq, svc, abt, und.
 const CPU_MODES: [u32; 6] = [0x1F, 0x11, 0x12, 0x13, 0x17, 0x1B];
 /// ARM926 CP15 state (crn, crm, opc1, opc2): TTBR, DACR, DFSR, IFSR, FAR, FCSEIDR, CONTEXTIDR;
@@ -1225,6 +1225,14 @@ impl Machine {
     }
     pub fn insert_probe_card(&mut self) {
         self.uim.card = true;
+        self.uim.inserted = true;
+    }
+    /// SIM switch: the card model on, the card in or out of the slot.
+    pub fn set_sim(&mut self, inserted: bool) {
+        self.uim.set_inserted(inserted);
+    }
+    pub fn sim_inserted(&self) -> bool {
+        self.uim.card && self.uim.inserted
     }
     pub fn uim_log(&self) -> &[String] {
         &self.uim.log

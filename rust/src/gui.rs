@@ -44,6 +44,9 @@ pub enum Input {
     /// Save / load the snapshot file (handled by the emulator thread).
     Save,
     Load,
+    /// SIM switch: the card sits under the battery, so this restarts the phone with the slot
+    /// state flipped (power off, swap, power on).
+    Sim,
     /// Held input from the window: pressed until the matching Up (at least TAP_MS / KEY_MS).
     TouchDown((u32, u32)),
     TouchMove((u32, u32)),
@@ -74,6 +77,8 @@ pub struct Shared {
     pub display_on: bool,
     pub touch_hold: bool,
     pub guest_assert: Option<String>,
+    /// SIM card in the slot (the running machine's state).
+    pub sim: bool,
 }
 
 /// run.py/mdp_preview.py capture_frame: the RGB565 MDPIMG source at mdp_disp_update(r0).
@@ -191,7 +196,7 @@ pub fn apply_input(m: &mut Machine, input: Input) {
             m.power.release = NEVER;
         }
         Input::PowerUp => m.power.release = (now + 1).max(m.power.at + hold(KEY_MS)),
-        Input::Save | Input::Load => {}
+        Input::Save | Input::Load | Input::Sim => {}
     }
 }
 
@@ -276,6 +281,10 @@ pub fn emulator_thread(shared: Arc<Mutex<Shared>>, build: impl Fn() -> Result<Bo
                 s.touch_hold = hold;
                 s.dirty = true;
             }
+            if s.sim != machine.sim_inserted() {
+                s.sim = machine.sim_inserted();
+                s.dirty = true;
+            }
             s.now = machine.now;
             s.guest_seconds = machine.now as f64 / rate;
             s.leds = machine.led.colours();
@@ -294,6 +303,18 @@ pub fn emulator_thread(shared: Arc<Mutex<Shared>>, build: impl Fn() -> Result<Bo
         for input in inputs {
             match input {
                 Input::Save => note(save_snapshot_file(&machine, &shared, &snapshot).unwrap_or_else(failed)),
+                Input::Sim => {
+                    let inserted = !machine.sim_inserted();
+                    match fresh() {
+                        Ok(mut m) => {
+                            m.set_sim(inserted);
+                            machine = m;
+                            origin = (Instant::now(), machine.now);
+                            note(if inserted { "SIM вставлена, телефон включается заново".into() } else { "SIM вынута, телефон включается заново".into() });
+                        }
+                        Err(e) => note(format!("Перезапуск: ошибка: {e}")),
+                    }
+                }
                 Input::Load => match from_snapshot() {
                     Ok((m, text)) => {
                         machine = m;
@@ -430,8 +451,16 @@ fn colorref(rgb: u32) -> u32 {
     (rgb >> 16 & 0xFF) | (rgb & 0xFF00) | (rgb & 0xFF) << 16
 }
 
-const BUTTONS: [&str; 7] = ["1  камера (0x1E)", "2  громк+ (0x1C)", "3  громк− (0x1D)", "4  End / питание", "5  шторка (hold)",
-                            "F5  сохранить снимок", "F9  загрузить снимок"];
+const BUTTONS: [&str; 8] = ["1  камера (0x1E)", "2  громк+ (0x1C)", "3  громк− (0x1D)", "4  End / питание", "5  шторка (hold)",
+                            "6  SIM", "F5  сохранить снимок", "F9  загрузить снимок"];
+/// Button caption; the SIM button shows the slot state.
+fn button_label(i: usize, sim: bool) -> String {
+    if i == 5 {
+        format!("6  SIM: {} (перезапуск)", if sim { "есть → вынуть" } else { "нет → вставить" })
+    } else {
+        BUTTONS[i].to_string()
+    }
+}
 fn button_input(i: usize) -> Input {
     match i {
         0 => Input::Key(0x1E),
@@ -439,7 +468,8 @@ fn button_input(i: usize) -> Input {
         2 => Input::Key(0x1D),
         3 => Input::Power,
         4 => Input::Cover,
-        5 => Input::Save,
+        5 => Input::Sim,
+        6 => Input::Save,
         _ => Input::Load,
     }
 }
@@ -681,12 +711,13 @@ impl App {
                 let t: Vec<u16> = line.encode_utf16().collect();
                 TextOutW(mem, self.right_x(), 10 + i as i32 * 18, t.as_ptr(), t.len() as i32);
             }
+            let sim = s.sim;
             drop(s);
             let button_brush = CreateSolidBrush(colorref(0x33_3340));
-            for (i, label) in BUTTONS.iter().enumerate() {
+            for i in 0..BUTTONS.len() {
                 let r = self.button_rect(i);
                 FillRect(mem, &r, button_brush);
-                let t: Vec<u16> = label.encode_utf16().collect();
+                let t: Vec<u16> = button_label(i, sim).encode_utf16().collect();
                 TextOutW(mem, r.left + 10, r.top + 7, t.as_ptr(), t.len() as i32);
             }
             DeleteObject(button_brush);
@@ -761,7 +792,7 @@ extern "system" fn wndproc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
             }
             0x100 => {
                 let repeat = l & (1 << 30) != 0;
-                if let Some(i) = (0x31..=0x35).position(|k| k == w) {
+                if let Some(i) = (0x31..=0x36).position(|k| k == w) {
                     if !repeat {
                         app.press_button(i);
                     }
@@ -842,6 +873,7 @@ pub fn new_shared() -> Arc<Mutex<Shared>> {
         display_on: true,
         touch_hold: false,
         guest_assert: None,
+        sim: false,
     }))
 }
 

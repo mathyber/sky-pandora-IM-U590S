@@ -72,6 +72,8 @@ struct Options {
     power: Vec<(u64, u64)>,
     /// UIM probe card (hypothesis, off by default).
     uim_card: bool,
+    /// Card model on with an empty slot (--no-sim; the window's SIM switch off at boot).
+    no_sim: bool,
     /// Headless: guest virtual ranges to print as words at the end.
     dumps: Vec<(u32, u32)>,
     png: Option<PathBuf>,
@@ -145,6 +147,9 @@ fn build_machine(o: &Options, quiet: bool) -> Result<Box<machine::Machine>, Stri
     m.turbo = o.turbo;
     if o.uim_card {
         m.insert_probe_card();
+    }
+    if o.no_sim {
+        m.set_sim(false);
     }
     if o.host_time && o.turbo {
         m.set_rtc(host_rtc_seconds());
@@ -276,7 +281,7 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(a) = &m.guest_assert {
         println!("guest assert: {a}");
     }
-    if o.uim_card {
+    if o.uim_card || o.no_sim {
         println!("uim log: {} entries", m.uim_log().len());
     }
     if let Some(png) = &o.png {
@@ -290,7 +295,7 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), power: Vec::new(), dumps: Vec::new(), uim_card: false, host_time: false, png: None,
+    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), power: Vec::new(), dumps: Vec::new(), uim_card: false, no_sim: false, host_time: false, png: None,
                          snapshot: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("snapshots").join("quick.snap"), load: false, boot: false, save_at: None };
     let mut i = 1;
     while i < args.len() {
@@ -310,6 +315,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--png" => { o.png = Some(PathBuf::from(&args[i + 1])); i += 1; }
             "--uim-card" => o.uim_card = true,
             "--host-time" => o.host_time = true,
+            "--no-sim" => o.no_sim = true,
             "--no-host-time" => o.host_time = false,
             "--dump" => {
                 let f: Vec<u32> = args[i + 1].split(':').map(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).unwrap_or(0)).collect();
@@ -339,6 +345,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !args.iter().any(|a| a == "--no-host-time") {
         o.host_time = true;
     }
+    // The window starts with the SIM card in the slot unless --no-sim (button 6 flips it).
+    o.uim_card = true;
     // A panic in the window procedure aborts the process: keep its message in a log file.
     std::panic::set_hook(Box::new(|info| {
         let path = std::env::temp_dir().join("skyemu-panic.log");
