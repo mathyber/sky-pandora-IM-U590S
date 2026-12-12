@@ -59,6 +59,11 @@ impl std::hash::Hasher for Fx {
 }
 
 pub const NEVER: u64 = 1 << 62;
+/// disp_on / disp_off (analysis/symbols.txt): the firmware turns the LCD on and off (backlight timeout).
+const DISP_ON: u32 = 0x0023_9330;
+const DISP_OFF: u32 = 0x0023_9522;
+/// tsc_get_hold_state byte (UI_FASTPATH_RU.md): 1 while touch is locked (Hold) after the timeout.
+pub const TOUCH_HOLD_STATE: u32 = 0x068E_A14D;
 pub const FAST_BATCH: u64 = 10_000;
 pub const FAST_SERVICE: u64 = 128;
 pub const MDP_DISP_UPDATE: u32 = 0x0152_436C;
@@ -281,6 +286,8 @@ pub struct Machine {
     pub trace_blocks: bool,
     /// Identifies the firmware image a snapshot was taken from.
     fw_tag: u64,
+    /// Last disp_on / disp_off call: whether the firmware keeps the LCD on.
+    pub display_on: bool,
     /// Page hashes of guest RAM as built (before the first instruction): snapshots keep changed pages only.
     initial_pages: Vec<(u64, Vec<u64>)>,
 }
@@ -402,6 +409,7 @@ impl Machine {
             trace: None,
             trace_blocks: std::env::var_os("SKYEMU_TRACE_BLOCKS").is_some(),
             fw_tag: firmware_tag(fw),
+            display_on: true,
             initial_pages: Vec::new(),
         });
         // probe() setup order: ma_irq, touch, key, power, cover enable the pending models.
@@ -453,6 +461,10 @@ impl Machine {
                 for site in GUARD_SITES.iter().filter(|s| !self.points.contains(s)) {
                     self.e.hook_raw(uc::UC_HOOK_CODE, on_sync as *mut c_void, me as *mut c_void, *site as u64, *site as u64).map_err(|e| e.to_string())?;
                 }
+            }
+            // Flag-only hooks: no service() call, so the exact trace is unchanged.
+            for site in [DISP_ON, DISP_OFF] {
+                self.e.hook_raw(uc::UC_HOOK_CODE, on_display as *mut c_void, me as *mut c_void, site as u64, site as u64).map_err(|e| e.to_string())?;
             }
             self.e.hook_raw(uc::UC_HOOK_MEM_INVALID, on_invalid as *mut c_void, me as *mut c_void, 1, 0).map_err(|e| e.to_string())?;
             self.e.hook_raw(uc::UC_HOOK_INTR, on_interrupt as *mut c_void, me as *mut c_void, 1, 0).map_err(|e| e.to_string())?;
@@ -1141,7 +1153,7 @@ impl Machine {
 
 // ------------------------------------------------------------------ snapshots
 
-const SNAP_MAGIC: &[u8; 8] = b"SKYSNAP2";
+const SNAP_MAGIC: &[u8; 8] = b"SKYSNAP3";
 /// Banked register sets: sys (= usr), fiq, irq, svc, abt, und.
 const CPU_MODES: [u32; 6] = [0x1F, 0x11, 0x12, 0x13, 0x17, 0x1B];
 /// ARM926 CP15 state (crn, crm, opc1, opc2): TTBR, DACR, DFSR, IFSR, FAR, FCSEIDR, CONTEXTIDR;
@@ -1193,7 +1205,7 @@ impl Machine {
             self.win, self.led, self.service_due, self.batch_end, self.gstmr_next_at, self.gstmr_requests,
             self.stmr_cx8, self.stmr_next_check, self.touch, self.key, self.power, self.cover, self.touch_state,
             self.key_state, self.power_state, self.cover_state, self.irq_entries, self.exceptions, self.halt_skips,
-            self.halt_skipped, self.watch_hits);
+            self.halt_skipped, self.watch_hits, self.display_on);
         for c in &self.cgc {
             c.put(w);
         }
@@ -1213,7 +1225,7 @@ impl Machine {
             self.win, self.led, self.service_due, self.batch_end, self.gstmr_next_at, self.gstmr_requests,
             self.stmr_cx8, self.stmr_next_check, self.touch, self.key, self.power, self.cover, self.touch_state,
             self.key_state, self.power_state, self.cover_state, self.irq_entries, self.exceptions, self.halt_skips,
-            self.halt_skipped, self.watch_hits);
+            self.halt_skipped, self.watch_hits, self.display_on);
         for c in self.cgc.iter_mut() {
             c.get(r)?;
         }
@@ -1404,6 +1416,11 @@ extern "C" fn on_block(_uc: *mut UcEngine, address: u64, size: u32, user: *mut c
 extern "C" fn on_point(_uc: *mut UcEngine, address: u64, _size: u32, user: *mut c_void) {
     let m = unsafe { &mut *(user as *mut Machine) };
     m.point(address as u32);
+}
+
+extern "C" fn on_display(_uc: *mut UcEngine, address: u64, _size: u32, user: *mut c_void) {
+    let m = unsafe { &mut *(user as *mut Machine) };
+    m.display_on = address as u32 == DISP_ON;
 }
 
 extern "C" fn on_sync(_uc: *mut UcEngine, _address: u64, _size: u32, _user: *mut c_void) {}

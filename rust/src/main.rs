@@ -163,8 +163,8 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
         }
         if m.now % step < target % step || !going || m.now >= target && target % step == 0 {
             let s = started.elapsed().as_secs_f64();
-            println!("{:>12} instr  {:7.1}s  {:6.1} M/s  irq {}  exc {:?}  halt-skip {}/{}  frames {}",
-                     m.now, s, m.now as f64 / s / 1e6, m.irq_entries, m.exceptions, m.halt_skips, m.halt_skipped, m.watch_hits);
+            println!("{:>12} instr  {:7.1}s  {:6.1} M/s  irq {}  exc {:?}  halt-skip {}/{}  frames {}  lcd {}",
+                     m.now, s, m.now as f64 / s / 1e6, m.irq_entries, m.exceptions, m.halt_skips, m.halt_skipped, m.watch_hits, if m.display_on { "on" } else { "off" });
         }
         if !going {
             break;

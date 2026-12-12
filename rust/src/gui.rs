@@ -62,6 +62,9 @@ pub struct Shared {
     pub guest_seconds: f64,
     /// Last snapshot message from the emulator thread.
     pub note: Option<String>,
+    /// The firmware turned the LCD off (disp_off) / locked touch (Hold).
+    pub display_on: bool,
+    pub touch_hold: bool,
 }
 
 /// run.py/mdp_preview.py capture_frame: the RGB565 MDPIMG source at mdp_disp_update(r0).
@@ -229,8 +232,14 @@ pub fn emulator_thread(shared: Arc<Mutex<Shared>>, build: impl Fn() -> Result<Bo
         let target = machine.now + TICK;
         let going = unsafe { Machine::run_until(&mut *machine, target) };
         let calibration = read_calibration(&machine.e);
+        let hold = Mem(&machine.e).read_virt(crate::machine::TOUCH_HOLD_STATE, 1).map(|b| b[0] == 1).unwrap_or(false);
         let inputs = {
             let mut s = shared.lock().unwrap();
+            if s.display_on != machine.display_on || s.touch_hold != hold {
+                s.display_on = machine.display_on;
+                s.touch_hold = hold;
+                s.dirty = true;
+            }
             s.now = machine.now;
             s.guest_seconds = machine.now as f64 / rate;
             s.leds = machine.led.colours();
@@ -528,7 +537,15 @@ impl App {
                 colors: [0],
             };
             let r = self.screen_rect();
-            StretchDIBits(mem, r.left, r.top, r.right - r.left, r.bottom - r.top, 0, 0, PANEL.0 as i32, PANEL.1 as i32, s.frame.as_ptr() as *const c_void, &info, 0, 0x00CC_0020);
+            // LCD off (disp_off): show the last picture dimmed, as on the phone with the backlight out.
+            let dimmed: Vec<u32>;
+            let pixels = if s.display_on {
+                &s.frame
+            } else {
+                dimmed = s.frame.iter().map(|p| (p >> 2) & 0x3F3F3F).collect();
+                &dimmed
+            };
+            StretchDIBits(mem, r.left, r.top, r.right - r.left, r.bottom - r.top, 0, 0, PANEL.0 as i32, PANEL.1 as i32, pixels.as_ptr() as *const c_void, &info, 0, 0x00CC_0020);
             // Jewel-box pad with the dot LEDs (led_matrix.position, viewer.show_leds).
             let pad = self.pad_rect();
             let pad_brush = CreateSolidBrush(colorref(0x10_1014));
@@ -572,6 +589,14 @@ impl App {
             }
             if let Some(note) = &s.note {
                 lines.push(note.clone());
+            }
+            if !s.display_on {
+                lines.push("Экран погашен прошивкой (таймаут подсветки).".to_string());
+            }
+            if s.touch_hold {
+                lines.push("Касание заблокировано (Hold): нажмите 4 (End).".to_string());
+            } else if !s.display_on {
+                lines.push("Первое касание или клавиша будят экран.".to_string());
             }
             if !self.message.is_empty() {
                 lines.push(self.message.clone());
@@ -729,6 +754,8 @@ pub fn new_shared() -> Arc<Mutex<Shared>> {
         started: Instant::now(),
         guest_seconds: 0.0,
         note: None,
+        display_on: true,
+        touch_hold: false,
     }))
 }
 
