@@ -13,6 +13,14 @@ use std::time::{Duration, Instant};
 pub const PANEL: (usize, usize) = (240, 400);
 const PAD_Y: (i32, i32) = (430, 579);
 const PAD_HEIGHT: i32 = 26 * 5 + 8;
+/// Schematic body around the screen and the pad (front view, user manual p. 17 and the photos):
+/// gutters hold the side-key captions, bezels the earpiece and the front camera.
+const GUTTER: i32 = 150;
+const BEZEL_SIDE: i32 = 16;
+const BEZEL_TOP: i32 = 54;
+const BEZEL_BOTTOM: i32 = 22;
+/// Screen top and bottom as fractions of the real body height (user manual p. 17, photo 01.jpg).
+const REAL_SCREEN: (f64, f64) = (0.147, 0.705);
 const SWIPE_MIN_PIXELS: i32 = 8;
 const GESTURE_POINTS: usize = 32;
 const CALIBRATION: u32 = 0x068E_C734;
@@ -437,6 +445,8 @@ extern "system" {
     fn DeleteDC(dc: Hdc) -> i32;
     fn GetStockObject(i: i32) -> isize;
     fn CreatePen(style: i32, width: i32, color: u32) -> isize;
+    fn RoundRect(dc: Hdc, l: i32, t: i32, r: i32, b: i32, w: i32, h: i32) -> i32;
+    fn GetTextExtentPoint32W(dc: Hdc, s: *const u16, n: i32, size: *mut [i32; 2]) -> i32;
 }
 #[link(name = "kernel32", kind = "raw-dylib")]
 extern "system" {
@@ -451,8 +461,27 @@ fn colorref(rgb: u32) -> u32 {
     (rgb >> 16 & 0xFF) | (rgb & 0xFF00) | (rgb & 0xFF) << 16
 }
 
-const BUTTONS: [&str; 8] = ["1  камера (0x1E)", "2  громк+ (0x1C)", "3  громк− (0x1D)", "4  End / питание", "5  шторка (hold)",
+const BUTTONS: [&str; 8] = ["1  камера (0x1E)", "2  громк+ (0x1C)", "3  громк− (0x1D)", "4  End / питание", "5  шторка камеры (сзади)",
                             "6  SIM", "F5  сохранить снимок", "F9  загрузить снимок"];
+/// Side keys on the body (front view). Fractions of the body height from the user manual (p. 17)
+/// and the side photos 05.jpg / 06.jpg; `button` is the BUTTONS index (keyboard digit - 1).
+struct SideKey {
+    left: bool,
+    from: f64,
+    to: f64,
+    button: usize,
+    caption: &'static str,
+}
+const SIDE_KEYS: [SideKey; 4] = [
+    SideKey { left: true, from: 0.245, to: 0.305, button: 1, caption: "2  퀵설정 / громк+" },
+    SideKey { left: true, from: 0.310, to: 0.370, button: 2, caption: "3  상황별 모드 / громк−" },
+    SideKey { left: false, from: 0.460, to: 0.515, button: 3, caption: "4  종료 / End, питание" },
+    SideKey { left: false, from: 0.865, to: 0.920, button: 0, caption: "1  Home / камера" },
+];
+/// Parts drawn without a function: I/O port cover (right), infrared port (left).
+const SIDE_PARTS: [(bool, f64, f64, &str); 2] = [(false, 0.18, 0.30, "I/O"), (true, 0.53, 0.56, "ИК-порт")];
+/// BUTTONS from this index are panel buttons; the first ones are the side keys.
+const FIRST_PANEL_BUTTON: usize = 4;
 /// Button caption; the SIM button shows the slot state.
 fn button_label(i: usize, sim: bool) -> String {
     if i == 5 {
@@ -481,6 +510,8 @@ struct App {
     touching: Option<(u32, u32)>,
     /// Key or power button held (from a button or the keyboard), released on mouse/key up.
     held: Option<Input>,
+    /// BUTTONS index of the held key, drawn pressed.
+    held_button: Option<usize>,
     stroke: Option<Vec<(i32, i32)>>,
     message: String,
 }
@@ -491,21 +522,47 @@ thread_local! {
 
 impl App {
     fn screen_rect(&self) -> Rect {
-        Rect { left: 10, top: 10, right: 10 + (PANEL.0 as f64 * self.scale).round() as i32, bottom: 10 + (PANEL.1 as f64 * self.scale).round() as i32 }
+        let (left, top) = (GUTTER + BEZEL_SIDE, 10 + BEZEL_TOP);
+        Rect { left, top, right: left + (PANEL.0 as f64 * self.scale).round() as i32, bottom: top + (PANEL.1 as f64 * self.scale).round() as i32 }
+    }
+    fn body_rect(&self) -> Rect {
+        let (s, p) = (self.screen_rect(), self.pad_rect());
+        Rect { left: s.left - BEZEL_SIDE, top: s.top - BEZEL_TOP, right: s.right + BEZEL_SIDE, bottom: p.bottom + BEZEL_BOTTOM }
+    }
+    /// Window y for a fraction of the real body height. The drawn body has other proportions,
+    /// so the real screen edges (REAL_SCREEN) map to the drawn screen edges, piecewise linear.
+    fn body_y(&self, f: f64) -> i32 {
+        let (b, s) = (self.body_rect(), self.screen_rect());
+        let points = [(0.0, b.top), (REAL_SCREEN.0, s.top), (REAL_SCREEN.1, s.bottom), (1.0, b.bottom)];
+        let i = points.windows(2).position(|w| f <= w[1].0).unwrap_or(2);
+        let ((f0, y0), (f1, y1)) = (points[i], points[i + 1]);
+        y0 + ((f - f0) / (f1 - f0) * (y1 - y0) as f64).round() as i32
+    }
+    /// A side part at fractions of the real body height; left or right side, 7 px proud.
+    fn side_rect(&self, left: bool, from: f64, to: f64) -> Rect {
+        let b = self.body_rect();
+        let (top, bottom) = (self.body_y(from), self.body_y(to));
+        if left { Rect { left: b.left - 7, top, right: b.left, bottom } } else { Rect { left: b.right, top, right: b.right + 7, bottom } }
+    }
+    /// Clickable area of a side key: the key and its caption in the gutter.
+    fn side_hit(&self, key: &SideKey) -> Rect {
+        let r = self.side_rect(key.left, key.from, key.to);
+        if key.left { Rect { left: r.left - GUTTER + 12, ..r } } else { Rect { right: r.right + GUTTER - 12, ..r } }
     }
     fn pad_rect(&self) -> Rect {
         let s = self.screen_rect();
         Rect { left: s.left, top: s.bottom + 6, right: s.right, bottom: s.bottom + 6 + PAD_HEIGHT }
     }
     fn right_x(&self) -> i32 {
-        self.screen_rect().right + 16
+        self.body_rect().right + GUTTER
     }
+    /// Panel buttons (not on the body): BUTTONS[FIRST_PANEL_BUTTON..].
     fn button_rect(&self, i: usize) -> Rect {
-        let top = 200 + i as i32 * 36;
+        let top = 200 + (i - FIRST_PANEL_BUTTON) as i32 * 36;
         Rect { left: self.right_x(), top, right: self.right_x() + 220, bottom: top + 28 }
     }
     fn client_size(&self) -> (i32, i32) {
-        (self.right_x() + 380, self.pad_rect().bottom + 10)
+        (self.right_x() + 380, self.body_rect().bottom + 10)
     }
     fn panel_point(&self, x: i32, y: i32) -> Option<(i32, i32)> {
         let s = self.screen_rect();
@@ -547,15 +604,18 @@ impl App {
             Input::Key(code) => {
                 self.queue(Input::KeyDown(code));
                 self.held = Some(Input::KeyUp);
+                self.held_button = Some(i);
             }
             Input::Power => {
                 self.queue(Input::PowerDown);
                 self.held = Some(Input::PowerUp);
+                self.held_button = Some(i);
             }
             other => self.queue(other),
         }
     }
     fn release_held(&mut self) {
+        self.held_button = None;
         if let Some(up) = self.held.take() {
             self.queue(up);
         }
@@ -569,7 +629,9 @@ impl App {
             self.touching = Some(raw);
         } else if Self::inside(&self.pad_rect(), x, y) {
             self.stroke = Some(vec![self.pad_point(x, y)]);
-        } else if let Some(i) = (0..BUTTONS.len()).find(|i| Self::inside(&self.button_rect(*i), x, y)) {
+        } else if let Some(k) = SIDE_KEYS.iter().find(|k| Self::inside(&self.side_hit(k), x, y)) {
+            self.press_button(k.button);
+        } else if let Some(i) = (FIRST_PANEL_BUTTON..BUTTONS.len()).find(|i| Self::inside(&self.button_rect(*i), x, y)) {
             self.press_button(i);
         }
     }
@@ -637,6 +699,19 @@ impl App {
                 clr_important: 0,
                 colors: [0],
             };
+            // Body (front view): outline, earpiece slot, front camera.
+            let b = self.body_rect();
+            let body_brush = CreateSolidBrush(colorref(0x14_1418));
+            let body_pen = CreatePen(0, 2, colorref(0x8C_7458));
+            let (old_b, old_p) = (SelectObject(mem, body_brush), SelectObject(mem, body_pen));
+            RoundRect(mem, b.left, b.top, b.right, b.bottom, 36, 36);
+            let cx = (b.left + b.right) / 2;
+            RoundRect(mem, cx - 34, b.top + 18, cx + 34, b.top + 26, 8, 8);
+            Ellipse(mem, b.left + 22, b.top + 14, b.left + 36, b.top + 28);
+            SelectObject(mem, old_b);
+            SelectObject(mem, old_p);
+            DeleteObject(body_brush);
+            DeleteObject(body_pen);
             let r = self.screen_rect();
             // LCD off (disp_off): show the last picture dimmed, as on the phone with the backlight out.
             let dimmed: Vec<u32>;
@@ -673,6 +748,33 @@ impl App {
             // Status and buttons.
             SelectObject(mem, GetStockObject(17)); // DEFAULT_GUI_FONT
             SetBkMode(mem, 1);
+            SetTextColor(mem, colorref(0xE8_E8E8));
+            // Side keys (pressed ones lighter) and side parts with captions in the gutters.
+            let caption = |r: &Rect, left: bool, text: &str, colour: u32| {
+                SetTextColor(mem, colorref(colour));
+                let t: Vec<u16> = text.encode_utf16().collect();
+                let y = (r.top + r.bottom) / 2 - 7;
+                // Left captions end at the key, right ones start there.
+                let mut size = [0i32; 2];
+                GetTextExtentPoint32W(mem, t.as_ptr(), t.len() as i32, &mut size);
+                let x = if left { (r.left - 8 - size[0]).max(4) } else { r.right + 8 };
+                TextOutW(mem, x, y, t.as_ptr(), t.len() as i32);
+            };
+            for (left, from, to, text) in SIDE_PARTS {
+                let r = self.side_rect(left, from, to);
+                let part = CreateSolidBrush(colorref(0x50_4A44));
+                FillRect(mem, &r, part);
+                DeleteObject(part);
+                caption(&r, left, text, 0x80_8080);
+            }
+            for k in &SIDE_KEYS {
+                let r = self.side_rect(k.left, k.from, k.to);
+                let pressed = self.held_button == Some(k.button);
+                let key = CreateSolidBrush(colorref(if pressed { 0xF0_C890 } else { 0xB0_9070 }));
+                FillRect(mem, &r, key);
+                DeleteObject(key);
+                caption(&r, k.left, k.caption, if pressed { 0xFF_E0A0 } else { 0xE8_E8E8 });
+            }
             SetTextColor(mem, colorref(0xE8_E8E8));
             let elapsed = s.started.elapsed().as_secs_f64();
             let mut lines = vec![
@@ -714,7 +816,7 @@ impl App {
             let sim = s.sim;
             drop(s);
             let button_brush = CreateSolidBrush(colorref(0x33_3340));
-            for i in 0..BUTTONS.len() {
+            for i in FIRST_PANEL_BUTTON..BUTTONS.len() {
                 let r = self.button_rect(i);
                 FillRect(mem, &r, button_brush);
                 let t: Vec<u16> = button_label(i, sim).encode_utf16().collect();
@@ -819,9 +921,9 @@ extern "system" fn wndproc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
 /// Open the window and run the message loop; the emulator thread must already be running.
 pub fn run_window(shared: Arc<Mutex<Shared>>, scale: Option<f64>) {
     // Fit the window into the work area: screen + LED pad + caption and borders.
-    let available = unsafe { GetSystemMetrics(17) } - PAD_HEIGHT - 30; // SM_CYFULLSCREEN: work area below the caption
+    let available = unsafe { GetSystemMetrics(17) } - PAD_HEIGHT - BEZEL_TOP - BEZEL_BOTTOM - 40; // SM_CYFULLSCREEN: work area below the caption
     let scale = scale.unwrap_or_else(|| (available as f64 / PANEL.1 as f64).clamp(1.0, 2.0));
-    let app = App { shared, scale, touching: None, held: None, stroke: None, message: String::new() };
+    let app = App { shared, scale, touching: None, held: None, held_button: None, stroke: None, message: String::new() };
     let (cw, ch) = app.client_size();
     APP.with(|a| *a.borrow_mut() = Some(app));
     unsafe {
