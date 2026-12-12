@@ -72,6 +72,8 @@ struct Options {
     /// Snapshot file for --load, --save-at and the window's F5 / F9.
     snapshot: PathBuf,
     load: bool,
+    /// Window: start from reset even when the snapshot file exists.
+    boot: bool,
     save_at: Option<u64>,
 }
 
@@ -188,7 +190,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), png: None,
-                         snapshot: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("snapshots").join("quick.snap"), load: false, save_at: None };
+                         snapshot: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("snapshots").join("quick.snap"), load: false, boot: false, save_at: None };
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -202,6 +204,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--exact" => o.turbo = false,
             "--snapshot" => { o.snapshot = PathBuf::from(&args[i + 1]); i += 1; }
             "--load" => o.load = true,
+            "--boot" => o.boot = true,
             "--save-at" => { o.save_at = Some(args[i + 1].replace('_', "").parse()?); i += 1; }
             "--png" => { o.png = Some(PathBuf::from(&args[i + 1])); i += 1; }
             "--tap" => {
@@ -228,7 +231,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shared = gui::new_shared();
     let worker_shared = shared.clone();
     let realtime = o.realtime;
-    let (snapshot, load) = (o.snapshot.clone(), o.load);
+    // The window starts from the snapshot when there is one (F5 makes it), unless --boot.
+    let (snapshot, load) = (o.snapshot.clone(), o.load || (!o.boot && o.snapshot.exists()));
     let options = Options { trace: o.trace.clone(), nv: o.nv.clone(), taps: Vec::new(), png: None, snapshot: o.snapshot.clone(), ..o };
     std::thread::spawn(move || gui::emulator_thread(worker_shared, move || build_machine(&options, true), realtime, snapshot, load));
     gui::run_window(shared, o.scale);
