@@ -115,3 +115,5 @@
 - [Входы GPIO и программный I²C матрицы светодиодов](GPIO_I2C_LED_MATRIX_RU.md).
 - [Окно MDP и версия по отладочной шине](MDP_INIT_RU.md).
 - [Файловая система и NAND](FLASH_NAND_RU.md).
+- [Языки интерфейса и кириллица в шрифте](LANGUAGES_RU.md).
+- [Фото разобранного телефона](HARDWARE_PHOTOS_RU.md).
