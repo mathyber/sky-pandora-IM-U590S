@@ -459,17 +459,18 @@ struct OpenFileNameW {
 #[link(name = "comdlg32", kind = "raw-dylib")]
 extern "system" {
     fn GetOpenFileNameW(ofn: *mut OpenFileNameW) -> i32;
+    fn CommDlgExtendedError() -> u32;
 }
 
 /// File dialog for a firmware PDL; None when cancelled.
-fn open_firmware_dialog() -> Option<std::path::PathBuf> {
+fn open_firmware_dialog(owner: Hwnd) -> Result<Option<std::path::PathBuf>, String> {
     use std::os::windows::ffi::OsStringExt;
     let filter: Vec<u16> = "Прошивка PDL (*.pdl)\0*.pdl\0Все файлы\0*.*\0\0".encode_utf16().collect();
     let title = wide("Прошивка для эмулятора (телефон включится заново)");
     let mut file = vec![0u16; 1024];
     let mut ofn = OpenFileNameW {
         struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
-        owner: unsafe { GetActiveWindow() },
+        owner,
         instance: 0,
         filter: filter.as_ptr(),
         custom_filter: std::ptr::null_mut(),
@@ -493,10 +494,11 @@ fn open_firmware_dialog() -> Option<std::path::PathBuf> {
         flags_ex: 0,
     };
     if unsafe { GetOpenFileNameW(&mut ofn) } == 0 {
-        return None;
+        let error = unsafe { CommDlgExtendedError() };
+        return if error == 0 { Ok(None) } else { Err(format!("Диалог прошивки: ошибка Windows {error:#x}")) };
     }
     let len = file.iter().position(|c| *c == 0).unwrap_or(file.len());
-    Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(&file[..len])))
+    Ok(Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(&file[..len]))))
 }
 
 #[link(name = "user32", kind = "raw-dylib")]
@@ -518,7 +520,6 @@ extern "system" {
     fn AdjustWindowRect(r: *mut Rect, style: u32, menu: i32) -> i32;
     fn FillRect(dc: Hdc, r: *const Rect, brush: isize) -> i32;
     fn GetSystemMetrics(index: i32) -> i32;
-    fn GetActiveWindow() -> Hwnd;
 }
 #[link(name = "gdi32", kind = "raw-dylib")]
 extern "system" {
@@ -606,10 +607,33 @@ struct App {
     held_button: Option<usize>,
     stroke: Option<Vec<(i32, i32)>>,
     message: String,
+    firmware_dialog_requested: bool,
 }
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// A modal dialog pumps window messages. Drop the App borrow before entering
+/// it, so paint/timer/close messages can still access the application state.
+fn dispatch_firmware_dialog(select: impl FnOnce() -> Result<Option<std::path::PathBuf>, String>) {
+    let requested = APP.with(|app| {
+        let Ok(mut app) = app.try_borrow_mut() else { return false };
+        app.as_mut().is_some_and(|app| std::mem::take(&mut app.firmware_dialog_requested))
+    });
+    if !requested {
+        return;
+    }
+    let selected = select();
+    APP.with(|app| {
+        let mut app = app.borrow_mut();
+        let Some(app) = app.as_mut() else { return };
+        match selected {
+            Ok(Some(path)) => app.queue(Input::Firmware(path)),
+            Ok(None) => {},
+            Err(error) => app.message = error,
+        }
+    });
 }
 
 impl App {
@@ -704,9 +728,7 @@ impl App {
                 self.held_button = Some(i);
             }
             Input::Firmware(_) => {
-                if let Some(path) = open_firmware_dialog() {
-                    self.queue(Input::Firmware(path));
-                }
+                self.firmware_dialog_requested = true;
             }
             other => self.queue(other),
         }
@@ -1012,6 +1034,11 @@ extern "system" fn wndproc(h: Hwnd, msg: u32, w: usize, l: isize) -> isize {
             _ => false,
         }
     });
+    dispatch_firmware_dialog(|| {
+        // WM_LBUTTONDOWN captured the mouse; the file dialog needs normal input.
+        unsafe { ReleaseCapture() };
+        open_firmware_dialog(h)
+    });
     if msg == 0x02 {
         unsafe { PostQuitMessage(0) };
     }
@@ -1023,7 +1050,7 @@ pub fn run_window(shared: Arc<Mutex<Shared>>, scale: Option<f64>) {
     // Fit the window into the work area: screen + LED pad + caption and borders.
     let available = unsafe { GetSystemMetrics(17) } - PAD_HEIGHT - BEZEL_TOP - BEZEL_BOTTOM - 40; // SM_CYFULLSCREEN: work area below the caption
     let scale = scale.unwrap_or_else(|| (available as f64 / PANEL.1 as f64).clamp(1.0, 2.0));
-    let app = App { shared, scale, touching: None, held: None, held_button: None, stroke: None, message: String::new() };
+    let app = App { shared, scale, touching: None, held: None, held_button: None, stroke: None, message: String::new(), firmware_dialog_requested: false };
     let (cw, ch) = app.client_size();
     APP.with(|a| *a.borrow_mut() = Some(app));
     unsafe {
@@ -1135,4 +1162,64 @@ pub fn write_png(path: &std::path::Path, width: usize, height: usize, pixels: &[
 /// File name for status lines (the full path does not fit the column).
 fn short(path: &std::path::Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
+}
+
+#[cfg(test)]
+mod firmware_dialog_tests {
+    use super::*;
+
+    fn setup() -> Arc<Mutex<Shared>> {
+        let shared = new_shared();
+        APP.with(|app| *app.borrow_mut() = Some(App {
+            shared: shared.clone(), scale: 1.0, touching: None, held: None,
+            held_button: None, stroke: None, message: String::new(),
+            firmware_dialog_requested: false,
+        }));
+        shared
+    }
+
+    #[test]
+    fn picker_runs_outside_app_borrow_and_queues_unicode_path_once() {
+        let shared = setup();
+        let path = std::path::PathBuf::from("C:\\прошивки SKY\\사본(1)\\телефон.pdl");
+        APP.with(|app| app.borrow_mut().as_mut().unwrap().press_button(8));
+        assert!(shared.lock().unwrap().inputs.is_empty());
+        dispatch_firmware_dialog(|| {
+            APP.with(|app| assert!(app.try_borrow_mut().is_ok(), "modal messages must be able to access App"));
+            // A nested timer/paint message must not reopen the same picker.
+            dispatch_firmware_dialog(|| panic!("nested picker"));
+            Ok(Some(path.clone()))
+        });
+        let mut state = shared.lock().unwrap();
+        assert_eq!(state.inputs.len(), 1);
+        assert!(matches!(state.inputs.pop(), Some(Input::Firmware(selected)) if selected == path));
+    }
+
+    #[test]
+    fn cancel_preserves_frame_and_does_not_restart() {
+        let shared = setup();
+        shared.lock().unwrap().frame[0] = 0x123456;
+        APP.with(|app| app.borrow_mut().as_mut().unwrap().press_button(8));
+        dispatch_firmware_dialog(|| Ok(None));
+        let state = shared.lock().unwrap();
+        assert!(state.inputs.is_empty());
+        assert_eq!(state.frame[0], 0x123456);
+    }
+
+    #[test]
+    fn dialog_error_is_reported_instead_of_silent_cancel() {
+        let shared = setup();
+        APP.with(|app| app.borrow_mut().as_mut().unwrap().press_button(8));
+        dispatch_firmware_dialog(|| Err("dialog failed 0x1".into()));
+        assert!(shared.lock().unwrap().inputs.is_empty());
+        APP.with(|app| assert_eq!(app.borrow().as_ref().unwrap().message, "dialog failed 0x1"));
+    }
+
+    #[test]
+    fn native_openfilename_layout_matches_win64() {
+        assert_eq!(std::mem::size_of::<OpenFileNameW>(), 152);
+        assert_eq!(std::mem::offset_of!(OpenFileNameW, file), 48);
+        assert_eq!(std::mem::offset_of!(OpenFileNameW, flags), 96);
+        assert_eq!(std::mem::offset_of!(OpenFileNameW, hook), 120);
+    }
 }
