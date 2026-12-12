@@ -103,14 +103,26 @@ fn build_machine(o: &Options, quiet: bool) -> Result<Box<machine::Machine>, Stri
     }
     m.turbo = o.turbo;
     m.attach()?;
-    if let Ok(pc) = std::env::var("SKYEMU_DEBUG_PC") {
-        let pc = u32::from_str_radix(pc.trim_start_matches("0x"), 16).map_err(|e| e.to_string())?;
+    // SKYEMU_DEBUG_PC=addr[,addr...]: print registers (and ASCII strings they point at) there.
+    if let Ok(list) = std::env::var("SKYEMU_DEBUG_PC") {
         extern "C" fn dbg(uc: *mut uc::UcEngine, address: u64, _size: u32, _user: *mut std::ffi::c_void) {
             let e = Engine::from_raw(uc);
             let regs: Vec<String> = (0..13).map(|i| format!("r{i}={:#x}", e.reg(uc::REG_R0 + i))).collect();
-            eprintln!("debug {address:#x} {} cpsr={:#x}", regs.join(" "), e.reg(uc::REG_CPSR));
+            eprintln!("debug {address:#x} {} lr={:#x} cpsr={:#x}", regs.join(" "), e.reg(uc::REG_LR), e.reg(uc::REG_CPSR));
+            for i in 0..4 {
+                let v = e.reg(uc::REG_R0 + i);
+                if let Ok(raw) = dev::GuestMem::read_virt(&mut machine::Mem(&e), v, 80) {
+                    let text: String = raw.iter().take_while(|b| **b != 0).map(|b| *b as char).collect();
+                    if text.len() >= 4 && text.chars().all(|c| (' '..='~').contains(&c)) {
+                        eprintln!("  r{i} -> {text:?}");
+                    }
+                }
+            }
         }
-        unsafe { m.e.hook_raw(uc::UC_HOOK_CODE, dbg as *mut std::ffi::c_void, std::ptr::null_mut(), pc as u64, pc as u64).map_err(|e| e.to_string())?; }
+        for pc in list.split(',') {
+            let pc = u32::from_str_radix(pc.trim().trim_start_matches("0x"), 16).map_err(|e| e.to_string())?;
+            unsafe { m.e.hook_raw(uc::UC_HOOK_CODE, dbg as *mut std::ffi::c_void, std::ptr::null_mut(), pc as u64, pc as u64).map_err(|e| e.to_string())?; }
+        }
     }
     m.e.set_reg(uc::REG_CPSR, 0xD3);
     Ok(m)
@@ -165,8 +177,8 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
         }
         if m.now % step < target % step || !going || m.now >= target && target % step == 0 {
             let s = started.elapsed().as_secs_f64();
-            println!("{:>12} instr  {:7.1}s  {:6.1} M/s  irq {}  exc {:?}  halt-skip {}/{}  frames {}  lcd {}",
-                     m.now, s, m.now as f64 / s / 1e6, m.irq_entries, m.exceptions, m.halt_skips, m.halt_skipped, m.watch_hits, if m.display_on { "on" } else { "off" });
+            println!("{:>12} instr  {:7.1}s  {:6.1} M/s  irq {}  exc {:?}  halt-skip {}/{}  frames {}  lcd {}  pc {:#x} cpsr {:#x}",
+                     m.now, s, m.now as f64 / s / 1e6, m.irq_entries, m.exceptions, m.halt_skips, m.halt_skipped, m.watch_hits, if m.display_on { "on" } else { "off" }, m.e.reg(uc::REG_PC), m.e.reg(uc::REG_CPSR));
         }
         if !going {
             break;
