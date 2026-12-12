@@ -6,6 +6,7 @@ rem volume- 0x1D, End/power, camera cover (hold) switch. After the backlight tim
 rem locked: press End (4) first. The menu tap works once the USIM screen has settled (~680M).
 rem F5 saves a snapshot to rust\snapshots\quick.snap, F9 loads it; when that file exists the window
 rem starts from it (--boot starts from reset). Snapshots hold NV data: never commit them.
+rem --uim-card inserts the invented SK Telecom USIM (docs\UIM_CARD_PROBE_RU.md); use it with --boot.
 rem Options: --exact (trace-equivalent to the Python fast mode, slower), --no-realtime, --scale 1.5
 cd /d "%~dp0rust"
 cargo build --release
