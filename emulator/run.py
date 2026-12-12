@@ -59,7 +59,7 @@ DIAGNOSTIC_SITES = {0x024D01E4: 'AMSS message formatter (inferred)',
 SNAPSHOT_TOOLING_OPTIONS = frozenset({
     'limit', 'seconds', 'observer', 'observer_every', 'watch_pcs', 'stop_at_pcs', 'event_log',
     'progress_every', 'snapshot_at', 'snapshot_path', 'resume_from', 'resume_option_changes', 'fast',
-    'snapshot_requests'})
+    'snapshot_requests', 'fast_batch', 'realtime', 'nand_copy_shortcut'})
 def add_direct_block_hook(uc, callback):
     """UC_HOOK_BLOCK without the binding's two wrapper layers (fast mode calls it per block).
 
@@ -83,6 +83,11 @@ def add_direct_block_hook(uc, callback):
         raise UcError(status)
     uc._callbacks[handle.value] = pointer  # keep the callback alive with the engine
 
+
+# __rt_memcpy veneer the NAND driver calls to copy a sector out of the controller buffer
+# (flash_nand_ctlr_a_read_page: 512 data bytes, then 16 spare bytes from 0xF9C00000/0xF9C00200).
+NAND_MEMCPY_VENEER = 0x220710
+NAND_BUFFER_VIRTUAL = 0xF9C00000
 
 # Fast mode: guest instructions per batch between device/IRQ checks.
 FAST_BATCH = 10_000
@@ -123,7 +128,7 @@ def drag_position(touch_press, now):
     return round(x0 + (x1 - x0) * f), round(y0 + (y1 - y0) * f)
 
 
-def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None, usb2_capability=None, usb2_controller_reset=False, usb2_host_operational=False, usb2_portsc_status=None, usb_ahb_config=None, usb_phy_interface_control=None, usb_lpm_command_bits=False, uim_no_card=False, uim_status_word=None, i2c_tsc2007_result=None, rf_pdm_control_word=None, rtr6285_registers=None, sleepctl_status=None, mdsp_control=False, mdsp_start_ack=None, mdsp_mailbox_ack=False, nv_dump=None, co_host_status=False, ma_registers=None, adie_adc_codes=None, mdsp_module_ack=False, mdsp_gsm_ready=None, gstmr_count_word=None, pic_raw_status=False, rf_lna_writes=False, rf_rxfe_latches=None, sbi_hw_request=False, adie_registers=None, gstmr_frame_irq=None, mdsp_wcdma_ready=None, gstmr_running=False, wcdma_stmr_running=False, wcdma_dl_latches=None, mdsp_sync_done=False, wcdma_stmr_events=False, mdsp_sync_status_ok=False, mdsp_search_done=None, rf_tx_status=None, function_returns=None, mdp_script_done=False, mddi_irq_any_boundary=False, mddi_list_delay=None, touch_press=None, ma_power_ready=False, ma_intermediate_registers=None, observer=None, observer_every=1_000_000, watch_pcs=None, stop_at_pcs=None, event_log=None, progress_every=None, snapshot_at=None, snapshot_path=None, resume_from=None, resume_option_changes=(), fast=False, function_returns_guarded=None, ma_irq=None, mddi_short_list_delay=None, counter_scale=None, halt_skip=None, idle_skip_pcs=None, snapshot_requests=None, key_press=None, power_key_press=None, cover_switch=None):
+def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, timer_setup=False, exceptions=False, slow_counter=False, bootinfo_ram=False, watchdog=False, diagnostics=False, boot_config=False, boot_pboot=False, boot_reset=False, gpio_setup=False, gpio_drive_reset=None, clock_misc_reset=None, clock_boot_bits=None, pll_initial_mode=None, mclk_initial_word=None, mclk_divider_bits=None, aux_clock94_bits=None, aux_clock90_bits=None, clock_inversion_word=None, cgc_initial_word=None, aux_clock04_bits=None, clock_a00_bit0=None, pic_control_bits=None, pic_trigger_word=None, mao_irq_word=None, dmov_clock_bits=None, dmov_bus_bits=None, dmov_debug_bit0=None, dmov_start_status_bits=None, timer_write_status_bit0=None, hw_misc_word=None, ssbi_busy_bit0=None, pmic_registers=None, pmic_fill=None, adie_a04_bits=None, bbrx_registers=None, clock_reset_word=None, i2c_control_words=None, probe_idle_irq=False, probe_idle_irq_source=None, probe_idle_irq_count=1, probe_idle_irq_spacing=None, co_registers=None, hw_revision_word=None, mddi_registers=None, mddi_client_registers=None, gpio_input_bits=None, mdp_registers=None, mdp_debug_bus=None, flash_type_bit0=None, nand_controller=False, nand_select_word=None, nand_registers=None, nand_erased=False, nand_mibib_from_pdl=False, nand_pdl_payloads=False, trace_every=1, i2c_status_word=None, qdsp_control=False, mdsp_clocks_off=None, clock_reset_c_word=None, timer_irq=False, sdcc_controller=False, qdsp_boot_handshake=False, usb_controller=False, usb_phy_a68_bits=None, usb_phy_registers=None, usb_phy_function_control=None, usb_controller_reset=False, usb_secondary_command_word=None, usb_otgsc_word=None, usb_mode_register=False, usb_portsc_controls=False, usb_phy_vendor_writes=False, usb_interrupt_mask=False, usb_caplength_byte=None, usb_hciversion_halfword=None, usb_hcsparams_word=None, sdcc_no_card=False, usb_hwdevice_word=None, usb_portsc_status=None, usb2_capability=None, usb2_controller_reset=False, usb2_host_operational=False, usb2_portsc_status=None, usb_ahb_config=None, usb_phy_interface_control=None, usb_lpm_command_bits=False, uim_no_card=False, uim_status_word=None, i2c_tsc2007_result=None, rf_pdm_control_word=None, rtr6285_registers=None, sleepctl_status=None, mdsp_control=False, mdsp_start_ack=None, mdsp_mailbox_ack=False, nv_dump=None, co_host_status=False, ma_registers=None, adie_adc_codes=None, mdsp_module_ack=False, mdsp_gsm_ready=None, gstmr_count_word=None, pic_raw_status=False, rf_lna_writes=False, rf_rxfe_latches=None, sbi_hw_request=False, adie_registers=None, gstmr_frame_irq=None, mdsp_wcdma_ready=None, gstmr_running=False, wcdma_stmr_running=False, wcdma_dl_latches=None, mdsp_sync_done=False, wcdma_stmr_events=False, mdsp_sync_status_ok=False, mdsp_search_done=None, rf_tx_status=None, function_returns=None, mdp_script_done=False, mddi_irq_any_boundary=False, mddi_list_delay=None, touch_press=None, ma_power_ready=False, ma_intermediate_registers=None, observer=None, observer_every=1_000_000, watch_pcs=None, stop_at_pcs=None, event_log=None, progress_every=None, snapshot_at=None, snapshot_path=None, resume_from=None, resume_option_changes=(), fast=False, function_returns_guarded=None, ma_irq=None, mddi_short_list_delay=None, counter_scale=None, halt_skip=None, idle_skip_pcs=None, snapshot_requests=None, key_press=None, power_key_press=None, cover_switch=None, fast_batch=None, realtime=False, nand_copy_shortcut=False):
     # Snapshot fingerprint: every option that shapes the guest, not the tooling around the run.
     snapshot_fingerprint = {key: snapshots.canonical(firmware.sha256 if key == 'firmware' else value)
                             for key, value in locals().items() if key not in SNAPSHOT_TOOLING_OPTIONS}
@@ -788,7 +793,14 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         raise ValueError(f'Unsupported observer translation for {address:#x}: {desc:#x}')
 
     def guest_bytes(address, size):
-        return bytes(uc.mem_read(instruction_physical(address+i), 1)[0] for i in range(size))
+        # One translation per 1 KiB run (the smallest mapping the walker returns is a 4 KiB page,
+        # so a run never crosses a mapping boundary); was one per byte, a hot spot in fast runs.
+        out = bytearray()
+        while size > 0:
+            chunk = min(size, 0x400 - (address & 0x3FF))
+            out += uc.mem_read(instruction_physical(address), chunk)
+            address, size = address + chunk, size - chunk
+        return bytes(out)
 
     def guest_text(address, limit=80):
         # Log helper only: a printable NUL-terminated string at a guest pointer, else None.
@@ -1615,8 +1627,29 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             block_counts[(address, size)] = count
         report['instructions'] += count
 
+    def nand_copy(engine):
+        """nand_copy_shortcut: one Python copy instead of a word-by-word MMIO memcpy loop."""
+        dst, src, size = (engine.reg_read(UC_ARM_REG_R0 + i) for i in range(3))
+        offset = src - NAND_BUFFER_VIRTUAL
+        if (nand is None or nand.buffer is None or not 0 <= offset or offset + size > nand.BUFFER_SIZE
+                or size <= 0):
+            return False
+        data = nand.buffer[offset:offset + size]
+        while data:
+            chunk = min(len(data), 0x400 - (dst & 0x3FF))
+            engine.mem_write(instruction_physical(dst), data[:chunk])
+            dst, data = dst + chunk, data[chunk:]
+        nand_copy_state['copies'] += 1
+        nand_copy_state['bytes'] += size
+        engine.reg_write(UC_ARM_REG_PC, engine.reg_read(UC_ARM_REG_LR))  # LR bit 0 selects Thumb
+        return True
+
+    nand_copy_state = dict(copies=0, bytes=0)
+
     def point(engine, address, size, _):
         """Fast mode: checks bound to one address (function returns, watches, stops, idle loop)."""
+        if nand_copy_shortcut and address == NAND_MEMCPY_VENEER and nand_copy(engine):
+            return
         if address in idle_skip_pcs:
             irq.__dict__['halt_request'] = True
             halt_skip_state['idle_pc_requests'] = halt_skip_state.get('idle_pc_requests', 0) + 1
@@ -1624,10 +1657,19 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             return
         address_checks(engine, address)
 
-    if fast:
+    if fast_batch is not None and (not fast or fast_batch <= 0):
+        raise ValueError('fast_batch needs fast mode and a positive batch size')
+    if realtime and not fast:
+        raise ValueError('realtime pacing needs fast mode')
+    if nand_copy_shortcut and not fast:
+        raise ValueError('nand_copy_shortcut needs fast mode')
+    if fast and fast_batch is None:
         add_direct_block_hook(uc, block)
+    if fast:
         points = set(function_returns) | set(guarded_returns) | set(watch_pcs) | set(stop_at_pcs) | {0xF000816C, 0xF0008060}
         points |= entries | idle_skip_pcs
+        if nand_copy_shortcut:
+            points.add(NAND_MEMCPY_VENEER)
         if nv_override:
             points |= {NV_READ_ITEM, NV_WRITE_ITEM}
         if diagnostics:
@@ -1755,6 +1797,19 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['resumed_from'] = dict(path=str(resume_from), instructions=saved['instructions'])
         live('resume', path=str(resume_from))
         del saved
+    pace_origin = (time.monotonic(), report['instructions'])
+    pace_rate = (counter_scale or 128) * 32768  # instructions per guest second (slow counter)
+
+    def pace():
+        """Realtime: sleep while guest time (instructions on the slow-counter time base) is ahead of wall time."""
+        ahead = (report['instructions'] - pace_origin[1]) / pace_rate - (time.monotonic() - pace_origin[0])
+        if ahead > 0.01:
+            time.sleep(min(ahead, 0.1))
+            pacing['slept'] += min(ahead, 0.1)
+        elif ahead < -0.5:
+            pacing['behind'] = max(pacing['behind'], -ahead)
+
+    pacing = dict(slept=0.0, behind=0.0)
     try:
         while report['instructions'] < limit:
             if time.monotonic() - started >= seconds:
@@ -1765,15 +1820,25 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 pc = uc.reg_read(UC_ARM_REG_PC)
                 if not service(uc, pc):
                     periodic_tail(uc, pc)
-                    batch = min(FAST_BATCH, limit - report['instructions'])
+                    batch = min(fast_batch or FAST_BATCH, limit - report['instructions'])
                     if snapshot_state['pending']:
                         batch = max(1, min(batch, snapshot_at - report['instructions']))
+                    if batch <= 0:
+                        # A halt skip in service reached the limit: count=0 would mean "no limit".
+                        continue
                     try:
                         uc.emu_start(begin, 0xFFFFFFFF, count=batch)
                     except UcError as error:
                         if not (exceptions and error.errno == UC_ERR_INSN_INVALID and undefined_trap()):
                             raise
                         resume_exception = True
+                    if fast_batch is not None:
+                        # No block hook: Unicorn counts the batch; one cut short still counts whole.
+                        report['instructions'] += batch
+                        if report['stop'] == 'instruction_budget' and report['instructions'] < limit:
+                            resume_exception = True
+                    if realtime:
+                        pace()
                     if not resume_exception and report['stop'] == 'instruction_budget':
                         resume_exception = True  # batch finished; next round of checks
             else:
@@ -1800,6 +1865,15 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         report['backend_error'] = str(error)
         if report['stop'] == 'instruction_budget':
             report['stop'] = 'backend_error'
+    if fast_batch is not None:
+        report['assumptions'].append(f'Fast batch mode: no block hook; Unicorn runs batches of {fast_batch} instructions counted whole (a batch cut short by a hook or IRQ entry still counts whole); device, timer and IRQ checks run between batches and at hooked addresses, so IRQ latency is up to one batch and device clocks read inside a batch see its start time')
+    if nand_copy_shortcut:
+        report['assumptions'].append(f'NAND copy shortcut (tooling, not a model): a call to the __rt_memcpy veneer {NAND_MEMCPY_VENEER:#x} whose source lies in the NAND controller buffer (0xF9C00000..+0x20F) after a modeled sector read is done in one step and returns to LR; same bytes, but the copy loop and its MMIO reads are not executed or counted')
+        report['nand_copy_shortcut'] = nand_copy_state
+    if realtime:
+        report['assumptions'].append('Realtime pacing (tooling): the run sleeps whenever guest time on the slow-counter time base is ahead of wall time; the guest sees no difference')
+        report['pacing'] = dict(pacing, guest_seconds=(report['instructions'] - pace_origin[1]) / pace_rate,
+                                wall_seconds=time.monotonic() - pace_origin[0])
     if fast:
         report['assumptions'].append(f'Fast mode: no per-instruction hook; instructions counted per translated block (a block cut short still counts whole); device, timer and IRQ checks run at block boundaries every {FAST_SERVICE} instructions, at every block while a PIC request waits for unmasked IRQs, and at hooked addresses, so IRQs are taken at block boundaries; no instruction trace, self-branch or system-instruction log; SVC entries keep no registers, fault registers or rex_wait task details')
     if display_trace:
