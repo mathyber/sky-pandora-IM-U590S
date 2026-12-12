@@ -1,0 +1,1130 @@
+//! The ui-fastpath machine of emulator/run.py probe() in fast mode: device windows with the
+//! verified-site guards of attach_device, service() (halt skip, DSP handshakes, NV override,
+//! device IRQs, inputs, timers), address checks, block/point hooks and the batch loop.
+//!
+//! Every step repeats the Python order exactly, so both write the same MMIO trace.
+use crate::armv5;
+use crate::dev::clock::{AuxClock, AuxReadFlags, Cgc, ClockGate, Dmov, DmovRead, DmovWrite, MemoryRefresh, Sdcc, LNA_DISCARDED_READS, STMR_EVENT_LINES};
+use crate::dev::dsp::{I2cControl, Mdsp, Qdsp};
+use crate::dev::extco::ExternalCo;
+use crate::dev::i2c::LedMatrix;
+use crate::dev::nandctl::NandController;
+use crate::dev::pic::{pic_source_location, EarlyIrq, GpioInterrupt, IrqReadFlags, SecondaryGpio, SecondaryPic};
+use crate::dev::sbi::SlowCounter;
+use crate::dev::uim::Uim;
+use crate::dev::usb::{UsbSecondary, UsbStartup};
+use crate::dev::video::{Mddi, Mdp};
+use crate::dev::{GuestMem, Unsupported, Windows, R};
+use crate::firmware::Firmware;
+use crate::nv::{self, NvOverride};
+use crate::uc::{self, Engine, MmioRead, MmioWrite, UcEngine};
+use std::collections::{BTreeSet, HashMap};
+use std::ffi::c_void;
+use std::io::Write;
+
+macro_rules! trace {
+    ($m:expr, ($($t:tt)*)) => {
+        if let Some(t) = $m.trace.as_mut() {
+            let _ = t.write_fmt(format_args!($($t)*));
+        }
+    };
+}
+
+pub const NEVER: u64 = 1 << 62;
+pub const FAST_BATCH: u64 = 10_000;
+pub const FAST_SERVICE: u64 = 128;
+pub const MDP_DISP_UPDATE: u32 = 0x0152_436C;
+
+const TIMER_IRQ_SOURCE: u32 = 27;
+const GSTMR_IRQ_SOURCE: u32 = 19;
+const GPIO_GROUP1_VECTOR: u32 = 43;
+const TOUCH_PEN_BIT: u32 = 0x400;
+const TOUCH_GPIO_STATUS: u32 = 0x5E8;
+const TOUCH_TRIGGER_EDGE: u32 = 0x5D4;
+const TOUCH_TRIGGER_POLARITY: u32 = 0x5C0;
+const MA_GPIO_STATUS: u32 = 0x5E0;
+const MA_GPIO_BIT: u32 = 0x40;
+const MA_GPIO_VECTOR: u32 = 42;
+const PMIC_GPIO_STATUS: u32 = 0x5E4;
+const PMIC_GPIO_BIT: u32 = 0x2;
+const PMIC_TRIGGER_EDGE: u32 = 0x5D0;
+const PMIC_TRIGGER_POLARITY: u32 = 0x5BC;
+const COVER_GPIO_BIT: u32 = 0x4;
+const KEY_ROW_IRQ_BITS: [(u32, u32); 2] = [(0x1, 0x80), (0x2, 0x100)];
+pub fn key_matrix(code: u32) -> Option<(u32, u32)> {
+    match code {
+        0x1E => Some((0x1, 0x400)),
+        0x1C => Some((0x1, 0x800)),
+        0x1D => Some((0x2, 0x800)),
+        _ => None,
+    }
+}
+const STMR_EVENT_CHECK: u64 = 256;
+const HALT_SKIP: u64 = 50_000_000;
+const GSTMR_PERIOD: u64 = 619_552;
+const IDLE_SKIP_PCS: [u32; 1] = [0x018B_61EE];
+const FUNCTION_RETURNS: [(u32, u32); 5] = [(0x593664, 0), (0x885D88, 0), (0x1B4BD8A, 0), (0x220AFB4, 0), (0x18B5FF0, 0)];
+const GUARDED_RETURN: (u32, u32, &str) = (0x7D49F16, 0, "f0b501252b1c5920000187b050a25449");
+/// diagnostics=True point sites (USB_TRACE_SITES, MEMFILL_ENTRY, QDSP_READY_POLL, DIAGNOSTIC_SITES,
+/// DISPLAY_SITES): read-only snapshots in Python, but their hooks also run service().
+const DIAGNOSTIC_POINTS: [u32; 14] = [
+    0x0212ACC6, 0x0212AF14, 0x0212AF36, 0x01B086FE, 0x018D34B0, 0x012340DC, 0x024D01E4, 0x02DE71BC,
+    0x00239CBC, 0x0023A20E, 0x00239CD6, 0x00F3B5F2, 0x00F3B6E0, 0x027EC380,
+];
+
+/// touch_press: a tap (path empty) or a drag along `path` (first point = (x, y)).
+#[derive(Clone, Debug)]
+pub struct TouchPress {
+    pub at: u64,
+    pub release: u64,
+    pub x: u32,
+    pub y: u32,
+    pub z1: u32,
+    pub z2: u32,
+    pub path: Vec<(u32, u32)>,
+}
+#[derive(Clone, Debug)]
+pub struct KeyPress {
+    pub at: u64,
+    pub release: u64,
+    pub key: u32,
+}
+#[derive(Clone, Debug)]
+pub struct PowerPress {
+    pub at: u64,
+    pub release: u64,
+}
+#[derive(Clone, Debug)]
+pub struct CoverSwitch {
+    pub at: u64,
+    pub level: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Phase {
+    Waiting,
+    Down,
+    Up,
+}
+#[derive(Clone, Debug)]
+struct InputState {
+    phase: Phase,
+    released_at: u64,
+    irq_entries: u64,
+    level: Option<bool>,
+    levels: [Option<bool>; 2],
+}
+impl InputState {
+    fn new() -> Self {
+        InputState { phase: Phase::Waiting, released_at: 0, irq_entries: 0, level: None, levels: [None; 2] }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Dev {
+    Usb2,
+    Usb,
+    Sdcc,
+    Irq,
+    Nand,
+    Qdsp,
+    Mdsp,
+    Counter,
+    SGpio,
+    SPic,
+    Aux,
+    Gate,
+    Refresh,
+    Dmov,
+    I2cCtl,
+    Uim,
+    Co,
+    Cgc(usize),
+}
+
+struct Cookie {
+    machine: *mut Machine,
+    dev: Dev,
+    base: u32,
+}
+
+/// Guest memory for device models: physical Unicorn memory and page-table reads.
+pub struct Mem<'a>(pub &'a Engine);
+impl GuestMem for Mem<'_> {
+    fn read_phys(&mut self, address: u32, n: usize) -> R<Vec<u8>> {
+        let mut out = vec![0u8; n];
+        self.0.mem_read(address as u64, &mut out).map_err(|e| Unsupported(format!("DMA read {address:#x}/{n:#x}: {e}")))?;
+        Ok(out)
+    }
+    fn write_phys(&mut self, address: u32, data: &[u8]) -> R<()> {
+        self.0.mem_write(address as u64, data).map_err(|e| Unsupported(format!("DMA write {address:#x}: {e}")))
+    }
+    fn translate(&mut self, virtual_address: u32) -> R<u32> {
+        armv5::translate(self.0, virtual_address).map_err(Unsupported)
+    }
+    fn read_virt(&mut self, mut address: u32, mut n: usize) -> R<Vec<u8>> {
+        let mut out = Vec::with_capacity(n);
+        while n > 0 {
+            let chunk = n.min(0x400 - (address & 0x3FF) as usize);
+            let physical = self.translate(address)?;
+            out.extend(self.read_phys(physical, chunk)?);
+            address = address.wrapping_add(chunk as u32);
+            n -= chunk;
+        }
+        Ok(out)
+    }
+}
+
+pub struct Machine {
+    pub e: Engine,
+    pub now: u64,
+    pub limit: u64,
+    pub stop: String,
+    pub stop_detail: Option<String>,
+    resume: bool,
+    begin: u32,
+    // devices
+    pub irq: EarlyIrq,
+    usb: UsbStartup,
+    usb2: UsbSecondary,
+    sdcc: Sdcc,
+    nand: NandController,
+    qdsp: Qdsp,
+    mdsp: Mdsp,
+    pub counter: SlowCounter,
+    pub sgpio: SecondaryGpio,
+    pub spic: SecondaryPic,
+    aux: AuxClock,
+    gate: ClockGate,
+    refresh: MemoryRefresh,
+    dmov: Dmov,
+    i2c_control: I2cControl,
+    uim: Uim,
+    co: ExternalCo,
+    cgc: Vec<Cgc>,
+    win: Windows,
+    pub led: LedMatrix,
+    nv: Option<NvOverride>,
+    cookies: Vec<Box<Cookie>>,
+    // run state
+    block_counts: HashMap<(u32, u32), u32>,
+    service_due: u64,
+    points: BTreeSet<u32>,
+    entries: BTreeSet<u32>,
+    gstmr_next_at: u64,
+    gstmr_requests: u64,
+    stmr_cx8: Option<u64>,
+    stmr_next_check: u64,
+    // inputs (read live, like the Python dicts the viewer changes)
+    pub touch: TouchPress,
+    pub key: KeyPress,
+    pub power: PowerPress,
+    pub cover: CoverSwitch,
+    touch_state: InputState,
+    key_state: InputState,
+    power_state: InputState,
+    cover_state: InputState,
+    // statistics
+    pub irq_entries: u64,
+    pub exceptions: [u64; 5],
+    pub halt_skips: u64,
+    pub halt_skipped: u64,
+    pub watch_hits: u64,
+    /// Called at MDP_DISP_UPDATE (watch_pcs) with the machine; the frontend grabs a frame.
+    pub on_watch: Option<Box<dyn FnMut(&Engine, u64)>>,
+    pub trace: Option<std::io::BufWriter<std::fs::File>>,
+    pub trace_blocks: bool,
+}
+
+fn masked(e: &Engine) -> bool {
+    e.reg(uc::REG_CPSR) & 0x80 != 0
+}
+
+/// Secondary group latch for one pin (run.py gpio_trigger).
+fn gpio_trigger(gi: &mut GpioInterrupt, bit: u32, level: bool, last: Option<bool>, status: u32, edge: u32, polarity: u32) {
+    let high = gi.values.get(&polarity).copied().unwrap_or(0) & bit != 0;
+    if gi.values.get(&edge).copied().unwrap_or(0) & bit != 0 {
+        if let Some(l) = last {
+            if level != l && level == high {
+                gi.raise_pending(status, bit);
+            }
+        }
+    } else if level == high && gi.pending_bits(status) & bit == 0 {
+        gi.raise_pending(status, bit);
+    }
+}
+
+fn round_half_even(v: f64) -> i64 {
+    let r = v.round();
+    if (v - v.trunc()).abs() == 0.5 && (r as i64) % 2 != 0 {
+        (r - v.signum()) as i64
+    } else {
+        r as i64
+    }
+}
+
+impl TouchPress {
+    fn points(&self) -> Vec<(u32, u32)> {
+        self.path.clone()
+    }
+    /// run.py drag_position: equal time per polyline segment.
+    fn drag_position(&self, now: u64) -> (u32, u32) {
+        let points = self.points();
+        let span = (self.release - self.at) as f64;
+        let elapsed = (now.saturating_sub(self.at) as f64).min(span);
+        let t = elapsed / span * (points.len() - 1) as f64;
+        let segment = (t as usize).min(points.len() - 2);
+        let ((x0, y0), (x1, y1), f) = (points[segment], points[segment + 1], t - segment as f64);
+        let x = round_half_even(x0 as f64 + (x1 as f64 - x0 as f64) * f);
+        let y = round_half_even(y0 as f64 + (y1 as f64 - y0 as f64) * f);
+        (x as u32, y as u32)
+    }
+}
+
+impl Machine {
+    pub fn new(e: Engine, fw: &Firmware, nand: NandController, nv: Option<NvOverride>, limit: u64) -> Box<Machine> {
+        let entries: BTreeSet<u32> = fw.segments.iter().filter(|s| s.file_size > 0).map(|s| s.virtual_address).collect();
+        let mut points: BTreeSet<u32> = FUNCTION_RETURNS.iter().map(|(a, _)| *a).collect();
+        points.insert(GUARDED_RETURN.0);
+        points.insert(MDP_DISP_UPDATE);
+        points.insert(0xF000_816C);
+        points.insert(0xF000_8060);
+        points.extend(entries.iter().copied());
+        points.extend(IDLE_SKIP_PCS);
+        if nv.is_some() {
+            points.insert(nv::READ_ITEM);
+            points.insert(nv::WRITE_ITEM);
+        }
+        points.extend(DIAGNOSTIC_POINTS);
+        let mut m = Box::new(Machine {
+            e,
+            now: 0,
+            limit,
+            stop: "instruction_budget".into(),
+            stop_detail: None,
+            resume: false,
+            begin: fw.entry_physical,
+            irq: EarlyIrq::new(),
+            usb: UsbStartup::new(),
+            usb2: UsbSecondary::new(),
+            sdcc: Sdcc::new(),
+            nand,
+            qdsp: Qdsp::new(),
+            mdsp: Mdsp::new(),
+            counter: SlowCounter::new(),
+            sgpio: SecondaryGpio::new(),
+            spic: SecondaryPic::new(),
+            aux: AuxClock::new(),
+            gate: ClockGate::new(),
+            refresh: MemoryRefresh { value: None },
+            dmov: Dmov::new(),
+            i2c_control: I2cControl::new(),
+            uim: Uim::new(),
+            co: ExternalCo::new(),
+            cgc: Cgc::BASES.iter().map(|b| Cgc::new(*b)).collect(),
+            win: Windows::new(),
+            led: LedMatrix::default(),
+            nv,
+            cookies: Vec::new(),
+            block_counts: HashMap::new(),
+            service_due: 0,
+            points,
+            entries,
+            gstmr_next_at: GSTMR_PERIOD,
+            gstmr_requests: 0,
+            stmr_cx8: None,
+            stmr_next_check: 0,
+            touch: TouchPress { at: NEVER, release: NEVER + 1, x: 0, y: 0, z1: 512, z2: 2048, path: Vec::new() },
+            key: KeyPress { at: NEVER, release: NEVER + 1, key: 0x1E },
+            power: PowerPress { at: NEVER, release: NEVER + 1 },
+            cover: CoverSwitch { at: NEVER, level: 0 },
+            touch_state: InputState::new(),
+            key_state: InputState::new(),
+            power_state: InputState::new(),
+            cover_state: InputState::new(),
+            irq_entries: 0,
+            exceptions: [0; 5],
+            halt_skips: 0,
+            halt_skipped: 0,
+            watch_hits: 0,
+            on_watch: None,
+            trace: None,
+            trace_blocks: std::env::var_os("SKYEMU_TRACE_BLOCKS").is_some(),
+        });
+        // probe() setup order: ma_irq, touch, key, power, cover enable the pending models.
+        m.irq.gpio_interrupt.enable_pending();
+        m.spic.gpio_interrupt.enable_pending();
+        m.counter.ssbi.pmic.pwr_model = true;
+        m
+    }
+
+    /// Map the device windows in run.py order; Unicorn calls back into this machine.
+    pub fn attach(self: &mut Box<Self>) -> Result<(), String> {
+        let mut devices = vec![
+            (Dev::Usb2, UsbSecondary::BASE),
+            (Dev::Usb, UsbStartup::BASE),
+            (Dev::Sdcc, Sdcc::BASE),
+            (Dev::Irq, EarlyIrq::BASE),
+            (Dev::Nand, NandController::BASE),
+            (Dev::Qdsp, Qdsp::BASE),
+            (Dev::Mdsp, Mdsp::BASE),
+            (Dev::Counter, SlowCounter::BASE),
+            (Dev::SGpio, SecondaryGpio::BASE),
+            (Dev::SPic, SecondaryPic::BASE),
+            (Dev::Aux, AuxClock::BASE),
+            (Dev::Gate, ClockGate::BASE),
+            (Dev::Refresh, MemoryRefresh::BASE),
+            (Dev::Dmov, Dmov::BASE),
+            (Dev::I2cCtl, I2cControl::BASE),
+            (Dev::Uim, Uim::BASE),
+            (Dev::Co, ExternalCo::BASE),
+        ];
+        for (i, base) in Cgc::BASES.iter().enumerate() {
+            devices.push((Dev::Cgc(i), *base));
+        }
+        let me: *mut Machine = &mut **self;
+        for (dev, base) in devices {
+            let mut cookie = Box::new(Cookie { machine: me, dev, base });
+            let user = &mut *cookie as *mut Cookie as *mut c_void;
+            unsafe {
+                self.e.mmio_map(base as u64, 0x1000, io_read as MmioRead, io_write as MmioWrite, user).map_err(|e| format!("mmio {base:#x}: {e}"))?;
+            }
+            self.cookies.push(cookie);
+        }
+        unsafe {
+            self.e.hook_raw(uc::UC_HOOK_BLOCK, on_block as *mut c_void, me as *mut c_void, 1, 0).map_err(|e| e.to_string())?;
+            for site in self.points.clone() {
+                self.e.hook_raw(uc::UC_HOOK_CODE, on_point as *mut c_void, me as *mut c_void, site as u64, site as u64).map_err(|e| e.to_string())?;
+            }
+            self.e.hook_raw(uc::UC_HOOK_MEM_INVALID, on_invalid as *mut c_void, me as *mut c_void, 1, 0).map_err(|e| e.to_string())?;
+            self.e.hook_raw(uc::UC_HOOK_INTR, on_interrupt as *mut c_void, me as *mut c_void, 1, 0).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn fail(&mut self, kind: &str, detail: String) {
+        self.stop = kind.into();
+        self.stop_detail = Some(detail);
+        self.e.stop();
+    }
+
+
+    // ------------------------------------------------------------------ MMIO dispatch
+
+    fn read_device(&mut self, dev: Dev, off: u32, size: u32, pc: u32) -> R<u32> {
+        let lr = self.e.reg(uc::REG_LR);
+        let now = self.now;
+        match dev {
+            Dev::Usb => {
+                if !self.usb.read_allowed(off, pc) {
+                    crate::bail!("Unsupported USB read register/site pair");
+                }
+                if (off, size, pc) == (0x184, 4, 0x01B0_871E) {
+                    let r2 = self.e.reg(uc::REG_R0 + 2);
+                    return self.usb.read_portsc_masked(r2);
+                }
+                self.usb.read(off, size)
+            }
+            Dev::Usb2 => self.usb2.read(off, size, pc),
+            Dev::Sdcc => self.sdcc.read(off, size),
+            Dev::Irq => {
+                if off == 0x4A4 || off == 0x4A8 {
+                    let (site, caller) = if off == 0x4A4 { (0xE82CC2, 0x2E58AF5) } else { (0xE82CB8, 0x2E58AE9) };
+                    let extra = off == 0x4A8 && lr == 0x5D084B;
+                    if pc != site || (lr != caller && !extra) {
+                        crate::bail!("PIC word outside verified trace or empty-stack check");
+                    }
+                }
+                if (off == 0x49C && pc != 0xF001_30D4) || (off == 0x4A0 && pc != 0xF001_3160 && pc != 0xE82722) {
+                    crate::bail!("PIC source/next-vector read outside verified sites");
+                }
+                if off == 0x494 && pc != 0xFC2176 {
+                    crate::bail!("SBI completion status read outside verified poll site");
+                }
+                if off == 0xA00 && pc != 0x18105CC {
+                    crate::bail!("Clock status 0x80000A00 read outside verified bit-0 test site");
+                }
+                if off == 0xA68 {
+                    return self.usb.read_phy_control(off, size, pc);
+                }
+                let flags = IrqReadFlags {
+                    discarded_adie: off == 0xA34 && (pc == 0x245F27E || pc == 0x245F3EC),
+                    flash_type_read: off == 0x274 && pc == 0x219D78,
+                    empty_pic_stack: off == 0x4A8 && lr == 0x5D084B,
+                };
+                self.irq.read(off, size, flags, &mut self.counter.ssbi)
+            }
+            Dev::Nand => self.nand.read(off, size),
+            Dev::Qdsp => self.qdsp.read(off, size),
+            Dev::Mdsp => self.mdsp.read(off, size),
+            Dev::Counter => {
+                if off == 0x4C0 && pc != 0x2EE94D8 {
+                    crate::bail!("Timer status read outside verified post-write site");
+                }
+                if off & 0xFF == 0x10 && off < 0x300 && pc != 0xFC240A {
+                    crate::bail!("SBI read data outside verified site");
+                }
+                self.counter.read(off, size, now, pc == 0xFC1F2E, pc == 0xFC2124)
+            }
+            Dev::SGpio => self.sgpio.read(off, size),
+            Dev::SPic => self.spic.read(off, size, &self.sgpio.latches),
+            Dev::Aux => {
+                if off == 0x614 && pc != 0xFC2162 {
+                    crate::bail!("Aux SBI done status read outside verified poll site");
+                }
+                if (0x580..0x600).contains(&off) && (off - 0x580) % 0x28 == 0x1C && pc != 0xFC23FE {
+                    crate::bail!("Aux SBI read data outside verified site");
+                }
+                let flags = AuxReadFlags {
+                    discarded_pulse: pc == 0x56DD56 || pc == 0x56DD68,
+                    busy_poll: pc == 0xFC2120,
+                    discarded_hw_misc: off == 0x830 && pc == 0x2DE7578,
+                    discarded_clear: pc == 0x56C72A,
+                };
+                self.aux.read(&mut self.win, off, size, flags)
+            }
+            Dev::Gate => {
+                if !self.gate_access_ok(off) && ![0x180F29A, 0x01E3C42C, 0x01E3C4D4].contains(&pc) {
+                    crate::bail!("Clock-gate read outside verified discarded-load site");
+                }
+                if pc == 0x01E3C42C || pc == 0x01E3C4D4 {
+                    return self.gate.read_rxf_discarded(off, size);
+                }
+                let cx8 = self.stmr_clock();
+                self.gate.read(&mut self.win, off, size, cx8)
+            }
+            Dev::Refresh => self.refresh.read(off, size),
+            Dev::Dmov => {
+                let kind = match pc {
+                    0x14EAE32 => DmovRead::StartStatus,
+                    0x14EAE86 => DmovRead::StartFifo,
+                    0x1E4182A | 0x1E41950 => DmovRead::DebugBit0,
+                    0x14EAD7E => DmovRead::ChannelStatus,
+                    0x14EAD84 => DmovRead::ChannelResult,
+                    0x1E41B98 => DmovRead::CiDiscarded,
+                    _ => DmovRead::Plain,
+                };
+                self.dmov.read(off, size, kind)
+            }
+            Dev::I2cCtl => self.i2c_control.read(off, size),
+            Dev::Uim => self.uim.read(&mut self.win, off, size),
+            Dev::Co => self.co.read(off, size, now),
+            Dev::Cgc(i) => {
+                if LNA_DISCARDED_READS.iter().any(|(p, _)| *p == pc) {
+                    return self.cgc[i].read_lna_discarded(off, size, pc);
+                }
+                let (next_at, requests) = (self.gstmr_next_at, self.gstmr_requests);
+                self.cgc[i].read(&mut self.win, off, size, || {
+                    let elapsed = now as i64 - (next_at as i64 - GSTMR_PERIOD as i64);
+                    ((elapsed.max(0) * 5000 / GSTMR_PERIOD as i64).min(4999), requests)
+                })
+            }
+        }
+    }
+
+    fn gate_access_ok(&self, off: u32) -> bool {
+        ClockGate::stmr_event_word(off).is_some()
+            || ClockGate::stmr_event_offset(off)
+            || self.win.dl.owns(ClockGate::BASE + off)
+            || ClockGate::stmr_latch_word(off)
+    }
+
+    fn write_device(&mut self, dev: Dev, off: u32, size: u32, value: u32, pc: u32) -> R<()> {
+        let now = self.now;
+        match dev {
+            Dev::Usb => {
+                if !self.usb.write_allowed(off, pc) {
+                    crate::bail!("USB startup write outside verified HAL_hsusb_Write32");
+                }
+                self.usb.write(off, size, value)
+            }
+            Dev::Usb2 => self.usb2.write(off, size, value, pc),
+            Dev::Sdcc => self.sdcc.write(off, size, value),
+            Dev::Irq => {
+                if off == 0xA68 {
+                    return self.usb.write_phy_control(off, size, value, pc);
+                }
+                if off == 0xA38 || off == 0xA3C {
+                    return self.qdsp.write_arm_control(off, size, pc);
+                }
+                let mut mem = Mem(&self.e);
+                let r = self.irq.write(off, size, value, now, &mut mem);
+                for t in self.irq.led_trace.finished.drain(..) {
+                    self.led.transaction(&t);
+                }
+                r
+            }
+            Dev::Nand => self.nand.write(off, size, value, &mut self.irq.nand_status),
+            Dev::Qdsp => self.qdsp.write(off, size, value),
+            Dev::Mdsp => self.mdsp.write(off, size, value),
+            Dev::Counter => {
+                if off == 0x4C4 && pc != 0x2EE94D6 {
+                    crate::bail!("Timer compare write outside verified site");
+                }
+                self.counter.write(off, size, value, now)
+            }
+            Dev::SGpio => self.sgpio.write(off, size, value),
+            Dev::SPic => self.spic.write(off, size, value),
+            Dev::Aux => {
+                if off == 0xC && pc != 0x56DD5A && pc != 0x56DD6A {
+                    crate::bail!("Clock pulse write outside verified sites");
+                }
+                self.aux.write(&mut self.win, off, size, value)
+            }
+            Dev::Gate => {
+                let sites: [u32; 3] = if off == 0x970 { [0x180F3F0, 0x01E3C91E, 0x01E3C92C] } else { [0x180F2A0, 0x01E3C42E, 0x01E3C4D6] };
+                if !self.gate_access_ok(off) && !sites.contains(&pc) {
+                    crate::bail!("Clock-gate write outside verified full-store site");
+                }
+                let cx8 = self.stmr_clock();
+                self.gate.write(&mut self.win, off, size, value, cx8)
+            }
+            Dev::Refresh => self.refresh.write(off, size, value),
+            Dev::Dmov => {
+                if Dmov::ci_offset(off) && pc != 0x1E41B94 && pc != 0x1E41B4E {
+                    crate::bail!("DMOV CI write outside verified sites");
+                }
+                if off == 0x3D0 && pc != 0x1E4179A && pc != 0x1E417AC {
+                    crate::bail!("DMOV device initialization write outside verified sites");
+                }
+                let kind = match pc {
+                    0x1E41922 | 0x1E4196C => DmovWrite::Debug,
+                    0x1E418BE | 0x1E41906 => DmovWrite::Channel,
+                    _ => DmovWrite::Plain,
+                };
+                self.dmov.write(off, size, value, kind)
+            }
+            Dev::I2cCtl => self.i2c_control.write(off, size, value),
+            Dev::Uim => self.uim.write(&mut self.win, off, size, value),
+            Dev::Co => self.co.write(off, size, value, now),
+            Dev::Cgc(i) => self.cgc[i].write(&mut self.win, off, size, value),
+        }
+    }
+
+    fn stmr_clock(&self) -> u64 {
+        ((self.now as u128 * 307_200 * 100 / (128 * 32768)) % 307_200) as u64
+    }
+
+    // ------------------------------------------------------------------ service()
+
+    fn deliver(&mut self) -> bool {
+        armv5::enter_irq(&self.e);
+        self.irq_entries += 1;
+        trace!(self, ("{} I {:#x}\n", self.now, self.e.reg(uc::REG_LR).wrapping_sub(4)));
+        self.resume = true;
+        self.e.stop();
+        true
+    }
+
+    fn group1_deliver(&mut self) -> bool {
+        let (bank, bit) = pic_source_location(GPIO_GROUP1_VECTOR);
+        let pic = &mut self.irq.single_pending;
+        if self.spic.gpio_interrupt.irq_pending() && pic.pending.is_none() && pic.active.is_none() && self.irq.enable[bank] & (1 << bit) != 0 {
+            let _ = pic.request(GPIO_GROUP1_VECTOR);
+        }
+        let pic = &self.irq.single_pending;
+        if pic.pending == Some(GPIO_GROUP1_VECTOR) && pic.active.is_none() && pic.asserted(&self.irq.enable) && !masked(&self.e) {
+            return self.deliver();
+        }
+        false
+    }
+
+    /// Level-held device request (MDDI, MA, MDP, mDSP pattern): request when free and enabled.
+    fn pic_free_enabled(&self, vector: u32) -> bool {
+        let (bank, bit) = pic_source_location(vector);
+        let pic = &self.irq.single_pending;
+        pic.pending.is_none() && pic.active.is_none() && self.irq.enable[bank] & (1 << bit) != 0
+    }
+    fn pic_ready(&self, vector: u32) -> bool {
+        let pic = &self.irq.single_pending;
+        pic.pending == Some(vector) && pic.active.is_none() && pic.asserted(&self.irq.enable) && !masked(&self.e)
+    }
+
+    fn halt_skip(&mut self) {
+        let now = self.now as i64;
+        let mut candidates: Vec<i64> = vec![HALT_SKIP as i64, self.limit as i64 - now];
+        let ticks = self.counter.ticks(self.now);
+        if let Some(t) = self.counter.timer.ticks_until_due(ticks) {
+            candidates.push(self.counter.instructions_until_tick(self.now, t) as i64);
+        }
+        candidates.push(self.gstmr_next_at as i64 - now);
+        match self.touch_state.phase {
+            Phase::Waiting => candidates.push(self.touch.at as i64 - now),
+            Phase::Down => candidates.push(self.touch.release as i64 - now),
+            Phase::Up => {}
+        }
+        match self.power_state.phase {
+            Phase::Waiting => candidates.push(self.power.at as i64 - now),
+            Phase::Down => candidates.push(self.power.release as i64 - now),
+            Phase::Up => {}
+        }
+        if (now as u64) < self.cover.at && (self.sgpio.input_bits[0] & COVER_GPIO_BIT != 0) != (self.cover.level != 0) {
+            candidates.push(self.cover.at as i64 - now);
+        }
+        match self.key_state.phase {
+            Phase::Waiting => candidates.push(self.key.at as i64 - now),
+            Phase::Down => candidates.push(self.key.release as i64 - now),
+            Phase::Up => {}
+        }
+        let drain = self.co.fifo_activity as i64 + self.co.irq_delay as i64 - now;
+        if drain > 0 {
+            candidates.push(drain);
+        }
+        if let Some(due) = self.irq.mddi.completion_due {
+            if due as i64 > now {
+                candidates.push(due as i64 - now);
+            }
+        }
+        let skip = *candidates.iter().min().unwrap();
+        let pic = &self.irq.single_pending;
+        if pic.pending.is_some() || pic.active.is_some() || skip <= 0 {
+            return;
+        }
+        self.now += skip as u64;
+        self.halt_skips += 1;
+        self.halt_skipped += skip as u64;
+    }
+
+    /// run.py service(): true when it stopped or redirected execution.
+    fn service(&mut self, address: u32) -> bool {
+        if std::mem::take(&mut self.irq.halt_request) {
+            self.halt_skip();
+        }
+        if self.qdsp.boot_pending {
+            let mut mem = Mem(&self.e);
+            if let Err(Unsupported(e)) = self.qdsp.service_boot(&mut mem) {
+                self.fail("unsupported_qdsp_boot", format!("pc {address:#x}: {e}"));
+                return true;
+            }
+        }
+        if self.mdsp.start_pending || self.mdsp.mailbox_pending || self.mdsp.sync_pending {
+            let mut mem = Mem(&self.e);
+            let r = self.mdsp.service_start(&mut mem).and_then(|_| self.mdsp.service_mailbox(&mut mem)).and_then(|_| self.mdsp.service_sync(&mut mem));
+            if let Err(Unsupported(e)) = r {
+                self.fail("unsupported_mdsp_start", format!("pc {address:#x}: {e}"));
+                return true;
+            }
+        }
+        if let Some(nv) = self.nv.as_mut() {
+            if nv.service(&self.e, address) {
+                return true;
+            }
+        }
+        // MDDI host, any boundary.
+        if self.irq.mddi.completion_due.is_some() {
+            self.irq.mddi.complete_due(self.now);
+        }
+        if self.irq.mddi.irq_pending() && self.pic_free_enabled(Mddi::PIC_VECTOR) && !masked(&self.e) {
+            let _ = self.irq.single_pending.request(Mddi::PIC_VECTOR);
+        }
+        if self.pic_ready(Mddi::PIC_VECTOR) {
+            self.irq.mddi.irqs += 1;
+            return self.deliver();
+        }
+        // Yamaha MA interrupt on primary GPIO 38.
+        if self.co.irq_asserted(self.now) && self.irq.gpio_interrupt.pending_bits(MA_GPIO_STATUS) & MA_GPIO_BIT == 0 {
+            self.irq.gpio_interrupt.raise_pending(MA_GPIO_STATUS, MA_GPIO_BIT);
+        }
+        if self.irq.gpio_interrupt.irq_pending() && self.pic_free_enabled(MA_GPIO_VECTOR) {
+            let _ = self.irq.single_pending.request(MA_GPIO_VECTOR);
+        }
+        if self.pic_ready(MA_GPIO_VECTOR) {
+            return self.deliver();
+        }
+        // Power key (PMIC open-drain IRQ on GPIO 40).
+        {
+            let now = self.now;
+            let pmic = &mut self.counter.ssbi.pmic;
+            let st = &mut self.power_state;
+            if st.phase == Phase::Up && self.power.at > st.released_at {
+                st.phase = Phase::Waiting;
+            }
+            if st.phase == Phase::Waiting && now >= self.power.at {
+                pmic.power_key(true);
+                st.phase = Phase::Down;
+            } else if st.phase == Phase::Down && now >= self.power.release {
+                pmic.power_key(false);
+                st.phase = Phase::Up;
+                st.released_at = now;
+            }
+            let level = !pmic.irq_asserted();
+            gpio_trigger(&mut self.spic.gpio_interrupt, PMIC_GPIO_BIT, level, st.level, PMIC_GPIO_STATUS, PMIC_TRIGGER_EDGE, PMIC_TRIGGER_POLARITY);
+            st.level = Some(level);
+            if self.group1_deliver() {
+                self.power_state.irq_entries += 1;
+                return true;
+            }
+        }
+        // Camera cover switch (GPIO 41).
+        {
+            let now = self.now;
+            let bits = self.sgpio.input_bits[0];
+            if now >= self.cover.at && (bits & COVER_GPIO_BIT != 0) != (self.cover.level != 0) {
+                self.sgpio.input_bits[0] = bits ^ COVER_GPIO_BIT;
+            }
+            let level = self.sgpio.input_bits[0] & COVER_GPIO_BIT != 0;
+            gpio_trigger(&mut self.spic.gpio_interrupt, COVER_GPIO_BIT, level, self.cover_state.level, PMIC_GPIO_STATUS, PMIC_TRIGGER_EDGE, PMIC_TRIGGER_POLARITY);
+            self.cover_state.level = Some(level);
+            if self.group1_deliver() {
+                self.cover_state.irq_entries += 1;
+                return true;
+            }
+        }
+        // Side-key matrix.
+        {
+            let now = self.now;
+            let st = &mut self.key_state;
+            if st.phase == Phase::Up && self.key.at > st.released_at {
+                st.phase = Phase::Waiting;
+            }
+            if st.phase == Phase::Waiting && now >= self.key.at {
+                self.spic.key_down = key_matrix(self.key.key);
+                st.phase = Phase::Down;
+            } else if st.phase == Phase::Down && now >= self.key.release {
+                self.spic.key_down = None;
+                st.phase = Phase::Up;
+                st.released_at = now;
+            }
+            let rows = self.spic.bank6_value(&self.sgpio.latches);
+            for (i, (row, irq_bit)) in KEY_ROW_IRQ_BITS.iter().enumerate() {
+                let level = rows & row != 0;
+                gpio_trigger(&mut self.spic.gpio_interrupt, *irq_bit, level, self.key_state.levels[i], TOUCH_GPIO_STATUS, TOUCH_TRIGGER_EDGE, TOUCH_TRIGGER_POLARITY);
+                self.key_state.levels[i] = Some(level);
+            }
+            if self.group1_deliver() {
+                self.key_state.irq_entries += 1;
+                return true;
+            }
+        }
+        // Touch (TSC2007 PENIRQ on GPIO 65).
+        {
+            let now = self.now;
+            let st = &mut self.touch_state;
+            if st.phase == Phase::Up && self.touch.at > st.released_at {
+                st.phase = Phase::Waiting;
+            }
+            let tsc = &mut self.irq.i2c.tsc;
+            if st.phase == Phase::Waiting && now >= self.touch.at {
+                tsc.press(self.touch.x, self.touch.y, self.touch.z1, self.touch.z2);
+                self.sgpio.input_bits[1] &= !TOUCH_PEN_BIT;
+                st.phase = Phase::Down;
+            } else if st.phase == Phase::Down && now >= self.touch.release {
+                tsc.release();
+                self.sgpio.input_bits[1] |= TOUCH_PEN_BIT;
+                st.phase = Phase::Up;
+                st.released_at = now;
+            } else if st.phase == Phase::Down && self.touch.path.len() >= 2 {
+                let (x, y) = self.touch.drag_position(now);
+                tsc.press(x, y, self.touch.z1, self.touch.z2);
+            }
+            let level = self.sgpio.input_bits[1] & TOUCH_PEN_BIT != 0;
+            gpio_trigger(&mut self.spic.gpio_interrupt, TOUCH_PEN_BIT, level, self.touch_state.level, TOUCH_GPIO_STATUS, TOUCH_TRIGGER_EDGE, TOUCH_TRIGGER_POLARITY);
+            self.touch_state.level = Some(level);
+            if self.group1_deliver() {
+                self.touch_state.irq_entries += 1;
+                return true;
+            }
+        }
+        // MDP script done.
+        if self.irq.mdp.irq_pending || self.irq.single_pending.pending == Some(Mdp::PIC_VECTOR) {
+            if self.irq.mdp.irq_pending && self.pic_free_enabled(Mdp::PIC_VECTOR) {
+                let _ = self.irq.single_pending.request(Mdp::PIC_VECTOR);
+                self.irq.mdp.irq_pending = false;
+            }
+            if self.pic_ready(Mdp::PIC_VECTOR) {
+                self.irq.mdp.irqs += 1;
+                return self.deliver();
+            }
+        }
+        // mDSP module acknowledgement.
+        if self.mdsp.irq_pending && self.pic_free_enabled(Mdsp::PIC_VECTOR) {
+            let _ = self.irq.single_pending.request(Mdsp::PIC_VECTOR);
+            self.mdsp.irq_pending = false;
+        }
+        if self.pic_ready(Mdsp::PIC_VECTOR) {
+            self.mdsp.irqs += 1;
+            return self.deliver();
+        }
+        // WCDMA STMR events.
+        if self.now >= self.stmr_next_check {
+            self.stmr_next_check = self.now + STMR_EVENT_CHECK;
+            let cx8 = self.stmr_clock();
+            if let Some(previous) = self.stmr_cx8 {
+                self.gate.stmr_event_step(previous, cx8);
+            }
+            self.stmr_cx8 = Some(cx8);
+        }
+        {
+            let status = self.gate.stmr_event_status;
+            let pic = &self.irq.single_pending;
+            if status.iter().any(|s| *s != 0) && pic.pending.is_none() && pic.active.is_none() {
+                for (index, line) in STMR_EVENT_LINES.iter().enumerate() {
+                    let (bank, bit) = pic_source_location(line.source);
+                    if status[index] != 0 && self.irq.enable[bank] & (1 << bit) != 0 {
+                        let _ = self.irq.single_pending.request(line.source);
+                        break;
+                    }
+                }
+            }
+            let pending = self.irq.single_pending.pending;
+            if let Some(p) = pending {
+                if STMR_EVENT_LINES.iter().any(|l| l.source == p) && self.pic_ready(p) {
+                    return self.deliver();
+                }
+            }
+        }
+        // GSTMR frame tick.
+        if self.now >= self.gstmr_next_at && self.pic_free_enabled(GSTMR_IRQ_SOURCE) {
+            let _ = self.irq.single_pending.request(GSTMR_IRQ_SOURCE);
+            self.gstmr_requests += 1;
+            self.gstmr_next_at = self.now + GSTMR_PERIOD;
+        }
+        if self.pic_ready(GSTMR_IRQ_SOURCE) {
+            return self.deliver();
+        }
+        // Slow-counter compare timer.
+        {
+            let ticks = self.counter.ticks(self.now);
+            let pic = &self.irq.single_pending;
+            if self.counter.timer.due(ticks) && pic.pending.is_none() && pic.active.is_none() {
+                let _ = self.irq.single_pending.request(TIMER_IRQ_SOURCE);
+                self.counter.timer.expire();
+            }
+            if self.pic_ready(TIMER_IRQ_SOURCE) {
+                return self.deliver();
+            }
+        }
+        false
+    }
+
+    // ------------------------------------------------------------------ address checks
+
+    fn guest_bytes(&self, address: u32, n: usize) -> Option<Vec<u8>> {
+        Mem(&self.e).read_virt(address, n).ok()
+    }
+
+    fn address_checks(&mut self, address: u32) -> bool {
+        if let Some((_, value)) = FUNCTION_RETURNS.iter().find(|(a, _)| *a == address) {
+            let lr = self.e.reg(uc::REG_LR);
+            self.e.set_reg(uc::REG_R0, *value);
+            self.e.set_reg(uc::REG_PC, lr);
+            self.resume = true;
+            self.e.stop();
+            return true;
+        }
+        if address == GUARDED_RETURN.0 {
+            let code: Vec<u8> = (0..GUARDED_RETURN.2.len()).step_by(2).map(|i| u8::from_str_radix(&GUARDED_RETURN.2[i..i + 2], 16).unwrap()).collect();
+            if self.guest_bytes(address, code.len()).as_deref() == Some(&code[..]) {
+                let lr = self.e.reg(uc::REG_LR);
+                self.e.set_reg(uc::REG_R0, GUARDED_RETURN.1);
+                self.e.set_reg(uc::REG_PC, lr);
+                self.resume = true;
+                self.e.stop();
+                return true;
+            }
+        }
+        if address == MDP_DISP_UPDATE {
+            self.watch_hits += 1;
+            if let Some(mut cb) = self.on_watch.take() {
+                cb(&self.e, self.now);
+                self.on_watch = Some(cb);
+            }
+        }
+        if self.entries.contains(&address) {
+            self.entries.remove(&address);
+        }
+        false
+    }
+
+    // ------------------------------------------------------------------ hooks
+
+    fn block(&mut self, address: u32, size: u32) {
+        let pic = &self.irq.single_pending;
+        if self.now >= self.service_due || (pic.pending.is_some() && pic.active.is_none() && !masked(&self.e)) {
+            self.service_due = self.now + FAST_SERVICE;
+            if self.service(address) {
+                return;
+            }
+        }
+        let count = match self.block_counts.get(&(address, size)) {
+            Some(c) => *c,
+            None => {
+                let mut count = size / 4;
+                if self.e.reg(uc::REG_CPSR) & 32 != 0 {
+                    count = match armv5::translate(&self.e, address).ok().and_then(|p| {
+                        let mut raw = vec![0u8; size as usize];
+                        self.e.mem_read(p as u64, &mut raw).ok().map(|_| raw)
+                    }) {
+                        Some(raw) => {
+                            let (mut c, mut offset) = (0, 0usize);
+                            while offset < size as usize {
+                                let first = if offset + 1 < size as usize { raw[offset] as u32 | (raw[offset + 1] as u32) << 8 } else { 0 };
+                                offset += if matches!(first >> 11, 0b11101 | 0b11110 | 0b11111) { 4 } else { 2 };
+                                c += 1;
+                            }
+                            c
+                        }
+                        None => size / 2,
+                    };
+                }
+                self.block_counts.insert((address, size), count);
+                count
+            }
+        };
+        if self.trace_blocks {
+            trace!(self, ("{} B {:#010x} {} {}\n", self.now, address, size, count));
+        }
+        self.now += count as u64;
+    }
+
+    fn point(&mut self, address: u32) {
+        if IDLE_SKIP_PCS.contains(&address) {
+            self.irq.halt_request = true;
+        }
+        if self.service(address) {
+            return;
+        }
+        self.address_checks(address);
+    }
+
+    fn interrupt(&mut self, number: u32) {
+        trace!(self, ("{} X {} {:#010x}\n", self.now, number, self.e.reg(uc::REG_PC)));
+        if (1..=4).contains(&number) {
+            self.exceptions[number as usize] += 1;
+        }
+        match armv5::enter_exception(&self.e, number) {
+            Ok(()) => {
+                self.resume = true;
+                self.stop = "instruction_budget".into();
+                // run.py: only the light SVC path returns without emu_stop.
+                if number != 2 {
+                    self.e.stop();
+                }
+            }
+            Err(error) => {
+                self.stop = "cpu_exception".into();
+                self.stop_detail = Some(format!("exception {number} at {:#x}: {error}", self.e.reg(uc::REG_PC)));
+                self.e.stop();
+            }
+        }
+    }
+
+    fn undefined_trap(&mut self) -> bool {
+        let pc = self.e.reg(uc::REG_PC);
+        let thumb = self.e.reg(uc::REG_CPSR) & 32 != 0;
+        let Ok(p) = armv5::translate(&self.e, pc) else { return false };
+        let mut raw = vec![0u8; if thumb { 2 } else { 4 }];
+        if self.e.mem_read(p as u64, &mut raw).is_err() || !armv5::is_permanently_undefined(&raw, thumb) {
+            return false;
+        }
+        if armv5::enter_exception(&self.e, 1).is_err() {
+            return false;
+        }
+        self.exceptions[1] += 1;
+        true
+    }
+
+    // ------------------------------------------------------------------ batch loop
+
+    /// Run until `until` instructions (or the limit); false when the run ended.
+    /// Raw-pointer use: Unicorn re-enters the machine through hooks during emu_start, so no
+    /// `&mut Machine` is held across that call.
+    pub unsafe fn run_until(m: *mut Machine, until: u64) -> bool {
+        loop {
+            if (*m).now >= (*m).limit {
+                if (*m).stop == "instruction_budget" {
+                    (*m).stop = "instruction_limit".into();
+                }
+                return false;
+            }
+            if (*m).now >= until {
+                return true;
+            }
+            (*m).resume = false;
+            let pc = (*m).e.reg(uc::REG_PC);
+            if !(*m).service(pc) {
+                let batch = FAST_BATCH.min((*m).limit - (*m).now);
+                if batch == 0 {
+                    continue;
+                }
+                let (raw, begin) = ((*m).e.raw, (*m).begin);
+                if (*m).trace_blocks {
+                    trace!((*m), ("{} S {:#010x} {}\n", (*m).now, begin, batch));
+                }
+                let result = Engine::from_raw(raw).start(begin, batch as usize);
+                if let Err(error) = result {
+                    if !(error.0 == uc::UC_ERR_INSN_INVALID && (*m).undefined_trap()) {
+                        (*m).stop_detail.get_or_insert(error.to_string());
+                        if (*m).stop == "instruction_budget" {
+                            (*m).stop = "backend_error".into();
+                        }
+                        return false;
+                    }
+                    (*m).resume = true;
+                }
+                if !(*m).resume && (*m).stop == "instruction_budget" {
+                    (*m).resume = true;
+                }
+            }
+            if !(*m).resume {
+                return false;
+            }
+            let e = &(*m).e;
+            (*m).begin = e.reg(uc::REG_PC) | if e.reg(uc::REG_CPSR) & 32 != 0 { 1 } else { 0 };
+        }
+    }
+}
+
+// ------------------------------------------------------------------ C callbacks
+
+extern "C" fn io_read(uc: *mut UcEngine, offset: u64, size: u32, user: *mut c_void) -> u64 {
+    let cookie = unsafe { &*(user as *const Cookie) };
+    let m = unsafe { &mut *cookie.machine };
+    let pc = Engine::from_raw(uc).reg(uc::REG_PC);
+    let (off, address) = (offset as u32, cookie.base + offset as u32);
+    match m.read_device(cookie.dev, off, size, pc) {
+        Ok(value) => {
+            trace!(m, ("{} R {address:#010x} {size} {value:#x} {pc:#010x}\n", m.now));
+            value as u64
+        }
+        Err(Unsupported(error)) => {
+            trace!(m, ("{} R {address:#010x} {size} error {pc:#010x}\n", m.now));
+            m.fail("unsupported_register", format!("read {address:#010x}/{size} at pc {pc:#010x}: {error}"));
+            0
+        }
+    }
+}
+
+extern "C" fn io_write(uc: *mut UcEngine, offset: u64, size: u32, value: u64, user: *mut c_void) {
+    let cookie = unsafe { &*(user as *const Cookie) };
+    let m = unsafe { &mut *cookie.machine };
+    let pc = Engine::from_raw(uc).reg(uc::REG_PC);
+    let (off, address, value) = (offset as u32, cookie.base + offset as u32, value as u32);
+    trace!(m, ("{} W {address:#010x} {size} {value:#x} {pc:#010x}\n", m.now));
+    if let Err(Unsupported(error)) = m.write_device(cookie.dev, off, size, value, pc) {
+        m.fail("unsupported_register", format!("write {address:#010x}/{size}={value:#x} at pc {pc:#010x}: {error}"));
+    }
+}
+
+extern "C" fn on_block(_uc: *mut UcEngine, address: u64, size: u32, user: *mut c_void) {
+    let m = unsafe { &mut *(user as *mut Machine) };
+    m.block(address as u32, size);
+}
+
+extern "C" fn on_point(_uc: *mut UcEngine, address: u64, _size: u32, user: *mut c_void) {
+    let m = unsafe { &mut *(user as *mut Machine) };
+    m.point(address as u32);
+}
+
+extern "C" fn on_interrupt(_uc: *mut UcEngine, number: u32, user: *mut c_void) {
+    let m = unsafe { &mut *(user as *mut Machine) };
+    m.interrupt(number);
+}
+
+extern "C" fn on_invalid(uc: *mut UcEngine, access: i32, address: u64, size: i32, value: i64, user: *mut c_void) -> bool {
+    let m = unsafe { &mut *(user as *mut Machine) };
+    let pc = Engine::from_raw(uc).reg(uc::REG_PC);
+    m.stop = "unmapped_memory".into();
+    m.stop_detail = Some(format!("access {access} address {address:#x} size {size} value {value:#x} pc {pc:#x}"));
+    false
+}

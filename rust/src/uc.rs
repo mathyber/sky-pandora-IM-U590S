@@ -49,7 +49,19 @@ extern "C" {
     fn uc_emu_stop(uc: *mut UcEngine) -> UcErr;
     fn uc_hook_add(uc: *mut UcEngine, hh: *mut UcHook, kind: i32, callback: *mut c_void,
                    user_data: *mut c_void, begin: u64, end: u64, ...) -> UcErr;
+    fn uc_mem_unmap(uc: *mut UcEngine, address: u64, size: usize) -> UcErr;
+    fn uc_mmio_map(uc: *mut UcEngine, address: u64, size: usize, read_cb: *mut c_void, user_read: *mut c_void,
+                   write_cb: *mut c_void, user_write: *mut c_void) -> UcErr;
+    fn uc_context_alloc(uc: *mut UcEngine, context: *mut *mut c_void) -> UcErr;
+    fn uc_context_save(uc: *mut UcEngine, context: *mut c_void) -> UcErr;
+    fn uc_context_restore(uc: *mut UcEngine, context: *mut c_void) -> UcErr;
+    fn uc_context_free(context: *mut c_void) -> UcErr;
 }
+
+/// MMIO read callback: returns the value for (offset, size).
+pub type MmioRead = extern "C" fn(uc: *mut UcEngine, offset: u64, size: u32, user: *mut c_void) -> u64;
+/// MMIO write callback.
+pub type MmioWrite = extern "C" fn(uc: *mut UcEngine, offset: u64, size: u32, value: u64, user: *mut c_void);
 
 #[derive(Debug)]
 pub struct Error(pub UcErr);
@@ -64,6 +76,13 @@ impl std::error::Error for Error {}
 
 fn check(code: UcErr) -> Result<(), Error> {
     if code == 0 { Ok(()) } else { Err(Error(code)) }
+}
+
+pub struct Context(*mut c_void);
+impl Drop for Context {
+    fn drop(&mut self) {
+        unsafe { uc_context_free(self.0) };
+    }
 }
 
 /// ARM CP15 register access record (uc_arm_cp_reg).
@@ -144,6 +163,27 @@ impl Engine {
     }
     pub fn start(&self, begin: u32, count: usize) -> Result<(), Error> {
         check(unsafe { uc_emu_start(self.raw, begin as u64, 0xFFFF_FFFF, 0, count) })
+    }
+    pub fn start_until(&self, begin: u32, until: u32, count: usize) -> Result<(), Error> {
+        check(unsafe { uc_emu_start(self.raw, begin as u64, until as u64, 0, count) })
+    }
+    pub fn mem_unmap(&self, address: u64, size: usize) -> Result<(), Error> {
+        check(unsafe { uc_mem_unmap(self.raw, address, size) })
+    }
+    /// # Safety
+    /// `user` must outlive the engine.
+    pub unsafe fn mmio_map(&self, address: u64, size: usize, read: MmioRead, write: MmioWrite, user: *mut c_void) -> Result<(), Error> {
+        check(uc_mmio_map(self.raw, address, size, read as *mut c_void, user, write as *mut c_void, user))
+    }
+    /// Saved CPU context (registers); dropped with uc_context_free.
+    pub fn context_save(&self) -> Result<Context, Error> {
+        let mut raw = std::ptr::null_mut();
+        check(unsafe { uc_context_alloc(self.raw, &mut raw) })?;
+        check(unsafe { uc_context_save(self.raw, raw) })?;
+        Ok(Context(raw))
+    }
+    pub fn context_restore(&self, context: &Context) -> Result<(), Error> {
+        check(unsafe { uc_context_restore(self.raw, context.0) })
     }
     pub fn stop(&self) {
         unsafe { uc_emu_stop(self.raw) };

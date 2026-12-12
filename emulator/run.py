@@ -9,6 +9,7 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 import time
+import os
 import struct
 from functools import lru_cache
 
@@ -576,6 +577,11 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
             else:
                 report['pic_trace']['dropped'] += 1
 
+    # Differential MMIO trace (tooling, no guest effect): the Rust port writes the same lines.
+    mmio_trace = open(os.environ['SKYEMU_MMIO_TRACE'], 'w', encoding='ascii') if os.environ.get('SKYEMU_MMIO_TRACE') else None
+
+    trace_blocks = mmio_trace is not None and bool(os.environ.get('SKYEMU_TRACE_BLOCKS'))
+
     def attach_device(device):
         def io_read(engine, offset, size, _):
             event = dict(operation='read', address=device.base+offset, size=size,
@@ -685,6 +691,9 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 report['unsupported_register'] = event
                 engine.emu_stop()
                 value = 0
+            if mmio_trace is not None:
+                mmio_trace.write(f"{report['instructions']} R {event['address']:#010x} {size} "
+                                 + (f"{value:#x}" if 'error' not in event else 'error') + f" {event['pc']:#010x}\n")
             record_pic_event(device, offset, event)
             if len(report['mmio']) < 256:
                 report['mmio'].append(event)
@@ -693,6 +702,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
         def io_write(engine, offset, size, value, _):
             event = dict(operation='write', address=device.base+offset, size=size,
                          value=value, pc=engine.reg_read(UC_ARM_REG_PC))
+            if mmio_trace is not None:
+                mmio_trace.write(f"{report['instructions']} W {event['address']:#010x} {size} {value:#x} {event['pc']:#010x}\n")
             try:
                 if device is usb and event['pc'] != 0x01B0870C and not (
                         offset in usb.ahb_words and event['pc'] in (0x01B0873E, 0x01B08764, 0x01B0878E)
@@ -1535,6 +1546,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
 
     def interrupt(engine, number, _):
         nonlocal resume_exception, last_instruction
+        if mmio_trace is not None:
+            mmio_trace.write(f"{report['instructions']} X {number} {engine.reg_read(UC_ARM_REG_PC):#010x}\n")
         report['stop'] = 'cpu_exception'
         report['exception'] = number
         light_svc = fast and exceptions and number == 2
@@ -1625,6 +1638,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                 except (UcError, ValueError):
                     count = size // 2
             block_counts[(address, size)] = count
+        if trace_blocks:
+            mmio_trace.write(f"{report['instructions']} B {address:#010x} {size} {count}\n")
         report['instructions'] += count
 
     def nand_copy(engine):
@@ -1826,6 +1841,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
                     if batch <= 0:
                         # A halt skip in service reached the limit: count=0 would mean "no limit".
                         continue
+                    if trace_blocks:
+                        mmio_trace.write(f"{report['instructions']} S {begin:#010x} {batch}\n")
                     try:
                         uc.emu_start(begin, 0xFFFFFFFF, count=batch)
                     except UcError as error:
@@ -1879,6 +1896,8 @@ def probe(firmware, limit=20000, seconds=5, ram_regions=(), early_irq=False, tim
     if display_trace:
         report['display_trace'] = display_trace.summary()
     report['elapsed_seconds'] = time.monotonic() - started
+    if mmio_trace is not None:
+        mmio_trace.close()
     if mddi_registers is not None:
         report['mddi_irq_events'] = mddi_irq_events
     if mdp_registers is not None:

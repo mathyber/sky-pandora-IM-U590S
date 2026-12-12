@@ -14,6 +14,7 @@ pub struct Segment {
 
 pub struct Firmware {
     pub path: PathBuf,
+    pub base: usize,
     pub data: Vec<u8>,
     pub entry_virtual: u32,
     pub entry_physical: u32,
@@ -66,7 +67,7 @@ impl Firmware {
             return Err("Ambiguous or missing entry segment".into());
         }
         let entry_physical = entries[0].physical + entry_virtual - entries[0].virtual_address;
-        Ok(Firmware { path: path.to_path_buf(), data, entry_virtual, entry_physical, segments })
+        Ok(Firmware { path: path.to_path_buf(), base, data, entry_virtual, entry_physical, segments })
     }
 
     pub fn payload(&self, s: &Segment) -> &[u8] {
