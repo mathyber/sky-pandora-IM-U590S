@@ -30,6 +30,33 @@ macro_rules! trace {
     };
 }
 
+/// Fx-style hasher for the per-block instruction-count cache (SipHash is slow on the hot path).
+#[derive(Default, Clone, Copy)]
+pub struct BuildFx;
+pub struct Fx(u64);
+impl std::hash::BuildHasher for BuildFx {
+    type Hasher = Fx;
+    fn build_hasher(&self) -> Fx {
+        Fx(0)
+    }
+}
+impl std::hash::Hasher for Fx {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(*b as u64);
+        }
+    }
+    fn write_u32(&mut self, v: u32) {
+        self.write_u64(v as u64);
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x51_7cc1_b727_220a_95);
+    }
+}
+
 pub const NEVER: u64 = 1 << 62;
 pub const FAST_BATCH: u64 = 10_000;
 pub const FAST_SERVICE: u64 = 128;
@@ -221,7 +248,7 @@ pub struct Machine {
     nv: Option<NvOverride>,
     cookies: Vec<Box<Cookie>>,
     // run state
-    block_counts: HashMap<(u32, u32), u32>,
+    block_counts: HashMap<(u32, u32), u32, BuildFx>,
     service_due: u64,
     /// Turbo (not trace-equivalent): no Unicorn instruction count, the block hook ends a batch.
     pub turbo: bool,
@@ -343,7 +370,7 @@ impl Machine {
             led: LedMatrix::default(),
             nv,
             cookies: Vec::new(),
-            block_counts: HashMap::new(),
+            block_counts: HashMap::with_capacity_and_hasher(1 << 16, BuildFx),
             service_due: 0,
             turbo: false,
             batch_end: 0,
