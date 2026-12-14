@@ -326,6 +326,8 @@ pub struct Machine {
     efs_due: bool,
     /// A nested firmware call from the host is running: no device service, no batch end.
     guest_call: bool,
+    /// SKYEMU_COVER: first execution of each block ("count address") appended to a file.
+    pub coverage: Option<(std::collections::HashSet<u32>, std::fs::File)>,
     /// Text of the last firmware assertion (assert_confirm_msg), if any.
     pub guest_assert: Option<String>,
     /// Page hashes of guest RAM as built (before the first instruction): snapshots keep changed pages only.
@@ -458,6 +460,7 @@ impl Machine {
             efs_jobs: std::collections::VecDeque::new(),
             efs_due: false,
             guest_call: false,
+            coverage: None,
             guest_assert: None,
             initial_pages: Vec::new(),
         });
@@ -1298,6 +1301,12 @@ impl Machine {
         };
         if self.trace_blocks {
             trace!(self, ("{} B {:#010x} {} {}\n", self.now, address, size, count));
+        }
+        if let Some((seen, file)) = self.coverage.as_mut() {
+            if seen.insert(address) {
+                use std::io::Write;
+                let _ = writeln!(file, "{} {:#010x}", self.now, address);
+            }
         }
         self.now += count as u64;
         if self.turbo && !self.guest_call && self.now >= self.batch_end {

@@ -205,6 +205,10 @@ fn build_machine(o: &Options, quiet: bool, firmware: Option<&std::path::Path>) -
         m.set_rtc(host_rtc_seconds());
     }
     m.efs_jobs = o.efs_jobs.iter().cloned().collect();
+    if let Some(path) = std::env::var_os("SKYEMU_COVER") {
+        let file = std::fs::File::create(&path).map_err(|e| format!("SKYEMU_COVER: {e}"))?;
+        m.coverage = Some((Default::default(), file));
+    }
     m.attach()?;
     // SKYEMU_DEBUG_PC=addr[,addr...]: print registers (and ASCII strings they point at) there.
     if let Ok(list) = std::env::var("SKYEMU_DEBUG_PC") {
