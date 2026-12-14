@@ -321,6 +321,11 @@ pub struct Machine {
     pub display_on: bool,
     /// Bluetooth controller behind UART1DM (`--bluetooth`, docs/BLUETOOTH_RU.md).
     bluetooth: bool,
+    /// Host file jobs on the internal file system (--efs-*; efs.rs). Not in snapshots.
+    pub efs_jobs: std::collections::VecDeque<crate::efs::EfsJob>,
+    efs_due: bool,
+    /// A nested firmware call from the host is running: no device service, no batch end.
+    guest_call: bool,
     /// Text of the last firmware assertion (assert_confirm_msg), if any.
     pub guest_assert: Option<String>,
     /// Page hashes of guest RAM as built (before the first instruction): snapshots keep changed pages only.
@@ -450,6 +455,9 @@ impl Machine {
             fw_tag: firmware_tag(fw),
             display_on: true,
             bluetooth: false,
+            efs_jobs: std::collections::VecDeque::new(),
+            efs_due: false,
+            guest_call: false,
             guest_assert: None,
             initial_pages: Vec::new(),
         });
@@ -514,6 +522,9 @@ impl Machine {
             }
             if self.bluetooth && !self.disabled.contains(&RDM_ISSUE_OPENS_SITE) {
                 self.e.hook_raw(uc::UC_HOOK_CODE, on_rdm_issue_opens as *mut c_void, me as *mut c_void, RDM_ISSUE_OPENS_SITE as u64, RDM_ISSUE_OPENS_SITE as u64).map_err(|e| e.to_string())?;
+            }
+            if !self.efs_jobs.is_empty() && !self.disabled.contains(&crate::efs::EFS_OPEN) {
+                self.e.hook_raw(uc::UC_HOOK_CODE, on_efs_open as *mut c_void, me as *mut c_void, crate::efs::EFS_OPEN as u64, crate::efs::EFS_OPEN as u64).map_err(|e| e.to_string())?;
             }
             if !self.disabled.contains(&ASSERT_CONFIRM_MSG) {
                 self.e.hook_raw(uc::UC_HOOK_CODE, on_assert as *mut c_void, me as *mut c_void, ASSERT_CONFIRM_MSG as u64, ASSERT_CONFIRM_MSG as u64).map_err(|e| e.to_string())?;
@@ -1254,7 +1265,7 @@ impl Machine {
 
     fn block(&mut self, address: u32, size: u32) {
         let pic = &self.irq.single_pending;
-        if self.now >= self.service_due || (pic.pending.is_some() && pic.active.is_none() && !masked(&self.e)) {
+        if !self.guest_call && (self.now >= self.service_due || (pic.pending.is_some() && pic.active.is_none() && !masked(&self.e))) {
             self.service_due = self.now + FAST_SERVICE;
             if self.service(address) {
                 return;
@@ -1289,7 +1300,7 @@ impl Machine {
             trace!(self, ("{} B {:#010x} {} {}\n", self.now, address, size, count));
         }
         self.now += count as u64;
-        if self.turbo && self.now >= self.batch_end {
+        if self.turbo && !self.guest_call && self.now >= self.batch_end {
             self.e.stop();
         }
     }
@@ -1357,6 +1368,9 @@ impl Machine {
             if (*m).now >= until {
                 return true;
             }
+            if std::mem::take(&mut (*m).efs_due) {
+                (*m).run_efs_jobs();
+            }
             (*m).resume = false;
             let pc = (*m).e.reg(uc::REG_PC);
             if !(*m).service(pc) {
@@ -1394,6 +1408,166 @@ impl Machine {
             }
             let e = &(*m).e;
             (*m).begin = e.reg(uc::REG_PC) | if e.reg(uc::REG_CPSR) & 32 != 0 { 1 } else { 0 };
+        }
+    }
+}
+
+// ------------------------------------------------------------------ host EFS jobs
+
+impl Machine {
+    /// Guest virtual write through the page tables, 1 KiB pages at a time.
+    fn write_virt(&mut self, mut address: u32, mut data: &[u8]) -> Result<(), String> {
+        while !data.is_empty() {
+            let chunk = data.len().min(0x400 - (address & 0x3FF) as usize);
+            let physical = armv5::translate(&self.e, address)?;
+            self.e.mem_write(physical as u64, &data[..chunk]).map_err(|e| e.to_string())?;
+            address = address.wrapping_add(chunk as u32);
+            data = &data[chunk..];
+        }
+        Ok(())
+    }
+
+    /// Call a firmware function (Thumb) with up to four arguments on the current task's
+    /// stack; returns r0. The caller saves and restores the CPU context.
+    fn guest_call(&mut self, function: u32, args: &[u32]) -> Result<u32, String> {
+        use crate::efs::SENTINEL;
+        for i in 0..4 {
+            self.e.set_reg(uc::REG_R0 + i as i32, args.get(i).copied().unwrap_or(0));
+        }
+        self.e.set_reg(uc::REG_LR, SENTINEL | 1);
+        let start = self.now;
+        let mut begin = function | 1;
+        self.guest_call = true;
+        let result = loop {
+            let budget = 200_000_000u64.saturating_sub(self.now - start);
+            if budget == 0 {
+                break Err(format!("{function:#x}: no return within 200M instructions"));
+            }
+            if let Err(e) = self.e.start_until(begin, SENTINEL, budget.min(20_000_000) as usize) {
+                break Err(format!("{function:#x}: {e}"));
+            }
+            let pc = self.e.reg(uc::REG_PC);
+            if pc == SENTINEL {
+                break Ok(self.e.reg(uc::REG_R0));
+            }
+            if self.stop != "instruction_budget" {
+                break Err(format!("{function:#x}: run stopped ({}) at {pc:#x}", self.stop));
+            }
+            begin = pc | if self.e.reg(uc::REG_CPSR) & 32 != 0 { 1 } else { 0 };
+        };
+        self.guest_call = false;
+        result
+    }
+
+    fn read_guest_string(&mut self, address: u32) -> String {
+        Mem(&self.e).read_virt(address, 256).ok()
+            .map(|raw| String::from_utf8_lossy(&raw[..raw.iter().position(|b| *b == 0).unwrap_or(raw.len())]).into_owned())
+            .unwrap_or_default()
+    }
+
+    fn efs_job(&mut self, job: &crate::efs::EfsJob) -> Result<String, String> {
+        use crate::efs::*;
+        const CHUNK: usize = 0x1000;
+        let path = match job {
+            EfsJob::Put { guest, .. } | EfsJob::Get { guest, .. } | EfsJob::Mkdir { guest } | EfsJob::List { guest } => guest.clone(),
+        };
+        let buf = self.guest_call(MALLOC, &[(path.len() + 1 + CHUNK) as u32])?;
+        if buf == 0 {
+            return Err("malloc returned 0".into());
+        }
+        let name = buf;
+        let data = buf + path.len() as u32 + 1;
+        let mut text = path.clone().into_bytes();
+        text.push(0);
+        let result = (|| -> Result<String, String> {
+            self.write_virt(name, &text)?;
+            match job {
+                EfsJob::Mkdir { .. } => {
+                    let r = self.guest_call(EFS_MKDIR, &[name, 0o755])? as i32;
+                    Ok(format!("mkdir {path}: {r}"))
+                }
+                EfsJob::Put { host, .. } => {
+                    let bytes = std::fs::read(host).map_err(|e| format!("{}: {e}", host.display()))?;
+                    let fd = self.guest_call(EFS_OPEN, &[name, O_WRONLY | O_CREAT | O_TRUNC, 0o644])? as i32;
+                    if fd < 0 {
+                        return Err(format!("efs_open {path}: {fd}"));
+                    }
+                    let mut written = 0usize;
+                    for piece in bytes.chunks(CHUNK) {
+                        self.write_virt(data, piece)?;
+                        let n = self.guest_call(EFS_WRITE, &[fd as u32, data, piece.len() as u32])? as i32;
+                        if n != piece.len() as i32 {
+                            self.guest_call(EFS_CLOSE, &[fd as u32])?;
+                            return Err(format!("efs_write {path}: {n} after {written} bytes"));
+                        }
+                        written += piece.len();
+                    }
+                    let c = self.guest_call(EFS_CLOSE, &[fd as u32])? as i32;
+                    Ok(format!("put {} -> {path}: {written} bytes, close {c}", host.display()))
+                }
+                EfsJob::Get { host, .. } => {
+                    let fd = self.guest_call(EFS_OPEN, &[name, O_RDONLY, 0])? as i32;
+                    if fd < 0 {
+                        return Err(format!("efs_open {path}: {fd}"));
+                    }
+                    let mut out = Vec::new();
+                    loop {
+                        let n = self.guest_call(EFS_READ, &[fd as u32, data, CHUNK as u32])? as i32;
+                        if n <= 0 {
+                            break;
+                        }
+                        out.extend(Mem(&self.e).read_virt(data, n as usize).map_err(|e| e.0)?);
+                    }
+                    self.guest_call(EFS_CLOSE, &[fd as u32])?;
+                    std::fs::write(host, &out).map_err(|e| format!("{}: {e}", host.display()))?;
+                    Ok(format!("get {path} -> {}: {} bytes", host.display(), out.len()))
+                }
+                EfsJob::List { .. } => {
+                    let dir = self.guest_call(EFS_OPENDIR, &[name])?;
+                    if dir == 0 {
+                        return Err(format!("efs_opendir {path}: NULL"));
+                    }
+                    let mut names = Vec::new();
+                    loop {
+                        let entry = self.guest_call(EFS_READDIR, &[dir])?;
+                        if entry == 0 || names.len() >= 1000 {
+                            break;
+                        }
+                        names.push(self.read_guest_string(entry));
+                    }
+                    self.guest_call(EFS_CLOSEDIR, &[dir])?;
+                    Ok(format!("ls {path}: {}", names.join(" | ")))
+                }
+            }
+        })();
+        self.guest_call(FREE, &[buf])?;
+        result
+    }
+
+    /// Run all queued host EFS jobs in the context of the task that entered efs_open.
+    fn run_efs_jobs(&mut self) {
+        let context = match self.e.context_save() {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("efs: context save failed: {e}");
+                return;
+            }
+        };
+        let sp = self.e.reg(uc::REG_SP);
+        while let Some(job) = self.efs_jobs.pop_front() {
+            self.e.set_reg(uc::REG_SP, (sp - 0x40) & !7);
+            match self.efs_job(&job) {
+                Ok(line) => eprintln!("efs: {line}"),
+                Err(e) => {
+                    eprintln!("efs: {job:?} failed: {e}");
+                    if e.contains("run stopped") || e.contains("no return") {
+                        self.efs_jobs.clear();
+                    }
+                }
+            }
+        }
+        if let Err(e) = self.e.context_restore(&context) {
+            eprintln!("efs: context restore failed: {e}");
         }
     }
 }
@@ -1440,9 +1614,9 @@ impl Machine {
         // Sites outside the file segments (code copied at run time) compare as None == None.
         let same = |a: u32| fw.bytes_at(a & !1, SITE_BYTES) == reference.bytes_at(a & !1, SITE_BYTES);
         let mut off = Vec::new();
-        let named: [(u32, &str); 6] = [(DISP_ON, "disp_on"), (DISP_OFF, "disp_off"), (ASSERT_CONFIRM_MSG, "assert_confirm_msg"),
+        let named: [(u32, &str); 7] = [(DISP_ON, "disp_on"), (DISP_OFF, "disp_off"), (ASSERT_CONFIRM_MSG, "assert_confirm_msg"),
                                        (LOCAL_TIME_ZONE_SITE, "PAL_tmr_GetLocalTime"), (MDP_DISP_UPDATE, "mdp_disp_update"),
-                                       (RDM_ISSUE_OPENS_SITE, "rdm_issue_opens")];
+                                       (RDM_ISSUE_OPENS_SITE, "rdm_issue_opens"), (crate::efs::EFS_OPEN, "efs_open")];
         for (a, name) in named {
             if !same(a) {
                 self.disabled.insert(a);
@@ -1770,6 +1944,18 @@ extern "C" fn on_assert(_uc: *mut UcEngine, _address: u64, _size: u32, user: *mu
     let m = unsafe { &mut *(user as *mut Machine) };
     let text = Mem(&m.e).read_virt(m.e.reg(uc::REG_R0), 120).ok().map(|raw| raw.iter().take_while(|b| **b != 0).map(|b| *b as char).collect::<String>());
     m.guest_assert = Some(text.unwrap_or_else(|| "?".into()));
+}
+
+extern "C" fn on_efs_open(_uc: *mut UcEngine, address: u64, _size: u32, user: *mut c_void) {
+    let m = unsafe { &mut *(user as *mut Machine) };
+    if m.guest_call || m.efs_jobs.is_empty() || m.efs_due {
+        return;
+    }
+    if Mem(&m.e).read_virt(address as u32, 4).ok().as_deref() != Some(&crate::efs::EFS_OPEN_BYTES[..]) {
+        return;
+    }
+    m.efs_due = true;
+    m.e.stop();
 }
 
 extern "C" fn on_rdm_issue_opens(_uc: *mut UcEngine, address: u64, _size: u32, user: *mut c_void) {

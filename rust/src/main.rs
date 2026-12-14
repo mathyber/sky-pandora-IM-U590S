@@ -5,6 +5,7 @@
 mod armv5;
 mod bootstrap;
 mod dev;
+mod efs;
 mod firmware;
 mod gui;
 mod machine;
@@ -93,6 +94,8 @@ struct Options {
     firmware: Option<PathBuf>,
     /// PMIC RTC from the host clock (window default; headless --host-time; never with --exact).
     host_time: bool,
+    /// Host file jobs on the internal file system (--efs-put/-get/-mkdir/-ls).
+    efs_jobs: Vec<efs::EfsJob>,
 }
 
 #[repr(C)]
@@ -201,6 +204,7 @@ fn build_machine(o: &Options, quiet: bool, firmware: Option<&std::path::Path>) -
     if o.host_time && o.turbo {
         m.set_rtc(host_rtc_seconds());
     }
+    m.efs_jobs = o.efs_jobs.iter().cloned().collect();
     m.attach()?;
     // SKYEMU_DEBUG_PC=addr[,addr...]: print registers (and ASCII strings they point at) there.
     if let Ok(list) = std::env::var("SKYEMU_DEBUG_PC") {
@@ -368,7 +372,7 @@ fn headless(o: &Options) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), power: Vec::new(), dumps: Vec::new(), uim_card: false, uim_imsi: None, no_sim: false, sd_card: false, bluetooth: false, sd_image: None, firmware: None, host_time: false, png: None,
+    let mut o = Options { limit: 1 << 60, trace: None, nv: Some(root.join("nv_dump.json")), headless: false, scale: None, realtime: true, turbo: false, taps: Vec::new(), power: Vec::new(), dumps: Vec::new(), uim_card: false, uim_imsi: None, no_sim: false, sd_card: false, bluetooth: false, sd_image: None, firmware: None, host_time: false, efs_jobs: Vec::new(), png: None,
                          snapshot: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("snapshots").join("quick.snap"), load: false, boot: false, save_at: None };
     let mut i = 1;
     while i < args.len() {
@@ -402,6 +406,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--sd-image" => {
                 o.sd_card = true;
                 o.sd_image = Some(PathBuf::from(args.get(i + 1).ok_or("--sd-image needs a file")?));
+                i += 1;
+            }
+            "--efs-put" | "--efs-get" | "--efs-mkdir" | "--efs-ls" => {
+                let value = args.get(i + 1).ok_or_else(|| format!("{} needs a value", args[i]))?;
+                o.efs_jobs.push(efs::EfsJob::parse(&args[i], value)?);
                 i += 1;
             }
             "--firmware" => { o.firmware = Some(PathBuf::from(&args[i + 1])); i += 1; }
