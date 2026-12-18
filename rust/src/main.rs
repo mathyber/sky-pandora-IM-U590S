@@ -251,6 +251,44 @@ fn build_machine(o: &Options, quiet: bool, firmware: Option<&std::path::Path>) -
             unsafe { m.e.hook_raw(uc::UC_HOOK_CODE, dump as *mut std::ffi::c_void, user as *mut std::ffi::c_void, f[0] as u64, f[0] as u64).map_err(|e| e.to_string())?; }
         }
     }
+    // SKYEMU_DUMPFILE=pc:addr:len:prefix[;...]: each time pc runs, write guest virtual memory to
+    // prefix.N.bin (N counts hits). addr and len are hex numbers or registers r0..r12, sp, lr,
+    // optionally with +hex (r1+10).
+    if let Ok(list) = std::env::var("SKYEMU_DUMPFILE") {
+        struct Job { pc: u32, addr: String, len: String, prefix: String, hits: u32 }
+        fn value(e: &Engine, s: &str) -> u32 {
+            let (base, add) = s.split_once('+').map(|(b, a)| (b, u32::from_str_radix(a, 16).unwrap_or(0))).unwrap_or((s, 0));
+            let v = match base {
+                "sp" => e.reg(uc::REG_SP),
+                "lr" => e.reg(uc::REG_LR),
+                r if r.starts_with('r') && r[1..].parse::<i32>().is_ok() => e.reg(uc::REG_R0 + r[1..].parse::<i32>().unwrap()),
+                h => u32::from_str_radix(h.trim_start_matches("0x"), 16).unwrap_or(0),
+            };
+            v.wrapping_add(add)
+        }
+        extern "C" fn dumpfile(uc: *mut uc::UcEngine, address: u64, _size: u32, user: *mut std::ffi::c_void) {
+            let e = Engine::from_raw(uc);
+            let job = unsafe { &mut *(user as *mut Job) };
+            if address as u32 != job.pc { return; }
+            let (a, n) = (value(&e, &job.addr), value(&e, &job.len).min(64 << 20));
+            let path = format!("{}.{}.bin", job.prefix, job.hits);
+            job.hits += 1;
+            match dev::GuestMem::read_virt(&mut machine::Mem(&e), a, n as usize) {
+                Ok(raw) => {
+                    let _ = std::fs::write(&path, &raw);
+                    eprintln!("dumpfile {:#x}: {a:#x}+{n:#x} -> {path}", job.pc);
+                }
+                Err(err) => eprintln!("dumpfile {:#x}: {a:#x}+{n:#x}: {err:?}", job.pc),
+            }
+        }
+        for item in list.split(';') {
+            let f: Vec<&str> = item.splitn(4, ':').collect();
+            if f.len() != 4 { return Err(format!("SKYEMU_DUMPFILE item {item}: need pc:addr:len:prefix").into()); }
+            let pc = u32::from_str_radix(f[0].trim_start_matches("0x"), 16).map_err(|e| e.to_string())?;
+            let user = Box::into_raw(Box::new(Job { pc, addr: f[1].into(), len: f[2].into(), prefix: f[3].into(), hits: 0 }));
+            unsafe { m.e.hook_raw(uc::UC_HOOK_CODE, dumpfile as *mut std::ffi::c_void, user as *mut std::ffi::c_void, pc as u64, pc as u64).map_err(|e| e.to_string())?; }
+        }
+    }
     // SKYEMU_WATCH=addr[,addr...]: print pc, lr and the value of guest writes there.
     if let Ok(list) = std::env::var("SKYEMU_WATCH") {
         extern "C" fn watch(uc: *mut uc::UcEngine, _kind: i32, address: u64, size: i32, value: i64, _user: *mut std::ffi::c_void) {
