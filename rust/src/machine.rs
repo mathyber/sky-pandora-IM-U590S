@@ -1826,7 +1826,9 @@ impl Machine {
         }
         let mut tag = 0u64;
         tag.get(&mut r)?;
-        if tag != self.fw_tag {
+        // SKYEMU_SNAPSHOT_ANY_FIRMWARE=1: research option for images that differ only in data read
+        // later from NAND (for example an RSC resource); RAM, including AMSS, comes from the snapshot.
+        if tag != self.fw_tag && std::env::var_os("SKYEMU_SNAPSHOT_ANY_FIRMWARE").is_none() {
             return Err("snapshot was taken from another firmware image".into());
         }
         if self.now != 0 {
