@@ -104,7 +104,7 @@ pub fn capture_frame(e: &Engine, shared: &Mutex<Shared>) -> Result<(), String> {
     let raw = mem.read_virt(descriptor, 48).map_err(|u| u.0)?;
     let w: Vec<u32> = (0..12).map(|i| u32::from_le_bytes(raw[4 * i..4 * i + 4].try_into().unwrap())).collect();
     let (destination, fmt, source, chroma, stride, x1, x2, y1, y2, dx, dy, flags) = (w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11]);
-    if destination != 0 || fmt != 0 || chroma != 0 || flags != 0x1000 {
+    if destination != 0 || fmt != 0 || chroma != 0 || (flags != 0x1000 && flags != 0x300) {
         return Err("Unsupported MDP preview destination, format or operation".into());
     }
     if !(x1 <= x2 && x2 < stride && stride <= 240 && y1 <= y2 && y2 < 400) {
@@ -253,8 +253,16 @@ pub fn emulator_thread(shared: Arc<Mutex<Shared>>, build: impl Fn(Option<&std::p
         shared.lock().unwrap().firmware_note = m.firmware_note.clone();
         let watch_shared = shared.clone();
         m.on_watch = Some(Box::new(move |e: &Engine, _now| {
-            if capture_frame(e, &watch_shared).is_err() {
-                watch_shared.lock().unwrap().frame_errors += 1;
+            if let Err(why) = capture_frame(e, &watch_shared) {
+                let mut s = watch_shared.lock().unwrap();
+                s.frame_errors += 1;
+                // The first few failures go to stderr with the MDPIMG words, to see what the window lacks.
+                if s.frame_errors <= 3 {
+                    let words = Mem(e).read_virt(e.reg(uc::REG_R0), 48).map(|raw| {
+                        raw.chunks(4).map(|c| format!("{:#x}", u32::from_le_bytes(c.try_into().unwrap()))).collect::<Vec<_>>().join(" ")
+                    }).unwrap_or_default();
+                    eprintln!("frame error: {why}; MDPIMG {words}");
+                }
             }
         }));
         Ok(m)
